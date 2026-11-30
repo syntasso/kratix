@@ -3,6 +3,7 @@ kind: BucketStateStore
 metadata:
   name: deletion-policy-wait-store
 spec:
+  path: deletion-policy
   deletionPolicy: waitForDestinations
   authMethod: accessKey
   bucketName: kratix

@@ -13,6 +13,10 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// The test stores write under their own path, so other specs that list the
+// top of the shared bucket do not see these Destinations.
+const deletionPolicyStorePath = "deletion-policy"
+
 var _ = Describe("State store deletion policy", Label("destination"), func() {
 	BeforeEach(func() {
 		SetDefaultEventuallyTimeout(3 * time.Minute)
@@ -51,7 +55,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			platform.EventuallyKubectlDelete("destination", cleanupAllName)
 			platform.EventuallyKubectlDelete("destination", cleanupNoneName)
 			platform.EventuallyKubectlDelete("bucketstatestore", storeName)
-			bucketRemoveAll(cleanupNoneName)
+			bucketRemoveAll(deletionPolicyStorePath + "/" + cleanupNoneName)
 		})
 
 		It("waits for Destinations with cleanup all before it is removed", func() {
@@ -60,7 +64,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			WaitReady("destination", cleanupNoneName)
 
 			Eventually(func() string {
-				return bucketLs(cleanupAllName, true)
+				return bucketLs(deletionPolicyStorePath+"/"+cleanupAllName, true)
 			}).Should(SatisfyAll(
 				ContainSubstring("kratix-canary-namespace.yaml"),
 				ContainSubstring("kratix-canary-configmap.yaml"),
@@ -91,7 +95,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 
 				Eventually(workPlacements).Should(ContainSubstring("No resources found"))
 				Eventually(func() string {
-					return bucketLs(cleanupAllName, true)
+					return bucketLs(deletionPolicyStorePath+"/"+cleanupAllName, true)
 				}).Should(BeEmpty())
 
 				Eventually(func() string {
@@ -119,7 +123,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			platform.KubectlAllowFail("patch", "destination", destinationName,
 				"--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
 			platform.EventuallyKubectlDelete("destination", destinationName)
-			bucketRemoveAll(destinationName)
+			bucketRemoveAll(deletionPolicyStorePath + "/" + destinationName)
 		})
 
 		It("removes the state store straight away", func() {

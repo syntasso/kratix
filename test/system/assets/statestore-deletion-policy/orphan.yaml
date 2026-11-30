@@ -3,6 +3,7 @@ kind: BucketStateStore
 metadata:
   name: deletion-policy-orphan-store
 spec:
+  path: deletion-policy
   authMethod: accessKey
   bucketName: kratix
   endpoint: bucket.seaweedfs.svc.cluster.local
