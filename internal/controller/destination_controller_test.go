@@ -405,7 +405,7 @@ var _ = Describe("DestinationReconciler", func() {
 					})
 				})
 
-				When("the state store is waiting for its destinations to be deleted", func() {
+				When("the state store is being deleted", func() {
 					var writesBeforeDelete int
 
 					BeforeEach(func() {
@@ -419,7 +419,7 @@ var _ = Describe("DestinationReconciler", func() {
 						Expect(fakeK8sClient.Delete(ctx, stateStore)).To(Succeed())
 					})
 
-					It("marks the destination as not ready and does not write to the state store", func() {
+					It("marks the destination as not ready and requeues", func() {
 						Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Second * 15}))
 						Expect(updatedDestination.Status.Conditions).To(ContainElement(SatisfyAll(
 							HaveField("Type", "Ready"),
@@ -427,6 +427,9 @@ var _ = Describe("DestinationReconciler", func() {
 							HaveField("Reason", "StateStoreDeleting"),
 							HaveField("Status", metav1.ConditionFalse),
 						)))
+					})
+
+					It("does not write to the state store", func() {
 						Expect(fakeWriter.UpdateFilesCallCount()).To(Equal(writesBeforeDelete))
 					})
 				})
@@ -510,7 +513,7 @@ var _ = Describe("DestinationReconciler", func() {
 							})
 						})
 
-						When("the destination is deleted while its state store is waiting for it", func() {
+						When("the destination and its state store are both being deleted", func() {
 							BeforeEach(func() {
 								Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(stateStore), stateStore)).To(Succeed())
 								stateStore.SetFinalizers([]string{"kratix.io/wait-for-destinations"})
@@ -519,11 +522,17 @@ var _ = Describe("DestinationReconciler", func() {
 								Expect(fakeK8sClient.Delete(ctx, testDestination)).To(Succeed())
 							})
 
-							It("removes its files from the state store and is deleted", func() {
+							It("removes its files from the state store", func() {
 								Expect(reconcileErr).NotTo(HaveOccurred())
 								Expect(fakeWriter.DeleteFilesCallCount()).To(Equal(1))
-								Expect(fakeK8sClient.Get(ctx, testDestinationName, &v1alpha1.Destination{})).To(MatchError(ContainSubstring("not found")))
+							})
+
+							It("deletes the workplacement", func() {
 								Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})).To(MatchError(ContainSubstring("not found")))
+							})
+
+							It("removes the destination", func() {
+								Expect(fakeK8sClient.Get(ctx, testDestinationName, &v1alpha1.Destination{})).To(MatchError(ContainSubstring("not found")))
 							})
 						})
 					})

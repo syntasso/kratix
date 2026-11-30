@@ -25,7 +25,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 		return
 	}
 
-	When("the deletion policy is waitForDestinations", func() {
+	When("it is waitForDestinations", func() {
 		const (
 			assets          = "assets/statestore-deletion-policy/wait-for-destinations.yaml"
 			storeName       = "deletion-policy-wait-store"
@@ -54,7 +54,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			bucketRemoveAll(cleanupNoneName)
 		})
 
-		It("keeps the state store until its cleanup:all Destinations are deleted", func() {
+		It("waits for Destinations with cleanup all before it is removed", func() {
 			WaitReady("bucketstatestore", storeName)
 			WaitReady("destination", cleanupAllName)
 			WaitReady("destination", cleanupNoneName)
@@ -69,7 +69,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			Expect(workPlacements()).To(ContainSubstring(promiseName))
 			Expect(promiseDestinations(promiseName)).To(ConsistOf(cleanupAllName))
 
-			By("waiting for the cleanup:all Destination when the state store is deleted", func() {
+			By("deleting the state store", func() {
 				platform.Kubectl("delete", "bucketstatestore", storeName, "--wait=false")
 
 				Eventually(func() string {
@@ -86,7 +86,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 				}, "10s", "2s").Should(ContainSubstring(storeName))
 			})
 
-			By("removing the state store once the cleanup:all Destination is deleted", func() {
+			By("deleting the Destination with cleanup all", func() {
 				platform.EventuallyKubectlDelete("destination", cleanupAllName)
 
 				Eventually(workPlacements).Should(ContainSubstring("No resources found"))
@@ -101,7 +101,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 		})
 	})
 
-	When("the deletion policy is left as the default", func() {
+	When("it is not set", func() {
 		const (
 			assets          = "assets/statestore-deletion-policy/orphan.yaml"
 			storeName       = "deletion-policy-orphan-store"
@@ -122,7 +122,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			bucketRemoveAll(destinationName)
 		})
 
-		It("deletes the state store straight away, even with a cleanup:all Destination", func() {
+		It("removes the state store straight away", func() {
 			WaitReady("bucketstatestore", storeName)
 			WaitReady("destination", destinationName)
 

@@ -326,7 +326,7 @@ var _ = Describe("WorkPlacementReconciler", func() {
 				})
 			})
 
-			When("the state store is waiting for its destinations to be deleted", func() {
+			When("the state store is being deleted", func() {
 				BeforeEach(func() {
 					_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
 					Expect(err).NotTo(HaveOccurred())
@@ -337,29 +337,45 @@ var _ = Describe("WorkPlacementReconciler", func() {
 					Expect(fakeK8sClient.Delete(ctx, &bucketStateStore)).To(Succeed())
 				})
 
-				It("marks the work placement as not ready because the state store is being deleted", func() {
-					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&workPlacement)})
-					Expect(err).NotTo(HaveOccurred())
-					Expect(result.RequeueAfter).To(Equal(15 * time.Second))
-					Expect(recorder.delivered).To(BeEmpty())
+				When("the work placement is not being deleted", func() {
+					var result ctrl.Result
 
-					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &workPlacement)).To(Succeed())
-					Expect(workPlacement.Status.Conditions).To(ContainElement(SatisfyAll(
-						HaveField("Type", "WriteSucceeded"),
-						HaveField("Status", metav1.ConditionFalse),
-						HaveField("Message", `Destination "test-destination" is not ready: BucketStateStore/test-state-store: being deleted`),
-					)))
+					BeforeEach(func() {
+						var err error
+						result, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&workPlacement)})
+						Expect(err).NotTo(HaveOccurred())
+					})
+
+					It("does not write to the state store and requeues", func() {
+						Expect(recorder.delivered).To(BeEmpty())
+						Expect(result.RequeueAfter).To(Equal(15 * time.Second))
+					})
+
+					It("marks the work placement as not ready", func() {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &workPlacement)).To(Succeed())
+						Expect(workPlacement.Status.Conditions).To(ContainElement(SatisfyAll(
+							HaveField("Type", "WriteSucceeded"),
+							HaveField("Status", metav1.ConditionFalse),
+							HaveField("Message", `Destination "test-destination" is not ready: BucketStateStore/test-state-store: being deleted`),
+						)))
+					})
 				})
 
-				It("removes its files when the work placement is deleted", func() {
-					Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+				When("the work placement is deleted", func() {
+					BeforeEach(func() {
+						Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+						_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+						Expect(err).NotTo(HaveOccurred())
+					})
 
-					_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
-					Expect(err).NotTo(HaveOccurred())
+					It("removes its files", func() {
+						Expect(removals()).To(HaveLen(1))
+					})
 
-					Expect(removals()).To(HaveLen(1))
-					err = fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})
-					Expect(errors.IsNotFound(err)).To(BeTrue(), "work placement should be gone")
+					It("removes the work placement", func() {
+						err := fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})
+						Expect(errors.IsNotFound(err)).To(BeTrue())
+					})
 				})
 			})
 
