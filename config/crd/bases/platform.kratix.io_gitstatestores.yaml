@@ -68,6 +68,20 @@ spec:
                 default: main
                 description: Branch of the git repository; default to main.
                 type: string
+              deletionPolicy:
+                default: orphan
+                description: |-
+                  DeletionPolicy decides what happens to the Destinations that use this
+                  StateStore when the StateStore is deleted:
+                  - orphan (default): the StateStore is removed straight away and its
+                    Destinations are left behind
+                  - waitForDestinations: the StateStore stays until every Destination with
+                    cleanup set to all that uses it has been deleted, so those Destinations
+                    can remove their files from the StateStore
+                enum:
+                - orphan
+                - waitForDestinations
+                type: string
               delivery:
                 description: Delivery selects how documents reach this StateStore.
                 properties:

@@ -47,6 +47,7 @@ type GitStateStoreReconciler struct {
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=gitstatestores,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=gitstatestores/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=gitstatestores/finalizers,verbs=update
+//+kubebuilder:rbac:groups=platform.kratix.io,resources=destinations,verbs=get;list;watch
 
 // Reconcile reconciles a GitStateStore object.
 func (r *GitStateStoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
@@ -104,6 +105,13 @@ func (r *GitStateStoreReconciler) newReconcileContext(ctx context.Context, logge
 		if r.RepositoryCache.Cleanup(gitStateStore) != nil {
 			logging.Debug(logger, "failed to clean up repository cache")
 		}
+		if !gitStateStore.GetDeletionTimestamp().IsZero() {
+			stateStoreCtx.secretErr = err
+			return stateStoreCtx, nil
+		}
+		if updateErr := stateStoreCtx.updateFinalizer(); updateErr != nil {
+			return nil, updateErr
+		}
 		return nil, stateStoreCtx.setNotReadyStatus(err)
 	}
 
@@ -141,6 +149,12 @@ func (r *GitStateStoreReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.findStateStoresReferencingSecret()),
+		).
+		Watches(
+			&v1alpha1.Destination{},
+			handler.EnqueueRequestsFromMapFunc(stateStoreRequestsForDestination(
+				r.Client, "GitStateStore", func() client.Object { return &v1alpha1.GitStateStore{} },
+			)),
 		).
 		Complete(r)
 }

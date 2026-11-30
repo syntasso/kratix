@@ -1,0 +1,26 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: BucketStateStore
+metadata:
+  name: deletion-policy-orphan-store
+spec:
+  authMethod: accessKey
+  bucketName: kratix
+  endpoint: bucket.seaweedfs.svc.cluster.local
+  insecure: true
+  secretRef:
+    name: bucket-credentials
+    namespace: default
+---
+apiVersion: platform.kratix.io/v1alpha1
+kind: Destination
+metadata:
+  name: deletion-policy-orphan-cleanup-all
+  labels:
+    target: deletion-policy-orphan-cleanup-all
+spec:
+  strictMatchLabels: true
+  cleanup: all
+  path: deletion-policy-orphan-cleanup-all
+  stateStoreRef:
+    name: deletion-policy-orphan-store
+    kind: BucketStateStore

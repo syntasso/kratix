@@ -1,0 +1,16 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: deletion-policy-deps
+spec:
+  destinationSelectors:
+    - matchLabels:
+        target: deletion-policy-cleanup-all
+  dependencies:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: deletion-policy-deps
+        namespace: default
+      data:
+        key: value

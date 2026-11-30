@@ -11,6 +11,7 @@ import (
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -194,4 +195,23 @@ func (w *bindingHealthConflictWriter) Update(ctx context.Context, obj client.Obj
 		}
 	}
 	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func newStateStoreDestination(name, storeKind, storeName, cleanup string) *v1alpha1.Destination {
+	return &v1alpha1.Destination{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.DestinationSpec{
+			Path:          name,
+			StateStoreRef: &v1alpha1.StateStoreReference{Kind: storeKind, Name: storeName},
+			Cleanup:       cleanup,
+		},
+	}
+}
+
+// bumpGeneration does what the API server does when deletion starts on an
+// object with finalizers; the fake client does not.
+func bumpGeneration(obj client.Object) {
+	Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	obj.SetGeneration(obj.GetGeneration() + 1)
+	Expect(fakeK8sClient.Update(context.Background(), obj)).To(Succeed())
 }

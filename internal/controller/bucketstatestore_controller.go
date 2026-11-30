@@ -47,6 +47,7 @@ type BucketStateStoreReconciler struct {
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores/finalizers,verbs=update
+//+kubebuilder:rbac:groups=platform.kratix.io,resources=destinations,verbs=get;list;watch
 
 // Reconcile reconciles a BucketStateStore object.
 func (r *BucketStateStoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
@@ -100,6 +101,13 @@ func (r *BucketStateStoreReconciler) newReconcileContext(ctx context.Context, lo
 		if r.RepositoryCache.Cleanup(bucketStateStore) != nil {
 			logging.Debug(logger, "failed to clean up repository cache")
 		}
+		if !bucketStateStore.GetDeletionTimestamp().IsZero() {
+			stateStoreCtx.secretErr = err
+			return stateStoreCtx, nil
+		}
+		if updateErr := stateStoreCtx.updateFinalizer(); updateErr != nil {
+			return nil, updateErr
+		}
 		return nil, stateStoreCtx.setNotReadyStatus(err)
 	}
 
@@ -139,6 +147,12 @@ func (r *BucketStateStoreReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.findStateStoresReferencingSecret()),
+		).
+		Watches(
+			&v1alpha1.Destination{},
+			handler.EnqueueRequestsFromMapFunc(stateStoreRequestsForDestination(
+				r.Client, "BucketStateStore", func() client.Object { return &v1alpha1.BucketStateStore{} },
+			)),
 		).
 		Complete(r)
 }
