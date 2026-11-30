@@ -32,12 +32,14 @@ func GetWorkLabels(promiseName, resourceName, resourceNamespace, pipelineName, w
 	return l
 }
 
-// GetAllWorksForResource returns the works for the specified resource
-func GetAllWorksForResource(k8sClient client.Client, namespace, promiseName, resourceName string) ([]v1alpha1.Work, error) {
+// GetAllWorksForResource returns the works in namespace written for the
+// resource request resourceNamespace/resourceName.
+func GetAllWorksForResource(k8sClient client.Client, namespace, promiseName, resourceName, resourceNamespace string) ([]v1alpha1.Work, error) {
 	workLabels := map[string]string{
 		v1alpha1.PromiseNameLabel:  promiseName,
 		v1alpha1.ResourceNameLabel: resourceName,
 	}
+	addResourceNamespaceLabel(workLabels, namespace, resourceNamespace)
 	return getExistingWorks(k8sClient, namespace, workLabels)
 }
 
@@ -50,9 +52,7 @@ func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *un
 	if workflowType == v1alpha1.WorkflowTypeResource {
 		promiseName = obj.GetLabels()[v1alpha1.PromiseNameLabel]
 		l[v1alpha1.ResourceNameLabel] = obj.GetName()
-		if pipelineNamespace != obj.GetNamespace() {
-			l[v1alpha1.ResourceNamespaceLabel] = obj.GetNamespace()
-		}
+		addResourceNamespaceLabel(l, pipelineNamespace, obj.GetNamespace())
 	}
 	l[v1alpha1.PromiseNameLabel] = promiseName
 	return getExistingWorks(k8sClient, pipelineNamespace, l)
@@ -75,6 +75,15 @@ func GetWork(k8sClient client.Client, namespace string, labels map[string]string
 	}
 
 	return &works[0], nil
+}
+
+// addResourceNamespaceLabel narrows workLabels to one request's works when
+// they are in a pipeline namespace, where requests with the same name in other
+// namespaces can write works too.
+func addResourceNamespaceLabel(workLabels map[string]string, workNamespace, resourceNamespace string) {
+	if workNamespace != resourceNamespace {
+		workLabels[v1alpha1.ResourceNamespaceLabel] = resourceNamespace
+	}
 }
 
 func getExistingWorks(k8sClient client.Client, namespace string, workLabels map[string]string) ([]v1alpha1.Work, error) {

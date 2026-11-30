@@ -13,7 +13,7 @@ import (
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
-var _ = Describe("GetWorksByType", func() {
+var _ = Describe("Work lookups", func() {
 	var k8sClient client.Client
 
 	newWork := func(name, namespace string, labels map[string]string) *v1alpha1.Work {
@@ -53,29 +53,49 @@ var _ = Describe("GetWorksByType", func() {
 		).Build()
 	})
 
-	When("listing a Promise's works", func() {
-		It("looks in the pipeline namespace", func() {
-			promise := &unstructured.Unstructured{}
-			promise.SetName("redis")
+	Describe("GetWorksByType", func() {
+		When("listing a Promise's works", func() {
+			It("looks in the pipeline namespace", func() {
+				promise := &unstructured.Unstructured{}
+				promise.SetName("redis")
 
-			works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypePromise, promise, "pipelines")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(workNames(works)).To(ConsistOf("promise-work"))
+				works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypePromise, promise, "pipelines")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(workNames(works)).To(ConsistOf("promise-work"))
+			})
+		})
+
+		When("listing a resource request's works", func() {
+			When("its pipelines run in another namespace", func() {
+				It("only returns the works for the request's namespace", func() {
+					works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypeResource, newRequest("team-a"), "pipelines")
+					Expect(err).NotTo(HaveOccurred())
+					Expect(workNames(works)).To(ConsistOf("team-a-work"))
+				})
+			})
+
+			When("its pipelines run in the request's namespace", func() {
+				It("looks in the request's namespace", func() {
+					works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypeResource, newRequest("team-a"), "team-a")
+					Expect(err).NotTo(HaveOccurred())
+					Expect(workNames(works)).To(ConsistOf("request-namespace-work"))
+				})
+			})
 		})
 	})
 
-	When("listing a resource request's works", func() {
-		When("its pipelines run in another namespace", func() {
+	Describe("GetAllWorksForResource", func() {
+		When("the works are in a pipeline namespace", func() {
 			It("only returns the works for the request's namespace", func() {
-				works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypeResource, newRequest("team-a"), "pipelines")
+				works, err := resourceutil.GetAllWorksForResource(k8sClient, "pipelines", "redis", "my-request", "team-a")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(workNames(works)).To(ConsistOf("team-a-work"))
 			})
 		})
 
-		When("its pipelines run in the request's namespace", func() {
-			It("looks in the request's namespace", func() {
-				works, err := resourceutil.GetWorksByType(k8sClient, v1alpha1.WorkflowTypeResource, newRequest("team-a"), "team-a")
+		When("the works are in the request's namespace", func() {
+			It("returns the request's works", func() {
+				works, err := resourceutil.GetAllWorksForResource(k8sClient, "team-a", "redis", "my-request", "team-a")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(workNames(works)).To(ConsistOf("request-namespace-work"))
 			})
