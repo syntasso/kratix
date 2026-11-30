@@ -1205,10 +1205,8 @@ func setNewPipelineStatus(promise *v1alpha1.Promise) {
 	promise.Status.Kratix.Workflows["configure"] = v1alpha1.WorkflowStatus{Pipelines: workflowPipelinesStatus}
 }
 
-// reconcileAllRRs reruns the workflows of the resource requests affected by a change to the
-// Promise. A spec change only reaches requests that resolve to the revision it wrote; requests
-// pinned to another version keep running that version's spec, so rerunning them is wasted
-// work. The reconcile-resources label is an explicit request to rerun everything.
+// reconcileAllRRs reruns only requests on the revision this spec change wrote; requests pinned
+// to other versions would produce the same output. The reconcile-resources label reruns all.
 func (r *PromiseReconciler) reconcileAllRRs(ctx context.Context, promise *v1alpha1.Promise, rrGVK *schema.GroupVersionKind) error {
 	rrs := &unstructured.UnstructuredList{}
 	rrListGVK := *rrGVK
