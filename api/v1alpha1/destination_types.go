@@ -35,13 +35,11 @@ type StateStoreCoreFields struct {
 	// Delivery selects how documents reach this StateStore.
 	//+kubebuilder:validation:Optional
 	Delivery *Delivery `json:"delivery,omitempty"`
-	// DeletionPolicy decides what happens to the Destinations that use this
-	// StateStore when the StateStore is deleted:
-	// - orphan (default): the StateStore is removed straight away and its
-	//   Destinations are left behind
-	// - waitForDestinations: the StateStore stays until every Destination with
-	//   cleanup set to all that uses it has been deleted, so those Destinations
-	//   can remove their files from the StateStore
+	// DeletionPolicy decides whether this StateStore waits for its Destinations
+	// before it is removed:
+	// - orphan (default): the StateStore is removed straight away
+	// - waitForDestinations: the StateStore is removed only after every
+	//   Destination with cleanup set to all that uses it has been deleted
 	//+kubebuilder:validation:Optional
 	//+kubebuilder:validation:Enum=orphan;waitForDestinations
 	//+kubebuilder:default:=orphan
