@@ -235,7 +235,7 @@ func readWorkflowProgress(opts Opts) (Progress, error) {
 }
 
 func readPipelineWorks(opts Opts) (map[string]*v1alpha1.Work, error) {
-	works, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject)
+	works, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject, opts.namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +532,7 @@ func cleanup(opts Opts, namespace string) error {
 		pipelineNames[pipeline.Name] = true
 	}
 
-	allPipelineWorks, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject)
+	allPipelineWorks, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject, opts.namespace)
 	if err != nil {
 		logging.Error(opts.logger, err, "failed to list works for Promise", "promise", opts.parentObject.GetName())
 		return err

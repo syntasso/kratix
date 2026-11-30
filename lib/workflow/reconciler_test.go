@@ -1196,6 +1196,60 @@ var _ = Describe("Workflow Reconciler", func() {
 			})
 		})
 
+		When("the pipelines run in a pipeline namespace", func() {
+			const pipelineNamespace = "pipelines"
+			var opts workflow.Opts
+
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
+				workflowPipelines, uPromise = setupTest(promise, pipelines)
+				opts = workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, uPromise, workflowPipelines, "promise", 5, pipelineNamespace)
+
+				_, err := workflow.ReconcileConfigure(opts)
+				Expect(err).NotTo(HaveOccurred())
+				markJobInNamespaceAs(batchv1.JobComplete, pipelineNamespace, workflowPipelines[0].Job.Name)
+				setParentPipelinesSucceeded(uPromise, workflowPipelines, 1)
+			})
+
+			When("the first pipeline's Work is not ready", func() {
+				BeforeEach(func() {
+					createPipelineWorkIn(pipelineNamespace, promise.Name, "pipeline-1")
+					_, err := workflow.ReconcileConfigure(opts)
+					Expect(err).NotTo(HaveOccurred())
+				})
+
+				It("does not start the second pipeline", func() {
+					Expect(listJobs(pipelineNamespace)).To(ConsistOf(HaveField("Name", workflowPipelines[0].Job.Name)))
+				})
+			})
+
+			When("a pipeline is removed", func() {
+				var removedPipelineWork *v1alpha1.Work
+
+				BeforeEach(func() {
+					createPipelineWorkIn(pipelineNamespace, promise.Name, "pipeline-1")
+					removedPipelineWork = createPipelineWorkIn(pipelineNamespace, promise.Name, "pipeline-2")
+
+					remainingPipelines, updatedPromise := setupTest(promise, pipelines[:1])
+					setParentPipelinesSucceeded(updatedPromise, remainingPipelines, 1)
+					opts = workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, updatedPromise, remainingPipelines, "promise", 5, pipelineNamespace)
+					Expect(fakeK8sClient.Create(ctx, remainingPipelines[0].Job)).To(Succeed())
+					markJobInNamespaceAs(batchv1.JobComplete, pipelineNamespace, remainingPipelines[0].Job.Name)
+
+					passiveRequeue, err := workflow.ReconcileConfigure(opts)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(passiveRequeue).To(BeFalse())
+				})
+
+				It("deletes the removed pipeline's Work", func() {
+					works := v1alpha1.WorkList{}
+					Expect(fakeK8sClient.List(ctx, &works, client.InNamespace(pipelineNamespace))).To(Succeed())
+					Expect(works.Items).To(ConsistOf(HaveField("Spec.PromiseName", promise.Name)))
+					Expect(works.Items).NotTo(ContainElement(HaveField("Name", removedPipelineWork.Name)))
+				})
+			})
+		})
+
 		When("the first pipeline's only Work is a dry run", func() {
 			It("starts the second pipeline without waiting", func() {
 				opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, uPromise, workflowPipelines, "promise", 5, namespace)
@@ -3396,9 +3450,14 @@ func createFakeWorks(pipelines []v1alpha1.Pipeline, promiseName string) {
 
 func createPipelineWork(promiseName, pipelineName string) *v1alpha1.Work {
 	GinkgoHelper()
+	return createPipelineWorkIn(namespace, promiseName, pipelineName)
+}
+
+func createPipelineWorkIn(workNamespace, promiseName, pipelineName string) *v1alpha1.Work {
+	GinkgoHelper()
 	work := &v1alpha1.Work{}
 	work.Name = fmt.Sprintf("work-%s", uuid.New().String()[0:5])
-	work.Namespace = namespace
+	work.Namespace = workNamespace
 	work.Spec.PromiseName = promiseName
 	work.Labels = resourceutil.GetWorkLabels(promiseName, "", "", pipelineName, v1alpha1.WorkTypePromise)
 	work.Generation = 2
@@ -3573,10 +3632,14 @@ func markJobAsCompleteWithSuspend(name string, parentObject *unstructured.Unstru
 }
 
 func markJobAs(conditionType batchv1.JobConditionType, name string) {
+	markJobInNamespaceAs(conditionType, namespace, name)
+}
+
+func markJobInNamespaceAs(conditionType batchv1.JobConditionType, jobNamespace, name string) {
 	job := &batchv1.Job{}
 	ExpectWithOffset(1, fakeK8sClient.Get(ctx, types.NamespacedName{
 		Name:      name,
-		Namespace: namespace,
+		Namespace: jobNamespace,
 	}, job)).To(Succeed())
 
 	job.Status.Conditions = []batchv1.JobCondition{
