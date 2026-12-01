@@ -52,6 +52,11 @@ func (o *Opts) ParentObject() *unstructured.Unstructured {
 	return o.parentObject
 }
 
+// Namespace returns the namespace the workflow looks for its Jobs and Works in.
+func (o *Opts) Namespace() string {
+	return o.namespace
+}
+
 // SetAPIReader sets a reader that bypasses the cache. It is used to read a Job
 // that status says is running but the cache has not seen yet.
 func (o *Opts) SetAPIReader(reader client.Reader) {

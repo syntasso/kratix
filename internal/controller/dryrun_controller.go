@@ -624,7 +624,7 @@ func (r *DryRunReconciler) writeSummary(
 		if liveNS == "" {
 			liveNS = dryRun.Namespace
 		}
-		// ResourceNamespaceLabel is only set on Works when WorkflowPipelineNamespaceSet;
+		// ResourceNamespaceLabel is only set on Works when ResourceWorkflowNamespaceSet;
 		// don't require it in the selector — the Namespace ListOption is sufficient.
 		liveSelector := labels.Set{
 			v1alpha1.PromiseNameLabel:  promiseName,

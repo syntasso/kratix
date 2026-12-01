@@ -263,15 +263,11 @@ func PipelinesFromUnstructured(pipelines []unstructured.Unstructured, logger log
 
 // ForPromise defines the PipelineFactory fields for a Promise.
 func (p *Pipeline) ForPromise(promise *Promise, action Action) *PipelineFactory {
-	namespace := SystemNamespace
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
 	return &PipelineFactory{
 		ID:             promise.GetName() + "-promise-" + string(action) + "-" + p.GetName(),
 		Promise:        promise,
 		Pipeline:       p,
-		Namespace:      namespace,
+		Namespace:      promise.PromiseWorkflowNamespace(),
 		WorkflowType:   WorkflowTypePromise,
 		WorkflowAction: action,
 		ClusterScoped:  true,
@@ -293,18 +289,13 @@ func (p *Pipeline) ForResource(
 		}
 	}
 
-	namespace := resourceRequest.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
-
 	return &PipelineFactory{
 		ID:               promise.GetName() + "-resource-" + string(action) + "-" + p.GetName(),
 		Promise:          promise,
 		PromiseVersion:   promiseVersion,
 		Pipeline:         p,
 		ResourceRequest:  resourceRequest,
-		Namespace:        namespace,
+		Namespace:        promise.ResourceWorkflowNamespace(resourceRequest.GetNamespace()),
 		ResourceWorkflow: true,
 		WorkflowType:     WorkflowTypeResource,
 		WorkflowAction:   action,

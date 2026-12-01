@@ -245,10 +245,7 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 
 	r.removeUnversionedPipelineResources(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
 
-	namespace := rr.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
+	namespace := promise.ResourceWorkflowNamespace(rr.GetNamespace())
 	jobOpts := workflow.NewOpts(
 		ctx,
 		r.Client,
@@ -333,12 +330,9 @@ func (r *DynamicResourceRequestController) removeUnversionedPipelineResources(
 		logging.Warn(logger, "failed to remove unversioned pipeline RBAC; will retry on the next reconcile", "error", err)
 	}
 
-	// Promise workflows run in kratix-platform-system, or in the pipelineNamespace of the live promise.
+	// Promise workflows run in kratix-platform-system, or in the Promise workflow namespace of the live promise.
 	// The spec here is the pinned revision's, so kratix-platform-system is always kept as well.
-	promiseWorkflowNamespaces := []string{v1alpha1.SystemNamespace}
-	if promise.WorkflowPipelineNamespaceSet() {
-		promiseWorkflowNamespaces = append(promiseWorkflowNamespaces, promise.Spec.Workflows.Config.PipelineNamespace)
-	}
+	promiseWorkflowNamespaces := []string{v1alpha1.SystemNamespace, promise.PromiseWorkflowNamespace()}
 	if err := workflow.RemoveUnversionedDestinationSelectors(ctx, r.Client, logger, pipelines, promiseWorkflowNamespaces...); err != nil {
 		logging.Warn(logger, "failed to remove unversioned destination selectors; will retry on the next reconcile", "error", err)
 	}
@@ -1323,10 +1317,7 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1al
 		return ctrl.Result{}, nil
 	}
 
-	namespace := resourceRequest.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
+	namespace := promise.ResourceWorkflowNamespace(resourceRequest.GetNamespace())
 
 	if controllerutil.ContainsFinalizer(resourceRequest, runDeleteWorkflowsFinalizer) {
 		pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionDelete, resourceRequest, promiseVersion, o.logger)

@@ -33,6 +33,16 @@ const (
 	updatedPromisePath             = "assets/redis-simple-promise-updated.yaml"
 )
 
+// resourcePipelineNamespaceFields are the Promise fields that move resource workflows,
+// and the Works they write, out of the request namespace.
+var resourcePipelineNamespaceFields = []struct {
+	name string
+	set  func(promise *v1alpha1.Promise, namespace string)
+}{
+	{"config.pipelineNamespace", func(p *v1alpha1.Promise, ns string) { p.Spec.Workflows.Config.PipelineNamespace = ns }},
+	{"config.resource.pipelineNamespace", func(p *v1alpha1.Promise, ns string) { p.Spec.Workflows.Config.Resource.PipelineNamespace = ns }},
+}
+
 func promiseFromFile(path string) *v1alpha1.Promise {
 	promiseBody, err := os.Open(path)
 	Expect(err).ToNot(HaveOccurred())

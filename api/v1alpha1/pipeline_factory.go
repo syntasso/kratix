@@ -250,7 +250,7 @@ func (p *PipelineFactory) workCreatorContainer() corev1.Container {
 		args = append(args, "--resource-name", p.ResourceRequest.GetName())
 	}
 
-	if p.ResourceWorkflow && p.Promise.WorkflowPipelineNamespaceSet() {
+	if p.ResourceWorkflow && p.Promise.ResourceWorkflowNamespaceSet() {
 		args = append(args, "--resource-namespace", p.ResourceRequest.GetNamespace())
 	}
 
@@ -465,7 +465,7 @@ func (p *PipelineFactory) pipelineJobName() string {
 
 	if p.ResourceWorkflow {
 		name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetName())
-		if p.Promise.WorkflowPipelineNamespaceSet() {
+		if p.Promise.ResourceWorkflowNamespaceSet() {
 			name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetNamespace())
 		}
 	}
@@ -482,7 +482,7 @@ func (p *PipelineFactory) pipelineJobLabels(requestSHA string) map[string]string
 	ls = labels.Merge(ls, managedByKratixLabel())
 	if p.ResourceWorkflow {
 		ls = labels.Merge(ls, resourceNameLabel(p.ResourceRequest.GetName()))
-		if p.Promise.WorkflowPipelineNamespaceSet() {
+		if p.Promise.ResourceWorkflowNamespaceSet() {
 			ls = labels.Merge(ls, resourceNamespaceLabel(p.ResourceRequest.GetNamespace()))
 		}
 	}
