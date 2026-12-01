@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +20,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -123,8 +126,9 @@ func (reconcileCtx *stateStoreReconcileContext) Reconcile() (ctrl.Result, error)
 		return reconcileCtx.reconcileDeletion()
 	}
 
-	if err := reconcileCtx.addFinalizer(); err != nil {
-		return ctrl.Result{}, err
+	if !controllerutil.ContainsFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer) {
+		controllerutil.AddFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer)
+		return ctrl.Result{}, reconcileCtx.update()
 	}
 
 	if reconcileCtx.stateStore.GetGeneration() != reconcileCtx.stateStore.GetObservedGeneration() {
@@ -164,15 +168,6 @@ func (reconcileCtx *stateStoreReconcileContext) Reconcile() (ctrl.Result, error)
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
-}
-
-// addFinalizer does not end the reconcile, because the controller ignores
-// changes that only touch metadata and would not reconcile again.
-func (reconcileCtx *stateStoreReconcileContext) addFinalizer() error {
-	if !controllerutil.AddFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer) {
-		return nil
-	}
-	return reconcileCtx.update()
 }
 
 // update keeps the GVK, which the client clears on typed objects and the
@@ -259,6 +254,17 @@ func (reconcileCtx *stateStoreReconcileContext) setWaitingForDestinationsStatus(
 		Message: stateStoreWaitingForDestinationsConditionMessage + strings.Join(destinationNames, ", "),
 		Status:  metav1.ConditionFalse,
 	}, func() {})
+}
+
+// stateStoreChangedPredicate leaves out status updates, which the reconcile
+// makes itself, so stores do not check their permissions in a loop.
+func stateStoreChangedPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectNew.GetGeneration() != e.ObjectOld.GetGeneration() ||
+				!slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+		},
+	}
 }
 
 // stateStoreRequestsForDestination only asks for a store that is being

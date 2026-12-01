@@ -84,3 +84,7 @@ func EnsureComponentDryRuns(
 func StateStoreObservedGenerationChangedPredicate() predicate.Funcs {
 	return stateStoreObservedGenerationChanged()
 }
+
+func StateStoreChangedPredicate() predicate.Funcs {
+	return stateStoreChangedPredicate()
+}
