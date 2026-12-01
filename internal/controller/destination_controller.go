@@ -137,12 +137,11 @@ func (d *destinationReconcileContext) Reconcile() (ctrl.Result, error) {
 	}
 
 	ref := d.destination.Spec.StateStoreRef
-	exists, err := stateStoreExists(d.ctx, d.client, ref)
-	if err != nil {
+	if err := checkStateStoreUsable(d.ctx, d.client, ref, !d.destination.DeletionTimestamp.IsZero()); err != nil {
+		if errors.Is(err, errStateStoreNotFound) || errors.Is(err, errStateStoreDeleting) {
+			return d.stateStoreUnavailable(stateStoreUnusableReason(err), err)
+		}
 		return ctrl.Result{}, err
-	}
-	if !exists {
-		return d.stateStoreUnavailable("StateStoreNotFound", errors.New("not found"))
 	}
 
 	repo, err := d.repositoryCache.GetRepositoryByTypeAndName(ref.Kind, ref.Name)
@@ -233,7 +232,7 @@ func (r *DestinationReconciler) findDestinationsForStateStore(stateStoreType str
 	return func(ctx context.Context, stateStore client.Object) []reconcile.Request {
 		destinationList := &v1alpha1.DestinationList{}
 		if err := r.Client.List(ctx, destinationList, client.MatchingFields{
-			v1alpha1.DestinationStateStoreRefIndex: r.stateStoreRefKey(stateStoreType, stateStore.GetName()),
+			v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(stateStoreType, stateStore.GetName()),
 		}); err != nil {
 			logging.Error(r.Log, err, "error listing destinations for state store")
 			return nil
@@ -252,19 +251,21 @@ func (r *DestinationReconciler) findDestinationsForStateStore(stateStoreType str
 	}
 }
 
-func (r *DestinationReconciler) stateStoreRefKey(stateStoreKind, stateStoreName string) string {
+func stateStoreRefKey(stateStoreKind, stateStoreName string) string {
 	return fmt.Sprintf("%s.%s", stateStoreKind, stateStoreName)
+}
+
+// DestinationStateStoreRefKeys is the DestinationStateStoreRefIndex extractor.
+func DestinationStateStoreRefKeys(obj client.Object) []string {
+	ref := obj.(*v1alpha1.Destination).Spec.StateStoreRef
+	return []string{stateStoreRefKey(ref.Kind, ref.Name)}
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DestinationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Create an index on the state store reference
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.Destination{}, v1alpha1.DestinationStateStoreRefIndex,
-		func(rawObj client.Object) []string {
-			destination := rawObj.(*v1alpha1.Destination)
-			return []string{r.stateStoreRefKey(destination.Spec.StateStoreRef.Kind, destination.Spec.StateStoreRef.Name)}
-		},
-	)
+		DestinationStateStoreRefKeys)
 	if err != nil {
 		return err
 	}
@@ -411,9 +412,15 @@ func (d *destinationReconcileContext) stateStoreUnavailable(reason string, err e
 	return defaultRequeue, nil
 }
 
-// stateStoreExists treats a store that is being deleted as gone, so nothing
-// new is written to it.
-func stateStoreExists(ctx context.Context, c client.Client, ref *v1alpha1.StateStoreReference) (bool, error) {
+// errStateStoreDeleting means nothing new should be written to the store.
+// Callers that are removing their files can still use it, as the store may be
+// waiting for them before it goes.
+var (
+	errStateStoreNotFound = errors.New("not found")
+	errStateStoreDeleting = errors.New("being deleted")
+)
+
+func checkStateStoreUsable(ctx context.Context, c client.Client, ref *v1alpha1.StateStoreReference, removingFiles bool) error {
 	var store client.Object
 	switch ref.Kind {
 	case "GitStateStore":
@@ -421,14 +428,24 @@ func stateStoreExists(ctx context.Context, c client.Client, ref *v1alpha1.StateS
 	case "BucketStateStore":
 		store = &v1alpha1.BucketStateStore{}
 	default:
-		return false, nil
+		return errStateStoreNotFound
 	}
 
 	if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return false, nil
+			return errStateStoreNotFound
 		}
-		return false, err
+		return err
 	}
-	return store.GetDeletionTimestamp().IsZero(), nil
+	if !removingFiles && !store.GetDeletionTimestamp().IsZero() {
+		return errStateStoreDeleting
+	}
+	return nil
+}
+
+func stateStoreUnusableReason(err error) string {
+	if errors.Is(err, errStateStoreDeleting) {
+		return "StateStoreDeleting"
+	}
+	return "StateStoreNotFound"
 }

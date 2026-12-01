@@ -326,6 +326,59 @@ var _ = Describe("WorkPlacementReconciler", func() {
 				})
 			})
 
+			When("the state store is being deleted", func() {
+				BeforeEach(func() {
+					_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+					Expect(err).NotTo(HaveOccurred())
+					recorder.delivered = nil
+
+					bucketStateStore.SetFinalizers([]string{"kratix.io/wait-for-destinations"})
+					Expect(fakeK8sClient.Update(ctx, &bucketStateStore)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, &bucketStateStore)).To(Succeed())
+				})
+
+				When("the work placement is not being deleted", func() {
+					var result ctrl.Result
+
+					BeforeEach(func() {
+						var err error
+						result, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&workPlacement)})
+						Expect(err).NotTo(HaveOccurred())
+					})
+
+					It("does not write to the state store and requeues", func() {
+						Expect(recorder.delivered).To(BeEmpty())
+						Expect(result.RequeueAfter).To(Equal(15 * time.Second))
+					})
+
+					It("marks the work placement as not ready", func() {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &workPlacement)).To(Succeed())
+						Expect(workPlacement.Status.Conditions).To(ContainElement(SatisfyAll(
+							HaveField("Type", "WriteSucceeded"),
+							HaveField("Status", metav1.ConditionFalse),
+							HaveField("Message", `Destination "test-destination" is not ready: BucketStateStore/test-state-store: being deleted`),
+						)))
+					})
+				})
+
+				When("the work placement is deleted", func() {
+					BeforeEach(func() {
+						Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+						_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+						Expect(err).NotTo(HaveOccurred())
+					})
+
+					It("removes its files", func() {
+						Expect(removals()).To(HaveLen(1))
+					})
+
+					It("removes the work placement", func() {
+						err := fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})
+						Expect(errors.IsNotFound(err)).To(BeTrue())
+					})
+				})
+			})
+
 			When("the work placement is deleted before its first successful write", func() {
 				It("cleans up without requiring the .kratix state file", func() {
 					_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{

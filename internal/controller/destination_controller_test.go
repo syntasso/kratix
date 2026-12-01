@@ -405,6 +405,35 @@ var _ = Describe("DestinationReconciler", func() {
 					})
 				})
 
+				When("the state store is being deleted", func() {
+					var writesBeforeDelete int
+
+					BeforeEach(func() {
+						result, reconcileErr = t.reconcileUntilCompletion(reconciler, testDestination)
+						Expect(reconcileErr).NotTo(HaveOccurred())
+						writesBeforeDelete = fakeWriter.UpdateFilesCallCount()
+
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(stateStore), stateStore)).To(Succeed())
+						stateStore.SetFinalizers([]string{"kratix.io/wait-for-destinations"})
+						Expect(fakeK8sClient.Update(ctx, stateStore)).To(Succeed())
+						Expect(fakeK8sClient.Delete(ctx, stateStore)).To(Succeed())
+					})
+
+					It("marks the destination as not ready and requeues", func() {
+						Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Second * 15}))
+						Expect(updatedDestination.Status.Conditions).To(ContainElement(SatisfyAll(
+							HaveField("Type", "Ready"),
+							HaveField("Message", fmt.Sprintf("%s/%s: being deleted", stateStoreKind, stateStore.GetName())),
+							HaveField("Reason", "StateStoreDeleting"),
+							HaveField("Status", metav1.ConditionFalse),
+						)))
+					})
+
+					It("does not write to the state store", func() {
+						Expect(fakeWriter.UpdateFilesCallCount()).To(Equal(writesBeforeDelete))
+					})
+				})
+
 				Describe("cleanup mode", func() {
 					var workPlacement v1alpha1.WorkPlacement
 					BeforeEach(func() {
@@ -481,6 +510,29 @@ var _ = Describe("DestinationReconciler", func() {
 							It("does not touch the state store or the workplacements", func() {
 								Expect(fakeWriter.DeleteFilesCallCount()).To(Equal(0))
 								Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})).To(Succeed())
+							})
+						})
+
+						When("the destination and its state store are both being deleted", func() {
+							BeforeEach(func() {
+								Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(stateStore), stateStore)).To(Succeed())
+								stateStore.SetFinalizers([]string{"kratix.io/wait-for-destinations"})
+								Expect(fakeK8sClient.Update(ctx, stateStore)).To(Succeed())
+								Expect(fakeK8sClient.Delete(ctx, stateStore)).To(Succeed())
+								Expect(fakeK8sClient.Delete(ctx, testDestination)).To(Succeed())
+							})
+
+							It("removes its files from the state store", func() {
+								Expect(reconcileErr).NotTo(HaveOccurred())
+								Expect(fakeWriter.DeleteFilesCallCount()).To(Equal(1))
+							})
+
+							It("deletes the workplacement", func() {
+								Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(&workPlacement), &v1alpha1.WorkPlacement{})).To(MatchError(ContainSubstring("not found")))
+							})
+
+							It("removes the destination", func() {
+								Expect(fakeK8sClient.Get(ctx, testDestinationName, &v1alpha1.Destination{})).To(MatchError(ContainSubstring("not found")))
 							})
 						})
 					})

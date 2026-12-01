@@ -231,12 +231,11 @@ func (w *workPlacementReconcileContext) Reconcile() (result ctrl.Result, retErr 
 		return w.markDestinationNotReady(destinationReady.Message)
 	}
 
-	exists, err := stateStoreExists(w.ctx, w.client, w.destination.Spec.StateStoreRef)
-	if err != nil {
+	if err := checkStateStoreUsable(w.ctx, w.client, w.destination.Spec.StateStoreRef, !w.workPlacement.DeletionTimestamp.IsZero()); err != nil {
+		if errors.Is(err, errStateStoreNotFound) || errors.Is(err, errStateStoreDeleting) {
+			return w.stateStoreUnusable(err)
+		}
 		return ctrl.Result{}, err
-	}
-	if !exists {
-		return w.stateStoreNotFound()
 	}
 
 	repo, err := w.repositoryCache.GetRepositoryByTypeAndName(
@@ -290,13 +289,13 @@ func (w *workPlacementReconcileContext) Reconcile() (result ctrl.Result, retErr 
 	return w.recordDeliveryResult(repo.DeliveryMode, written)
 }
 
-func (w *workPlacementReconcileContext) stateStoreNotFound() (ctrl.Result, error) {
+func (w *workPlacementReconcileContext) stateStoreUnusable(err error) (ctrl.Result, error) {
 	ref := w.destination.Spec.StateStoreRef
 	if !w.workPlacement.DeletionTimestamp.IsZero() {
 		logging.Warn(w.logger, "state store not found; cannot remove files", "stateStore", fmt.Sprintf("%s/%s", ref.Kind, ref.Name))
 		return defaultRequeue, nil
 	}
-	return w.markDestinationNotReady(fmt.Sprintf("%s/%s: not found", ref.Kind, ref.Name))
+	return w.markDestinationNotReady(fmt.Sprintf("%s/%s: %s", ref.Kind, ref.Name, err.Error()))
 }
 
 func (w *workPlacementReconcileContext) repositoryUnavailable(err error) (ctrl.Result, error) {

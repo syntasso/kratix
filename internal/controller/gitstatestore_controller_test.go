@@ -196,6 +196,11 @@ var _ = Describe("GitStateStore Controller", func() {
 			_, err := t.reconcileUntilCompletion(reconciler, gitStateStore)
 			Expect(err).NotTo(HaveOccurred())
 
+			// Without the finalizer, the store can go before Kratix sees the deletion.
+			Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+			updatedGitStateStore.SetFinalizers(nil)
+			Expect(fakeK8sClient.Update(ctx, updatedGitStateStore)).To(Succeed())
+
 			Expect(fakeK8sClient.Delete(ctx, gitStateStore)).To(Succeed())
 			recreated := &v1alpha1.GitStateStore{
 				ObjectMeta: metav1.ObjectMeta{Name: gitStateStore.GetName(), Generation: 1},
@@ -210,6 +215,176 @@ var _ = Describe("GitStateStore Controller", func() {
 
 		It("uses the new settings", func() {
 			Expect(writerURLs).To(Equal([]string{"localhost:3000", "localhost:4000"}))
+		})
+	})
+
+	Describe("waiting for Destinations", func() {
+		var (
+			repositoryCache controller.RepositoryCache
+			repoDir         string
+		)
+
+		createDestination := func(name, storeKind, cleanup string) {
+			Expect(fakeK8sClient.Create(ctx, newStateStoreDestination(name, storeKind, gitStateStore.Name, cleanup))).To(Succeed())
+		}
+
+		reconcileStore := func() {
+			_, err := t.reconcileUntilCompletion(reconciler, gitStateStore)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		createStore := func() {
+			Expect(fakeK8sClient.Create(ctx, gitStateStore)).To(Succeed())
+			reconcileStore()
+		}
+
+		BeforeEach(func() {
+			repositoryCache = controller.NewRepositoryCache()
+			reconciler.RepositoryCache = repositoryCache
+			repoDir = GinkgoT().TempDir()
+			fakeWriter.InitReturns(repoDir, nil)
+
+			gitStateStore.Generation = 1
+		})
+
+		When("only Destinations with cleanup none use it", func() {
+			BeforeEach(func() {
+				createDestination("dest-keep", "GitStateStore", v1alpha1.DestinationCleanupNone)
+				createDestination("dest-other", "BucketStateStore", v1alpha1.DestinationCleanupAll)
+				Expect(fakeK8sClient.Create(ctx, secret)).To(Succeed())
+				createStore()
+			})
+
+			It("adds the finalizer", func() {
+				Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+				Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+			})
+
+			When("it is deleted", func() {
+				BeforeEach(func() {
+					Expect(fakeK8sClient.Delete(ctx, gitStateStore)).To(Succeed())
+					reconcileStore()
+				})
+
+				It("removes the store", func() {
+					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(MatchError(ContainSubstring("not found")))
+				})
+
+				It("cleans up the repository without cloning it again", func() {
+					_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
+					Expect(err).To(MatchError(controller.ErrCacheMiss))
+					Expect(fakeWriter.InitCallCount()).To(Equal(1))
+				})
+			})
+		})
+
+		When("Destinations with cleanup all use it", func() {
+			BeforeEach(func() {
+				createDestination("dest-b", "GitStateStore", v1alpha1.DestinationCleanupAll)
+				createDestination("dest-a", "GitStateStore", v1alpha1.DestinationCleanupAll)
+				createDestination("dest-keep", "GitStateStore", v1alpha1.DestinationCleanupNone)
+			})
+
+			When("its secret does not exist", func() {
+				BeforeEach(createStore)
+
+				It("does not add the finalizer", func() {
+					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+					Expect(updatedGitStateStore.GetFinalizers()).To(BeEmpty())
+				})
+			})
+
+			When("its secret exists", func() {
+				BeforeEach(func() {
+					Expect(fakeK8sClient.Create(ctx, secret)).To(Succeed())
+					createStore()
+				})
+
+				It("adds the finalizer", func() {
+					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+					Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+				})
+
+				When("it is deleted", func() {
+					BeforeEach(func() {
+						Expect(fakeK8sClient.Delete(ctx, gitStateStore)).To(Succeed())
+						bumpGeneration(gitStateStore)
+						reconcileStore()
+					})
+
+					It("keeps the store and its finalizer", func() {
+						Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+						Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+					})
+
+					It("lists those Destinations in its status", func() {
+						Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+						Expect(updatedGitStateStore.Status.Conditions).To(ContainElement(SatisfyAll(
+							HaveField("Type", "DestinationsDeleted"),
+							HaveField("Status", metav1.ConditionFalse),
+							HaveField("Reason", "WaitingForDestinations"),
+							HaveField("Message", "Waiting for Destinations to be deleted: dest-a, dest-b"),
+						)))
+					})
+
+					It("keeps the repository without cloning it again", func() {
+						_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
+						Expect(err).NotTo(HaveOccurred())
+						Expect(repoDir).To(BeADirectory())
+						Expect(fakeWriter.InitCallCount()).To(Equal(1))
+					})
+
+					When("the controller restarts", func() {
+						BeforeEach(func() {
+							repositoryCache = controller.NewRepositoryCache()
+							reconciler.RepositoryCache = repositoryCache
+							reconcileStore()
+						})
+
+						It("sets up the repository again", func() {
+							_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
+							Expect(err).NotTo(HaveOccurred())
+						})
+					})
+
+					When("those Destinations are changed to cleanup none", func() {
+						BeforeEach(func() {
+							setDestinationCleanup("dest-a", v1alpha1.DestinationCleanupNone)
+							setDestinationCleanup("dest-b", v1alpha1.DestinationCleanupNone)
+							reconcileStore()
+						})
+
+						It("removes the store", func() {
+							Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(MatchError(ContainSubstring("not found")))
+						})
+
+						It("cleans up the repository", func() {
+							_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
+							Expect(err).To(MatchError(controller.ErrCacheMiss))
+							Expect(repoDir).NotTo(BeAnExistingFile())
+						})
+					})
+
+					When("those Destinations are deleted", func() {
+						BeforeEach(func() {
+							for _, name := range []string{"dest-a", "dest-b"} {
+								Expect(fakeK8sClient.Delete(ctx, &v1alpha1.Destination{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+							}
+							reconcileStore()
+						})
+
+						It("removes the store", func() {
+							Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(MatchError(ContainSubstring("not found")))
+						})
+
+						It("cleans up the repository", func() {
+							_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
+							Expect(err).To(MatchError(controller.ErrCacheMiss))
+							Expect(repoDir).NotTo(BeAnExistingFile())
+						})
+					})
+				})
+			})
 		})
 	})
 
