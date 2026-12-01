@@ -58,7 +58,7 @@ var _ = Describe("State store waiting for Destinations", Label("destination"), f
 			bucketRemoveAll(storeWaitPath + "/" + cleanupNoneName)
 		})
 
-		It("waits for Destinations with cleanup all before it is removed", func() {
+		It("waits for Destinations with cleanup all to be deleted first", func() {
 			WaitReady("bucketstatestore", storeName)
 			WaitReady("destination", cleanupAllName)
 			WaitReady("destination", cleanupNoneName)
