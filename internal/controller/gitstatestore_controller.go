@@ -109,7 +109,7 @@ func (r *GitStateStoreReconciler) newReconcileContext(ctx context.Context, logge
 			stateStoreCtx.secretErr = err
 			return stateStoreCtx, nil
 		}
-		if updateErr := stateStoreCtx.updateFinalizer(); updateErr != nil {
+		if updateErr := stateStoreCtx.addFinalizer(); updateErr != nil {
 			return nil, updateErr
 		}
 		return nil, stateStoreCtx.setNotReadyStatus(err)

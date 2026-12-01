@@ -196,6 +196,11 @@ var _ = Describe("GitStateStore Controller", func() {
 			_, err := t.reconcileUntilCompletion(reconciler, gitStateStore)
 			Expect(err).NotTo(HaveOccurred())
 
+			// Without the finalizer, the store can go before Kratix sees the deletion.
+			Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
+			updatedGitStateStore.SetFinalizers(nil)
+			Expect(fakeK8sClient.Update(ctx, updatedGitStateStore)).To(Succeed())
+
 			Expect(fakeK8sClient.Delete(ctx, gitStateStore)).To(Succeed())
 			recreated := &v1alpha1.GitStateStore{
 				ObjectMeta: metav1.ObjectMeta{Name: gitStateStore.GetName(), Generation: 1},
@@ -250,21 +255,9 @@ var _ = Describe("GitStateStore Controller", func() {
 				createStore()
 			})
 
-			It("does not add the finalizer", func() {
+			It("adds the finalizer", func() {
 				Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
-				Expect(updatedGitStateStore.GetFinalizers()).To(BeEmpty())
-			})
-
-			When("one of them is changed to cleanup all", func() {
-				BeforeEach(func() {
-					setDestinationCleanup("dest-keep", v1alpha1.DestinationCleanupAll)
-					reconcileStore()
-				})
-
-				It("adds the finalizer", func() {
-					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
-					Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
-				})
+				Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
 			})
 
 			When("it is deleted", func() {
@@ -277,9 +270,10 @@ var _ = Describe("GitStateStore Controller", func() {
 					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(MatchError(ContainSubstring("not found")))
 				})
 
-				It("cleans up the repository", func() {
+				It("cleans up the repository without cloning it again", func() {
 					_, err := repositoryCache.GetRepositoryByTypeAndName("GitStateStore", gitStateStore.GetName())
 					Expect(err).To(MatchError(controller.ErrCacheMiss))
+					Expect(fakeWriter.InitCallCount()).To(Equal(1))
 				})
 			})
 		})
@@ -309,19 +303,6 @@ var _ = Describe("GitStateStore Controller", func() {
 				It("adds the finalizer", func() {
 					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
 					Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
-				})
-
-				When("they are changed to cleanup none", func() {
-					BeforeEach(func() {
-						setDestinationCleanup("dest-a", v1alpha1.DestinationCleanupNone)
-						setDestinationCleanup("dest-b", v1alpha1.DestinationCleanupNone)
-						reconcileStore()
-					})
-
-					It("removes the finalizer", func() {
-						Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
-						Expect(updatedGitStateStore.GetFinalizers()).To(BeEmpty())
-					})
 				})
 
 				When("it is deleted", func() {

@@ -205,21 +205,9 @@ var _ = Describe("BucketStateStore Controller", func() {
 				createStore()
 			})
 
-			It("does not add the finalizer", func() {
+			It("adds the finalizer", func() {
 				Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-				Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
-			})
-
-			When("one of them is changed to cleanup all", func() {
-				BeforeEach(func() {
-					setDestinationCleanup("dest-keep", v1alpha1.DestinationCleanupAll)
-					reconcileStore()
-				})
-
-				It("adds the finalizer", func() {
-					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-					Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
-				})
+				Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
 			})
 
 			When("it is deleted", func() {
@@ -263,18 +251,6 @@ var _ = Describe("BucketStateStore Controller", func() {
 				It("adds the finalizer", func() {
 					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
 					Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
-				})
-
-				When("that Destination is changed to cleanup none", func() {
-					BeforeEach(func() {
-						setDestinationCleanup("dest-a", v1alpha1.DestinationCleanupNone)
-						reconcileStore()
-					})
-
-					It("removes the finalizer", func() {
-						Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-						Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
-					})
 				})
 
 				When("it is deleted", func() {

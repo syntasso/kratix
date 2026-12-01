@@ -123,7 +123,7 @@ func (reconcileCtx *stateStoreReconcileContext) Reconcile() (ctrl.Result, error)
 		return reconcileCtx.reconcileDeletion()
 	}
 
-	if err := reconcileCtx.updateFinalizer(); err != nil {
+	if err := reconcileCtx.addFinalizer(); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -166,21 +166,10 @@ func (reconcileCtx *stateStoreReconcileContext) Reconcile() (ctrl.Result, error)
 	return ctrl.Result{}, nil
 }
 
-// updateFinalizer does not end the reconcile, because the controller ignores
+// addFinalizer does not end the reconcile, because the controller ignores
 // changes that only touch metadata and would not reconcile again.
-func (reconcileCtx *stateStoreReconcileContext) updateFinalizer() error {
-	waitingFor, err := reconcileCtx.destinationsToWaitFor()
-	if err != nil {
-		return err
-	}
-	store := reconcileCtx.stateStore
-	var changed bool
-	if len(waitingFor) > 0 {
-		changed = controllerutil.AddFinalizer(store, waitForDestinationsFinalizer)
-	} else {
-		changed = controllerutil.RemoveFinalizer(store, waitForDestinationsFinalizer)
-	}
-	if !changed {
+func (reconcileCtx *stateStoreReconcileContext) addFinalizer() error {
+	if !controllerutil.AddFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer) {
 		return nil
 	}
 	return reconcileCtx.update()
@@ -201,6 +190,14 @@ func (reconcileCtx *stateStoreReconcileContext) reconcileDeletion() (ctrl.Result
 		return ctrl.Result{}, reconcileCtx.repositoryCache.Cleanup(store)
 	}
 
+	waitingFor, err := reconcileCtx.destinationsToWaitFor()
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(waitingFor) == 0 {
+		return ctrl.Result{}, reconcileCtx.release()
+	}
+
 	// The generation changes when deletion starts, so the repository is not
 	// cleaned up here: Destinations and WorkPlacements still need it to remove
 	// their files.
@@ -217,21 +214,13 @@ func (reconcileCtx *stateStoreReconcileContext) reconcileDeletion() (ctrl.Result
 		}
 	}
 
-	waitingFor, err := reconcileCtx.destinationsToWaitFor()
-	if err != nil {
+	if err := reconcileCtx.setWaitingForDestinationsStatus(waitingFor); err != nil {
+		if kerrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
 		return ctrl.Result{}, err
 	}
-	if len(waitingFor) > 0 {
-		if err := reconcileCtx.setWaitingForDestinationsStatus(waitingFor); err != nil {
-			if kerrors.IsConflict(err) {
-				return fastRequeue, nil
-			}
-			return ctrl.Result{}, err
-		}
-		return waitResult, nil
-	}
-
-	return ctrl.Result{}, reconcileCtx.release()
+	return waitResult, nil
 }
 
 func (reconcileCtx *stateStoreReconcileContext) release() error {
@@ -242,17 +231,13 @@ func (reconcileCtx *stateStoreReconcileContext) release() error {
 	return reconcileCtx.repositoryCache.Cleanup(reconcileCtx.stateStore)
 }
 
+// destinationsToWaitFor leaves out Destinations with cleanup none, as they
+// do not remove anything from the store when they are deleted.
 func (reconcileCtx *stateStoreReconcileContext) destinationsToWaitFor() ([]string, error) {
 	store := reconcileCtx.stateStore
-	return cleanupAllDestinations(reconcileCtx.ctx, reconcileCtx.client, store.GetObjectKind().GroupVersionKind().Kind, store.GetName())
-}
-
-// cleanupAllDestinations leaves out Destinations with cleanup none, as they
-// do not remove anything from the store when they are deleted.
-func cleanupAllDestinations(ctx context.Context, c client.Client, storeKind, storeName string) ([]string, error) {
 	destinations := &v1alpha1.DestinationList{}
-	if err := c.List(ctx, destinations, client.MatchingFields{
-		v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(storeKind, storeName),
+	if err := reconcileCtx.client.List(reconcileCtx.ctx, destinations, client.MatchingFields{
+		v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(store.GetObjectKind().GroupVersionKind().Kind, store.GetName()),
 	}); err != nil {
 		return nil, err
 	}
@@ -276,9 +261,9 @@ func (reconcileCtx *stateStoreReconcileContext) setWaitingForDestinationsStatus(
 	}, func() {})
 }
 
-// stateStoreRequestsForDestination asks for a store only when it is being
-// deleted or its finalizer needs to change, so changes to Destinations do not
-// make every store validate its permissions again.
+// stateStoreRequestsForDestination only asks for a store that is being
+// deleted, so changes to Destinations do not make every store validate its
+// permissions again.
 func stateStoreRequestsForDestination(c client.Client, kind string, newStore func() client.Object) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		ref := obj.(*v1alpha1.Destination).Spec.StateStoreRef
@@ -286,21 +271,10 @@ func stateStoreRequestsForDestination(c client.Client, kind string, newStore fun
 			return nil
 		}
 		store := newStore()
-		if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil || store.GetDeletionTimestamp().IsZero() {
 			return nil
 		}
-		request := []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref.Name}}}
-		if !store.GetDeletionTimestamp().IsZero() {
-			return request
-		}
-		waitingFor, err := cleanupAllDestinations(ctx, c, kind, ref.Name)
-		if err != nil {
-			return request
-		}
-		if controllerutil.ContainsFinalizer(store, waitForDestinationsFinalizer) == (len(waitingFor) > 0) {
-			return nil
-		}
-		return request
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref.Name}}}
 	}
 }
 

@@ -129,8 +129,9 @@ var _ = Describe("State store waiting for Destinations", Label("destination"), f
 			WaitReady("bucketstatestore", storeName)
 			WaitReady("destination", destinationName)
 
-			Expect(platform.Kubectl("get", "bucketstatestore", storeName,
-				"-o", "jsonpath={.metadata.finalizers}")).To(BeEmpty())
+			Eventually(func() string {
+				return platform.Kubectl("get", "bucketstatestore", storeName, "-o", "jsonpath={.metadata.finalizers}")
+			}).Should(ContainSubstring("kratix.io/wait-for-destinations"))
 
 			platform.Kubectl("delete", "bucketstatestore", storeName, "--wait=false")
 
