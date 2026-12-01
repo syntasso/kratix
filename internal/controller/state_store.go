@@ -219,11 +219,11 @@ func (reconcileCtx *stateStoreReconcileContext) reconcileDeletion() (ctrl.Result
 }
 
 func (reconcileCtx *stateStoreReconcileContext) release() error {
-	controllerutil.RemoveFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer)
-	if err := reconcileCtx.update(); err != nil {
+	if err := reconcileCtx.repositoryCache.Cleanup(reconcileCtx.stateStore); err != nil {
 		return err
 	}
-	return reconcileCtx.repositoryCache.Cleanup(reconcileCtx.stateStore)
+	controllerutil.RemoveFinalizer(reconcileCtx.stateStore, waitForDestinationsFinalizer)
+	return reconcileCtx.update()
 }
 
 // destinationsToWaitFor leaves out Destinations with cleanup none, as they
