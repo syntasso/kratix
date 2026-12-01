@@ -31,6 +31,8 @@ const (
 	KratixPrefix                         = "kratix.io/"
 	PromiseVersionLabel                  = KratixPrefix + "promise-version"
 	PromiseNameLabel                     = KratixPrefix + "promise-name"
+	AggregateToViewLabel                 = KratixPrefix + "aggregate-to-view"
+	AggregateToEditLabel                 = KratixPrefix + "aggregate-to-edit"
 	ResourceNameLabel                    = KratixPrefix + "resource-name"
 	ResourceNamespaceLabel               = KratixPrefix + "resource-namespace"
 	PipelineNameLabel                    = KratixPrefix + "pipeline-name"

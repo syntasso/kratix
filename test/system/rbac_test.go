@@ -44,6 +44,22 @@ var _ = Describe("Workflow-defined RBAC", Label("rbac"), func() {
 			}).Should(ContainSubstring("PipelinesExecutedSuccessfully"))
 		})
 
+		By("letting a ClusterRole aggregate access to the Promise's requests", func() {
+			platform.Kubectl("apply", "-f", "assets/rbac/aggregated-roles.yaml")
+			DeferCleanup(func() { platform.Kubectl("delete", "-f", "assets/rbac/aggregated-roles.yaml", "--ignore-not-found") })
+
+			viewer := "--as=system:serviceaccount:default:rbac-test-viewer"
+			editor := "--as=system:serviceaccount:default:rbac-test-editor"
+			Eventually(func() string {
+				return platform.KubectlAllowFail("auth", "can-i", "list", "rbacbundle.test.kratix.io", viewer)
+			}).Should(ContainSubstring("yes"))
+			Expect(platform.KubectlAllowFail("auth", "can-i", "create", "rbacbundle.test.kratix.io", viewer)).To(ContainSubstring("no"))
+			Eventually(func() string {
+				return platform.KubectlAllowFail("auth", "can-i", "create", "rbacbundle.test.kratix.io", editor)
+			}).Should(ContainSubstring("yes"))
+			Expect(platform.KubectlAllowFail("auth", "can-i", "update", "rbacbundle.test.kratix.io", "--subresource=status", editor)).To(ContainSubstring("no"))
+		})
+
 		var promiseRoleName, promiseRoleBindingName, promiseNamespacedCRName, promiseAllNamespacesCRName string
 		By("creating the rbac objects", func() {
 			promiseRoleName = strings.TrimSuffix(platform.Kubectl("get", "role", "-l", promiseWorkflowLabels, "-o=name", kratixSystemNs), "\n")
@@ -157,6 +173,8 @@ var _ = Describe("Workflow-defined RBAC", Label("rbac"), func() {
 				g.Expect(platform.Kubectl("get", "rolebinding", "-l", resourceWorkflowLabels, "-o=name")).To(BeEmpty())
 				g.Expect(platform.Kubectl("get", "clusterrole", "-l", resourceWorkflowLabels+kratixSystemNamespaceLabel, "-o=name")).To(BeEmpty())
 				g.Expect(platform.Kubectl("get", "clusterrole", "-l", resourceWorkflowLabels+allNamespacesLabel, "-o=name")).To(BeEmpty())
+
+				g.Expect(platform.Kubectl("get", "clusterrole", "rbac-promise-promise-view", "rbac-promise-promise-edit", "--ignore-not-found", "-o=name")).To(BeEmpty())
 			}).Should(Succeed(), "RBAC objects were not cleaned up after promise deletion")
 		})
 	})

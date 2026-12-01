@@ -235,6 +235,32 @@ var _ = Describe("PromiseController", func() {
 						Expect(binding.GetLabels()).To(Equal(promiseCommonLabels))
 					})
 
+					By("creating a view and an edit ClusterRole that can be aggregated", func() {
+						view := &rbacv1.ClusterRole{}
+						Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetName() + "-promise-view"}, view)).To(Succeed())
+						Expect(view.Rules).To(Equal([]rbacv1.PolicyRule{{
+							Verbs:     []string{"get", "list", "watch"},
+							APIGroups: []string{promiseGroup},
+							Resources: []string{promiseResourceName},
+						}}))
+						Expect(view.GetLabels()).To(Equal(map[string]string{
+							"kratix.io/promise-name":      promise.GetName(),
+							"kratix.io/aggregate-to-view": "true",
+						}))
+
+						edit := &rbacv1.ClusterRole{}
+						Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetName() + "-promise-edit"}, edit)).To(Succeed())
+						Expect(edit.Rules).To(Equal([]rbacv1.PolicyRule{{
+							Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
+							APIGroups: []string{promiseGroup},
+							Resources: []string{promiseResourceName},
+						}}))
+						Expect(edit.GetLabels()).To(Equal(map[string]string{
+							"kratix.io/promise-name":      promise.GetName(),
+							"kratix.io/aggregate-to-edit": "true",
+						}))
+					})
+
 					By("setting the finalizers", func() {
 						Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 						Expect(promise.Finalizers).To(ConsistOf(
@@ -1255,7 +1281,7 @@ var _ = Describe("PromiseController", func() {
 					Expect(fakeK8sClient.List(ctx, works)).To(Succeed())
 					Expect(fakeK8sClient.List(ctx, jobs)).To(Succeed())
 					Expect(fakeK8sClient.List(ctx, serviceAccounts)).To(Succeed())
-					Expect(clusterRoles.Items).To(HaveLen(1))
+					Expect(clusterRoles.Items).To(HaveLen(3))
 					Expect(clusterRoleBindings.Items).To(HaveLen(1))
 					Expect(works.Items).To(BeEmpty())
 					Expect(jobs.Items).To(BeEmpty())

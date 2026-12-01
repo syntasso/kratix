@@ -1,0 +1,55 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbac-test-viewer
+  namespace: default
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbac-test-editor
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rbac-test-request-viewer
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        kratix.io/aggregate-to-view: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rbac-test-request-editor
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        kratix.io/aggregate-to-edit: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbac-test-request-viewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbac-test-request-viewer
+subjects:
+  - kind: ServiceAccount
+    name: rbac-test-viewer
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbac-test-request-editor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbac-test-request-editor
+subjects:
+  - kind: ServiceAccount
+    name: rbac-test-editor
+    namespace: default

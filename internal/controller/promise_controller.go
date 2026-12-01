@@ -1557,7 +1557,37 @@ func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(c
 		return fmt.Errorf("error creating/updating cluster role binding: %w", err)
 	}
 
+	if err = r.createRequestAccessRoles(ctx, promise, rrGVK.Group, rrCRD.Spec.Names.Plural, logger); err != nil {
+		return err
+	}
+
 	logging.Info(logger, "finished creating resources for dynamic controller")
+	return nil
+}
+
+// createRequestAccessRoles writes <promise>-promise-view and -edit, labelled so other ClusterRoles can aggregate them.
+func (r *PromiseReconciler) createRequestAccessRoles(ctx context.Context, promise *v1alpha1.Promise,
+	group, plural string, logger logr.Logger) error {
+	roles := []struct {
+		suffix, label string
+		verbs         []string
+	}{
+		{"-promise-view", v1alpha1.AggregateToViewLabel, []string{"get", "list", "watch"}},
+		{"-promise-edit", v1alpha1.AggregateToEditLabel, []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
+	}
+
+	for _, role := range roles {
+		cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: promise.GetName() + role.suffix}}
+		logging.Debug(logger, "creating/updating cluster role", "clusterRoleName", cr.GetName())
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cr, func() error {
+			cr.Rules = []rbacv1.PolicyRule{{APIGroups: []string{group}, Resources: []string{plural}, Verbs: role.verbs}}
+			cr.Labels = labels.Merge(cr.Labels, labels.Merge(promise.GenerateSharedLabels(), map[string]string{role.label: "true"}))
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("error creating/updating cluster role %s: %w", cr.GetName(), err)
+		}
+	}
 	return nil
 }
 
