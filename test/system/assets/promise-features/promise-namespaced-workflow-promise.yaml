@@ -29,6 +29,8 @@ spec:
     config:
       promise:
         pipelineNamespace: kube-public
+      resource:
+        pipelineNamespace: kube-node-lease
     promise:
       configure:
         - apiVersion: platform.kratix.io/v1alpha1

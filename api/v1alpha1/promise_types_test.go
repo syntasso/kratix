@@ -87,6 +87,21 @@ var _ = Describe("Promise", func() {
 			})
 		})
 
+		When("the shared and Promise pipeline namespaces are set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+			})
+
+			It("runs Promise workflows in the Promise namespace", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal("promise-ns"))
+			})
+
+			It("runs resource workflows in the shared namespace", func() {
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("shared"))
+			})
+		})
+
 		When("the shared and both workflow type namespaces are set", func() {
 			BeforeEach(func() {
 				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
