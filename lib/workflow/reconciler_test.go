@@ -1196,7 +1196,7 @@ var _ = Describe("Workflow Reconciler", func() {
 			})
 		})
 
-		When("the pipelines run in a pipeline namespace", func() {
+		When("the pipelines run in the specified workflow config namespace", func() {
 			const pipelineNamespace = "pipelines"
 			var opts workflow.Opts
 
@@ -1250,7 +1250,7 @@ var _ = Describe("Workflow Reconciler", func() {
 			})
 		})
 
-		When("resource pipelines run in a pipeline namespace", func() {
+		When("resource pipelines run in the specified workflow config namespace", func() {
 			const pipelineNamespace = "pipelines"
 			var rr *unstructured.Unstructured
 
