@@ -100,13 +100,6 @@ func (g *GitStateStore) GetDelivery() *Delivery {
 	return g.Spec.Delivery
 }
 
-func (g *GitStateStore) GetDeletionPolicy() string {
-	if g.Spec.DeletionPolicy == "" {
-		return StateStoreDeletionPolicyOrphan
-	}
-	return g.Spec.DeletionPolicy
-}
-
 func (g *GitStateStore) GetSecretRef() *corev1.SecretReference {
 	if g.Spec.SecretRef == nil {
 		return nil

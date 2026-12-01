@@ -37,7 +37,6 @@ type StateStore interface {
 	SetStatus(status v1alpha1.StateStoreStatus)
 	GetSecretRef() *v1.SecretReference
 	GetDelivery() *v1alpha1.Delivery
-	GetDeletionPolicy() string
 	GetGeneration() int64
 	GetObservedGeneration() int64
 	SetObservedGeneration(generation int64) bool
@@ -170,9 +169,13 @@ func (reconcileCtx *stateStoreReconcileContext) Reconcile() (ctrl.Result, error)
 // updateFinalizer does not end the reconcile, because the controller ignores
 // changes that only touch metadata and would not reconcile again.
 func (reconcileCtx *stateStoreReconcileContext) updateFinalizer() error {
+	waitingFor, err := reconcileCtx.destinationsToWaitFor()
+	if err != nil {
+		return err
+	}
 	store := reconcileCtx.stateStore
 	var changed bool
-	if store.GetDeletionPolicy() == v1alpha1.StateStoreDeletionPolicyWaitForDestinations {
+	if len(waitingFor) > 0 {
 		changed = controllerutil.AddFinalizer(store, waitForDestinationsFinalizer)
 	} else {
 		changed = controllerutil.RemoveFinalizer(store, waitForDestinationsFinalizer)
@@ -196,9 +199,6 @@ func (reconcileCtx *stateStoreReconcileContext) reconcileDeletion() (ctrl.Result
 	store := reconcileCtx.stateStore
 	if !controllerutil.ContainsFinalizer(store, waitForDestinationsFinalizer) {
 		return ctrl.Result{}, reconcileCtx.repositoryCache.Cleanup(store)
-	}
-	if store.GetDeletionPolicy() != v1alpha1.StateStoreDeletionPolicyWaitForDestinations {
-		return ctrl.Result{}, reconcileCtx.release()
 	}
 
 	// The generation changes when deletion starts, so the repository is not
@@ -242,13 +242,17 @@ func (reconcileCtx *stateStoreReconcileContext) release() error {
 	return reconcileCtx.repositoryCache.Cleanup(reconcileCtx.stateStore)
 }
 
-// destinationsToWaitFor leaves out Destinations with cleanup none, as they
-// do not remove anything from the store when they are deleted.
 func (reconcileCtx *stateStoreReconcileContext) destinationsToWaitFor() ([]string, error) {
 	store := reconcileCtx.stateStore
+	return cleanupAllDestinations(reconcileCtx.ctx, reconcileCtx.client, store.GetObjectKind().GroupVersionKind().Kind, store.GetName())
+}
+
+// cleanupAllDestinations leaves out Destinations with cleanup none, as they
+// do not remove anything from the store when they are deleted.
+func cleanupAllDestinations(ctx context.Context, c client.Client, storeKind, storeName string) ([]string, error) {
 	destinations := &v1alpha1.DestinationList{}
-	if err := reconcileCtx.client.List(reconcileCtx.ctx, destinations, client.MatchingFields{
-		v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(store.GetObjectKind().GroupVersionKind().Kind, store.GetName()),
+	if err := c.List(ctx, destinations, client.MatchingFields{
+		v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(storeKind, storeName),
 	}); err != nil {
 		return nil, err
 	}
@@ -272,9 +276,9 @@ func (reconcileCtx *stateStoreReconcileContext) setWaitingForDestinationsStatus(
 	}, func() {})
 }
 
-// stateStoreRequestsForDestination only asks for a store that is being
-// deleted, so changes to Destinations do not make every store validate its
-// permissions again.
+// stateStoreRequestsForDestination asks for a store only when it is being
+// deleted or its finalizer needs to change, so changes to Destinations do not
+// make every store validate its permissions again.
 func stateStoreRequestsForDestination(c client.Client, kind string, newStore func() client.Object) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		ref := obj.(*v1alpha1.Destination).Spec.StateStoreRef
@@ -282,10 +286,21 @@ func stateStoreRequestsForDestination(c client.Client, kind string, newStore fun
 			return nil
 		}
 		store := newStore()
-		if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil || store.GetDeletionTimestamp().IsZero() {
+		if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil {
 			return nil
 		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref.Name}}}
+		request := []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref.Name}}}
+		if !store.GetDeletionTimestamp().IsZero() {
+			return request
+		}
+		waitingFor, err := cleanupAllDestinations(ctx, c, kind, ref.Name)
+		if err != nil {
+			return request
+		}
+		if controllerutil.ContainsFinalizer(store, waitForDestinationsFinalizer) == (len(waitingFor) > 0) {
+			return nil
+		}
+		return request
 	}
 }
 

@@ -35,21 +35,7 @@ type StateStoreCoreFields struct {
 	// Delivery selects how documents reach this StateStore.
 	//+kubebuilder:validation:Optional
 	Delivery *Delivery `json:"delivery,omitempty"`
-	// DeletionPolicy decides whether this StateStore waits for its Destinations
-	// before it is removed:
-	// - orphan (default): the StateStore is removed straight away
-	// - waitForDestinations: the StateStore is removed only after every
-	//   Destination with cleanup set to all that uses it has been deleted
-	//+kubebuilder:validation:Optional
-	//+kubebuilder:validation:Enum=orphan;waitForDestinations
-	//+kubebuilder:default:=orphan
-	DeletionPolicy string `json:"deletionPolicy,omitempty"`
 }
-
-const (
-	StateStoreDeletionPolicyOrphan              = "orphan"
-	StateStoreDeletionPolicyWaitForDestinations = "waitForDestinations"
-)
 
 type Delivery struct {
 	// Mode names a registered writer. Leaving it unset writes to the StateStore directly.

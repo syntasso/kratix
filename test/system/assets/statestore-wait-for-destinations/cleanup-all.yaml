@@ -1,10 +1,9 @@
 apiVersion: platform.kratix.io/v1alpha1
 kind: BucketStateStore
 metadata:
-  name: deletion-policy-wait-store
+  name: store-wait-wait-store
 spec:
-  path: deletion-policy
-  deletionPolicy: waitForDestinations
+  path: store-wait
   authMethod: accessKey
   bucketName: kratix
   endpoint: bucket.seaweedfs.svc.cluster.local
@@ -16,27 +15,27 @@ spec:
 apiVersion: platform.kratix.io/v1alpha1
 kind: Destination
 metadata:
-  name: deletion-policy-cleanup-all
+  name: store-wait-cleanup-all
   labels:
-    target: deletion-policy-cleanup-all
+    target: store-wait-cleanup-all
 spec:
   strictMatchLabels: true
   cleanup: all
-  path: deletion-policy-cleanup-all
+  path: store-wait-cleanup-all
   stateStoreRef:
-    name: deletion-policy-wait-store
+    name: store-wait-wait-store
     kind: BucketStateStore
 ---
 apiVersion: platform.kratix.io/v1alpha1
 kind: Destination
 metadata:
-  name: deletion-policy-cleanup-none
+  name: store-wait-cleanup-none
   labels:
-    target: deletion-policy-cleanup-none
+    target: store-wait-cleanup-none
 spec:
   strictMatchLabels: true
   cleanup: none
-  path: deletion-policy-cleanup-none
+  path: store-wait-cleanup-none
   stateStoreRef:
-    name: deletion-policy-wait-store
+    name: store-wait-wait-store
     kind: BucketStateStore

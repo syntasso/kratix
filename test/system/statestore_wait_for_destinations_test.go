@@ -15,9 +15,9 @@ import (
 
 // The test stores write under their own path, so other specs that list the
 // top of the shared bucket do not see these Destinations.
-const deletionPolicyStorePath = "deletion-policy"
+const storeWaitPath = "store-wait"
 
-var _ = Describe("State store deletion policy", Label("destination"), func() {
+var _ = Describe("State store waiting for Destinations", Label("destination"), func() {
 	BeforeEach(func() {
 		SetDefaultEventuallyTimeout(3 * time.Minute)
 		SetDefaultEventuallyPollingInterval(2 * time.Second)
@@ -29,14 +29,14 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 		return
 	}
 
-	When("it is waitForDestinations", func() {
+	When("a Destination with cleanup all uses it", func() {
 		const (
-			assets          = "assets/statestore-deletion-policy/wait-for-destinations.yaml"
-			storeName       = "deletion-policy-wait-store"
-			cleanupAllName  = "deletion-policy-cleanup-all"
-			cleanupNoneName = "deletion-policy-cleanup-none"
-			promiseAssets   = "assets/statestore-deletion-policy/promise.yaml"
-			promiseName     = "deletion-policy-deps"
+			assets          = "assets/statestore-wait-for-destinations/cleanup-all.yaml"
+			storeName       = "store-wait-store"
+			cleanupAllName  = "store-wait-cleanup-all"
+			cleanupNoneName = "store-wait-cleanup-none"
+			promiseAssets   = "assets/statestore-wait-for-destinations/promise.yaml"
+			promiseName     = "store-wait-deps"
 		)
 
 		workPlacements := func() string {
@@ -55,7 +55,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			platform.EventuallyKubectlDelete("destination", cleanupAllName)
 			platform.EventuallyKubectlDelete("destination", cleanupNoneName)
 			platform.EventuallyKubectlDelete("bucketstatestore", storeName)
-			bucketRemoveAll(deletionPolicyStorePath + "/" + cleanupNoneName)
+			bucketRemoveAll(storeWaitPath + "/" + cleanupNoneName)
 		})
 
 		It("waits for Destinations with cleanup all before it is removed", func() {
@@ -64,7 +64,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			WaitReady("destination", cleanupNoneName)
 
 			Eventually(func() string {
-				return bucketLs(deletionPolicyStorePath+"/"+cleanupAllName, true)
+				return bucketLs(storeWaitPath+"/"+cleanupAllName, true)
 			}).Should(SatisfyAll(
 				ContainSubstring("kratix-canary-namespace.yaml"),
 				ContainSubstring("kratix-canary-configmap.yaml"),
@@ -72,6 +72,9 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			))
 			Expect(workPlacements()).To(ContainSubstring(promiseName))
 			Expect(promiseDestinations(promiseName)).To(ConsistOf(cleanupAllName))
+			Eventually(func() string {
+				return platform.Kubectl("get", "bucketstatestore", storeName, "-o", "jsonpath={.metadata.finalizers}")
+			}).Should(ContainSubstring("kratix.io/wait-for-destinations"))
 
 			By("deleting the state store", func() {
 				platform.Kubectl("delete", "bucketstatestore", storeName, "--wait=false")
@@ -95,7 +98,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 
 				Eventually(workPlacements).Should(ContainSubstring("No resources found"))
 				Eventually(func() string {
-					return bucketLs(deletionPolicyStorePath+"/"+cleanupAllName, true)
+					return bucketLs(storeWaitPath+"/"+cleanupAllName, true)
 				}).Should(BeEmpty())
 
 				Eventually(func() string {
@@ -105,11 +108,11 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 		})
 	})
 
-	When("it is not set", func() {
+	When("only Destinations with cleanup none use it", func() {
 		const (
-			assets          = "assets/statestore-deletion-policy/orphan.yaml"
-			storeName       = "deletion-policy-orphan-store"
-			destinationName = "deletion-policy-orphan-cleanup-all"
+			assets          = "assets/statestore-wait-for-destinations/cleanup-none.yaml"
+			storeName       = "store-wait-none-store"
+			destinationName = "store-wait-none-destination"
 		)
 
 		BeforeEach(func() {
@@ -118,12 +121,8 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 
 		AfterEach(func() {
 			platform.Kubectl("delete", "-f", assets, "--ignore-not-found", "--wait=false")
-			// With its state store gone, the Destination cannot remove its files,
-			// so its finalizer would hold it forever.
-			platform.KubectlAllowFail("patch", "destination", destinationName,
-				"--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
 			platform.EventuallyKubectlDelete("destination", destinationName)
-			bucketRemoveAll(deletionPolicyStorePath + "/" + destinationName)
+			bucketRemoveAll(storeWaitPath + "/" + destinationName)
 		})
 
 		It("removes the state store straight away", func() {
@@ -131,7 +130,7 @@ var _ = Describe("State store deletion policy", Label("destination"), func() {
 			WaitReady("destination", destinationName)
 
 			Expect(platform.Kubectl("get", "bucketstatestore", storeName,
-				"-o", "jsonpath={.spec.deletionPolicy}")).To(Equal("orphan"))
+				"-o", "jsonpath={.metadata.finalizers}")).To(BeEmpty())
 
 			platform.Kubectl("delete", "bucketstatestore", storeName, "--wait=false")
 

@@ -215,3 +215,10 @@ func bumpGeneration(obj client.Object) {
 	obj.SetGeneration(obj.GetGeneration() + 1)
 	Expect(fakeK8sClient.Update(context.Background(), obj)).To(Succeed())
 }
+
+func setDestinationCleanup(name, cleanup string) {
+	destination := &v1alpha1.Destination{}
+	Expect(fakeK8sClient.Get(context.Background(), client.ObjectKey{Name: name}, destination)).To(Succeed())
+	destination.Spec.Cleanup = cleanup
+	Expect(fakeK8sClient.Update(context.Background(), destination)).To(Succeed())
+}

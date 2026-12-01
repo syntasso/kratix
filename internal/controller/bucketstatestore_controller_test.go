@@ -168,22 +168,21 @@ var _ = Describe("BucketStateStore Controller", func() {
 		})
 	})
 
-	Describe("deletion policy", func() {
+	Describe("waiting for Destinations", func() {
 		var writersCreated int
 
-		createAndReconcile := func() {
-			Expect(fakeK8sClient.Create(ctx, bucketStateStore)).To(Succeed())
+		createDestination := func(name, storeKind, cleanup string) {
+			Expect(fakeK8sClient.Create(ctx, newStateStoreDestination(name, storeKind, bucketStateStore.Name, cleanup))).To(Succeed())
+		}
+
+		reconcileStore := func() {
 			_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
 			Expect(err).NotTo(HaveOccurred())
 		}
 
-		changePolicyToOrphan := func() {
-			Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-			updatedBucketStateStore.Spec.DeletionPolicy = v1alpha1.StateStoreDeletionPolicyOrphan
-			updatedBucketStateStore.Generation++
-			Expect(fakeK8sClient.Update(ctx, updatedBucketStateStore)).To(Succeed())
-			_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
-			Expect(err).NotTo(HaveOccurred())
+		createStore := func() {
+			Expect(fakeK8sClient.Create(ctx, bucketStateStore)).To(Succeed())
+			reconcileStore()
 		}
 
 		BeforeEach(func() {
@@ -198,13 +197,56 @@ var _ = Describe("BucketStateStore Controller", func() {
 			bucketStateStore.Generation = 1
 		})
 
-		When("the policy is waitForDestinations", func() {
+		When("only Destinations with cleanup none use it", func() {
 			BeforeEach(func() {
-				bucketStateStore.Spec.DeletionPolicy = v1alpha1.StateStoreDeletionPolicyWaitForDestinations
+				createDestination("dest-keep", "BucketStateStore", v1alpha1.DestinationCleanupNone)
+				createDestination("dest-other", "GitStateStore", v1alpha1.DestinationCleanupAll)
+				Expect(fakeK8sClient.Create(ctx, secret)).To(Succeed())
+				createStore()
+			})
+
+			It("does not add the finalizer", func() {
+				Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
+				Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
+			})
+
+			When("one of them is changed to cleanup all", func() {
+				BeforeEach(func() {
+					setDestinationCleanup("dest-keep", v1alpha1.DestinationCleanupAll)
+					reconcileStore()
+				})
+
+				It("adds the finalizer", func() {
+					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
+					Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+				})
+			})
+
+			When("it is deleted", func() {
+				BeforeEach(func() {
+					Expect(fakeK8sClient.Delete(ctx, bucketStateStore)).To(Succeed())
+					reconcileStore()
+				})
+
+				It("removes the store", func() {
+					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(MatchError(ContainSubstring("not found")))
+				})
+
+				It("removes the repository from the cache", func() {
+					_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
+					Expect(err).To(MatchError(controller.ErrCacheMiss))
+				})
+			})
+		})
+
+		When("a Destination with cleanup all uses it", func() {
+			BeforeEach(func() {
+				createDestination("dest-a", "BucketStateStore", v1alpha1.DestinationCleanupAll)
+				createDestination("dest-keep", "BucketStateStore", v1alpha1.DestinationCleanupNone)
 			})
 
 			When("its secret does not exist", func() {
-				BeforeEach(createAndReconcile)
+				BeforeEach(createStore)
 
 				It("adds the finalizer", func() {
 					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
@@ -215,7 +257,7 @@ var _ = Describe("BucketStateStore Controller", func() {
 			When("its secret exists", func() {
 				BeforeEach(func() {
 					Expect(fakeK8sClient.Create(ctx, secret)).To(Succeed())
-					createAndReconcile()
+					createStore()
 				})
 
 				It("adds the finalizer", func() {
@@ -223,8 +265,11 @@ var _ = Describe("BucketStateStore Controller", func() {
 					Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
 				})
 
-				When("the policy is changed to orphan", func() {
-					BeforeEach(changePolicyToOrphan)
+				When("that Destination is changed to cleanup none", func() {
+					BeforeEach(func() {
+						setDestinationCleanup("dest-a", v1alpha1.DestinationCleanupNone)
+						reconcileStore()
+					})
 
 					It("removes the finalizer", func() {
 						Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
@@ -233,91 +278,50 @@ var _ = Describe("BucketStateStore Controller", func() {
 				})
 
 				When("it is deleted", func() {
-					When("a Destination with cleanup all uses it", func() {
+					BeforeEach(func() {
+						Expect(fakeK8sClient.Delete(ctx, bucketStateStore)).To(Succeed())
+						bumpGeneration(bucketStateStore)
+						reconcileStore()
+					})
+
+					It("keeps the store and its finalizer", func() {
+						Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
+						Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+					})
+
+					It("lists that Destination in its status", func() {
+						Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
+						Expect(updatedBucketStateStore.Status.Conditions).To(ContainElement(SatisfyAll(
+							HaveField("Type", "DestinationsDeleted"),
+							HaveField("Status", metav1.ConditionFalse),
+							HaveField("Reason", "WaitingForDestinations"),
+							HaveField("Message", "Waiting for Destinations to be deleted: dest-a"),
+						)))
+					})
+
+					It("keeps the repository without setting it up again", func() {
+						_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
+						Expect(err).NotTo(HaveOccurred())
+						Expect(writersCreated).To(Equal(1))
+					})
+
+					When("the controller restarts", func() {
 						BeforeEach(func() {
-							Expect(fakeK8sClient.Create(ctx, newStateStoreDestination("dest-a", "BucketStateStore", bucketStateStore.Name, v1alpha1.DestinationCleanupAll))).To(Succeed())
-							Expect(fakeK8sClient.Create(ctx, newStateStoreDestination("dest-keep", "BucketStateStore", bucketStateStore.Name, v1alpha1.DestinationCleanupNone))).To(Succeed())
-							Expect(fakeK8sClient.Create(ctx, newStateStoreDestination("dest-other", "GitStateStore", bucketStateStore.Name, v1alpha1.DestinationCleanupAll))).To(Succeed())
-
-							Expect(fakeK8sClient.Delete(ctx, bucketStateStore)).To(Succeed())
-							bumpGeneration(bucketStateStore)
-							_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
-							Expect(err).NotTo(HaveOccurred())
+							repositoryCache = controller.NewRepositoryCache()
+							reconciler.RepositoryCache = repositoryCache
+							reconcileStore()
 						})
 
-						It("keeps the store and its finalizer", func() {
-							Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-							Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
-						})
-
-						It("lists that Destination in its status", func() {
-							Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-							Expect(updatedBucketStateStore.Status.Conditions).To(ContainElement(SatisfyAll(
-								HaveField("Type", "DestinationsDeleted"),
-								HaveField("Status", metav1.ConditionFalse),
-								HaveField("Reason", "WaitingForDestinations"),
-								HaveField("Message", "Waiting for Destinations to be deleted: dest-a"),
-							)))
-						})
-
-						It("keeps the repository without setting it up again", func() {
+						It("sets up the repository again", func() {
 							_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
 							Expect(err).NotTo(HaveOccurred())
-							Expect(writersCreated).To(Equal(1))
-						})
-
-						When("the controller restarts", func() {
-							BeforeEach(func() {
-								repositoryCache = controller.NewRepositoryCache()
-								reconciler.RepositoryCache = repositoryCache
-								_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
-								Expect(err).NotTo(HaveOccurred())
-							})
-
-							It("sets up the repository again", func() {
-								_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
-								Expect(err).NotTo(HaveOccurred())
-							})
-						})
-
-						When("the policy is changed to orphan", func() {
-							BeforeEach(changePolicyToOrphan)
-
-							It("removes the store", func() {
-								Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(MatchError(ContainSubstring("not found")))
-							})
-
-							It("removes the repository from the cache", func() {
-								_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
-								Expect(err).To(MatchError(controller.ErrCacheMiss))
-							})
-						})
-
-						When("that Destination is deleted", func() {
-							BeforeEach(func() {
-								Expect(fakeK8sClient.Delete(ctx, &v1alpha1.Destination{ObjectMeta: metav1.ObjectMeta{Name: "dest-a"}})).To(Succeed())
-								_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
-								Expect(err).NotTo(HaveOccurred())
-							})
-
-							It("removes the store", func() {
-								Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(MatchError(ContainSubstring("not found")))
-							})
-
-							It("removes the repository from the cache", func() {
-								_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
-								Expect(err).To(MatchError(controller.ErrCacheMiss))
-							})
 						})
 					})
 
-					When("only Destinations with cleanup none use it", func() {
+					When("that Destination is changed to cleanup none", func() {
 						BeforeEach(func() {
-							Expect(fakeK8sClient.Create(ctx, newStateStoreDestination("dest-keep", "BucketStateStore", bucketStateStore.Name, v1alpha1.DestinationCleanupNone))).To(Succeed())
-
-							Expect(fakeK8sClient.Delete(ctx, bucketStateStore)).To(Succeed())
-							_, err := t.reconcileUntilCompletion(reconciler, bucketStateStore)
-							Expect(err).NotTo(HaveOccurred())
+							setDestinationCleanup("dest-a", v1alpha1.DestinationCleanupNone)
+							reconcileStore()
 						})
 
 						It("removes the store", func() {
@@ -329,32 +333,22 @@ var _ = Describe("BucketStateStore Controller", func() {
 							Expect(err).To(MatchError(controller.ErrCacheMiss))
 						})
 					})
-				})
-			})
-		})
 
-		When("the policy is orphan", func() {
-			When("its secret exists", func() {
-				BeforeEach(func() {
-					Expect(fakeK8sClient.Create(ctx, secret)).To(Succeed())
-					createAndReconcile()
-				})
+					When("that Destination is deleted", func() {
+						BeforeEach(func() {
+							Expect(fakeK8sClient.Delete(ctx, &v1alpha1.Destination{ObjectMeta: metav1.ObjectMeta{Name: "dest-a"}})).To(Succeed())
+							reconcileStore()
+						})
 
-				It("does not add the finalizer", func() {
-					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-					Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
-				})
-			})
+						It("removes the store", func() {
+							Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(MatchError(ContainSubstring("not found")))
+						})
 
-			When("it has the finalizer and its secret does not exist", func() {
-				BeforeEach(func() {
-					bucketStateStore.SetFinalizers([]string{"kratix.io/wait-for-destinations"})
-					createAndReconcile()
-				})
-
-				It("removes the finalizer", func() {
-					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-					Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
+						It("removes the repository from the cache", func() {
+							_, err := repositoryCache.GetRepositoryByTypeAndName("BucketStateStore", bucketStateStore.GetName())
+							Expect(err).To(MatchError(controller.ErrCacheMiss))
+						})
+					})
 				})
 			})
 		})
