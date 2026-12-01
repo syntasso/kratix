@@ -236,9 +236,9 @@ var _ = Describe("BucketStateStore Controller", func() {
 			When("its secret does not exist", func() {
 				BeforeEach(createStore)
 
-				It("adds the finalizer", func() {
+				It("does not add the finalizer", func() {
 					Expect(fakeK8sClient.Get(ctx, testBucketStateStoreName, updatedBucketStateStore)).To(Succeed())
-					Expect(updatedBucketStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+					Expect(updatedBucketStateStore.GetFinalizers()).To(BeEmpty())
 				})
 			})
 

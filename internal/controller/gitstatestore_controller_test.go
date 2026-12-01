@@ -288,9 +288,9 @@ var _ = Describe("GitStateStore Controller", func() {
 			When("its secret does not exist", func() {
 				BeforeEach(createStore)
 
-				It("adds the finalizer", func() {
+				It("does not add the finalizer", func() {
 					Expect(fakeK8sClient.Get(ctx, testGitStateStoreName, updatedGitStateStore)).To(Succeed())
-					Expect(updatedGitStateStore.GetFinalizers()).To(ConsistOf("kratix.io/wait-for-destinations"))
+					Expect(updatedGitStateStore.GetFinalizers()).To(BeEmpty())
 				})
 			})
 
