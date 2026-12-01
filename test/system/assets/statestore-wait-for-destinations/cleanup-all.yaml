@@ -1,7 +1,7 @@
 apiVersion: platform.kratix.io/v1alpha1
 kind: BucketStateStore
 metadata:
-  name: store-wait-wait-store
+  name: store-wait-store
 spec:
   path: store-wait
   authMethod: accessKey
@@ -23,7 +23,7 @@ spec:
   cleanup: all
   path: store-wait-cleanup-all
   stateStoreRef:
-    name: store-wait-wait-store
+    name: store-wait-store
     kind: BucketStateStore
 ---
 apiVersion: platform.kratix.io/v1alpha1
@@ -37,5 +37,5 @@ spec:
   cleanup: none
   path: store-wait-cleanup-none
   stateStoreRef:
-    name: store-wait-wait-store
+    name: store-wait-store
     kind: BucketStateStore
