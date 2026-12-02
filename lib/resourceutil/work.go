@@ -32,15 +32,15 @@ func GetWorkLabels(promiseName, resourceName, resourceNamespace, pipelineName, w
 	return l
 }
 
-// GetAllWorksForResource returns the works in namespace written for the
-// resource request resourceNamespace/resourceName.
-func GetAllWorksForResource(k8sClient client.Client, namespace, promiseName, resourceName, resourceNamespace string) ([]v1alpha1.Work, error) {
+// GetAllWorksForResource returns the works in worksNamespace written for the
+// resource request requestNamespace/resourceName.
+func GetAllWorksForResource(k8sClient client.Client, worksNamespace, promiseName, resourceName, requestNamespace string) ([]v1alpha1.Work, error) {
 	workLabels := map[string]string{
 		v1alpha1.PromiseNameLabel:  promiseName,
 		v1alpha1.ResourceNameLabel: resourceName,
 	}
-	addResourceNamespaceLabel(workLabels, namespace, resourceNamespace)
-	return getExistingWorks(k8sClient, namespace, workLabels)
+	addResourceNamespaceLabel(workLabels, worksNamespace, requestNamespace)
+	return getExistingWorks(k8sClient, worksNamespace, workLabels)
 }
 
 // GetWorksByType returns the works for the specified workflow type.
@@ -80,9 +80,9 @@ func GetWork(k8sClient client.Client, namespace string, labels map[string]string
 // addResourceNamespaceLabel narrows workLabels to one request's works when
 // they are in a pipeline namespace, where requests with the same name in other
 // namespaces can write works too.
-func addResourceNamespaceLabel(workLabels map[string]string, workNamespace, resourceNamespace string) {
-	if workNamespace != resourceNamespace {
-		workLabels[v1alpha1.ResourceNamespaceLabel] = resourceNamespace
+func addResourceNamespaceLabel(workLabels map[string]string, worksNamespace, requestNamespace string) {
+	if worksNamespace != requestNamespace {
+		workLabels[v1alpha1.ResourceNamespaceLabel] = requestNamespace
 	}
 }
 
