@@ -741,6 +741,30 @@ var _ = Describe("PromiseController", func() {
 					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 				})
 
+				Describe("workflow namespace", func() {
+					configureJobNamespace := func() string {
+						GinkgoHelper()
+						Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+						_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+							funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+						})
+						Expect(err).NotTo(HaveOccurred())
+						Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
+						return reconcileConfigureOptsArg.Resources[0].Job.GetNamespace()
+					}
+
+					It("runs in the Promise pipelineNamespace when it is set", func() {
+						promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
+						promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+						Expect(configureJobNamespace()).To(Equal("promise-ns"))
+					})
+
+					It("runs in the system namespace when only the resource pipelineNamespace is set", func() {
+						promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+						Expect(configureJobNamespace()).To(Equal(v1alpha1.SystemNamespace))
+					})
+				})
+
 				It("re-reconciles until completion", func() {
 					result, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
 						funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
@@ -1392,6 +1416,41 @@ var _ = Describe("PromiseController", func() {
 					result, err := t.reconcileUntilCompletion(reconciler, promise)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(result).To(Equal(ctrl.Result{}))
+				})
+
+				Describe("delete workflow namespace", func() {
+					deleteJobNamespace := func() string {
+						GinkgoHelper()
+						Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+						_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+							funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+						})
+						Expect(err).NotTo(HaveOccurred())
+
+						Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+						setReconcileDeleteWorkflowToReturnFinished(promise)
+						_, err = t.reconcileUntilCompletion(reconciler, promise)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+						jobNamespace := reconcileDeleteOptsArg.Resources[0].Job.GetNamespace()
+						Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(jobNamespace), "the delete Job is looked up where it runs")
+						return jobNamespace
+					}
+
+					BeforeEach(func() {
+						Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+					})
+
+					It("runs in the Promise pipelineNamespace when it is set", func() {
+						promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
+						promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+						Expect(deleteJobNamespace()).To(Equal("promise-ns"))
+					})
+
+					It("runs in the system namespace when only the resource pipelineNamespace is set", func() {
+						promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+						Expect(deleteJobNamespace()).To(Equal(v1alpha1.SystemNamespace))
+					})
 				})
 
 				When("a resource configure job is still running", func() {

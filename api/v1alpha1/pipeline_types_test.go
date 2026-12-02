@@ -171,6 +171,22 @@ var _ = Describe("Pipeline", func() {
 					Expect(f.Namespace).To(Equal("whale"))
 				})
 			})
+
+			When("the Promise pipelineNamespace is set", func() {
+				It("uses that namespace", func() {
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
+					Expect(f.Namespace).To(Equal("dolphin"))
+				})
+			})
+
+			When("only the resource pipelineNamespace is set", func() {
+				It("uses the system namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
+					Expect(f.Namespace).To(Equal(v1alpha1.SystemNamespace))
+				})
+			})
 		})
 
 		Describe("ForResource", func() {
@@ -206,6 +222,22 @@ var _ = Describe("Pipeline", func() {
 					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
 					Expect(f).ToNot(BeNil())
 					Expect(f.Namespace).To(Equal("whale"))
+				})
+			})
+
+			When("the resource pipelineNamespace is set", func() {
+				It("uses that namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+					Expect(f.Namespace).To(Equal("dolphin"))
+				})
+			})
+
+			When("only the Promise pipelineNamespace is set", func() {
+				It("uses the request namespace", func() {
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+					Expect(f.Namespace).To(Equal(resourceRequest.GetNamespace()))
 				})
 			})
 		})
@@ -1949,6 +1981,58 @@ var _ = Describe("Pipeline", func() {
 							HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, resourceRequest.GetNamespace()),
 						))
 					}
+				})
+			})
+		})
+
+		Describe("pipeline namespaces by workflow type", func() {
+			var generateJob func() *batchv1.Job
+
+			BeforeEach(func() {
+				generateJob = func() *batchv1.Job {
+					GinkgoHelper()
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+					resources, err := f.Resources(nil)
+					Expect(err).ToNot(HaveOccurred())
+					return resources.Job
+				}
+			})
+
+			workWriterArgs := func(job *batchv1.Job) []string {
+				containers := job.Spec.Template.Spec.InitContainers
+				return containers[len(containers)-1].Args
+			}
+
+			When("only the Promise pipelineNamespace is set", func() {
+				It("generates the same resource job as when no namespace is set", func() {
+					expected := generateJob()
+
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+					job := generateJob()
+
+					Expect(job.GetNamespace()).To(Equal("factoryNamespace"))
+					withoutRandomSuffix := func(name string) string { return name[:strings.LastIndex(name, "-")] }
+					Expect(withoutRandomSuffix(job.GetName())).To(Equal(withoutRandomSuffix(expected.GetName())))
+					// The hash covers the Promise spec, so it changes with any spec field.
+					Expect(job.GetLabels()).To(HaveKey(v1alpha1.KratixResourceHashLabel))
+					delete(job.Labels, v1alpha1.KratixResourceHashLabel)
+					delete(expected.Labels, v1alpha1.KratixResourceHashLabel)
+					Expect(job.GetLabels()).To(Equal(expected.GetLabels()))
+					Expect(job.GetLabels()).ToNot(HaveKey(v1alpha1.ResourceNamespaceLabel))
+					Expect(workWriterArgs(job)).To(Equal(workWriterArgs(expected)))
+					Expect(workWriterArgs(job)).ToNot(ContainElement("--resource-namespace"))
+				})
+			})
+
+			When("the resource pipelineNamespace is set", func() {
+				It("runs the job there and records the request namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+					job := generateJob()
+
+					Expect(job.GetNamespace()).To(Equal("resource-ns"))
+					Expect(job.GetName()).To(ContainSubstring("kratix-promiseName-resourceName-factoryNamespace-pipe"))
+					Expect(job.GetLabels()).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, "factoryNamespace"))
+					Expect(workWriterArgs(job)).To(ContainElements("--namespace", "resource-ns", "--resource-namespace", "factoryNamespace"))
 				})
 			})
 		})

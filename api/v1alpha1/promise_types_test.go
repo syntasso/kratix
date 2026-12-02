@@ -27,6 +27,104 @@ var _ = Describe("Promise", func() {
 		Expect(promise.Status.Kratix.Workflows["example"].Pipelines[0].Hash).To(Equal("abc"))
 	})
 
+	It("leaves unset per-workflow-type config out of the spec, so it does not change the spec hash", func() {
+		promise := &platformv1alpha1.Promise{}
+		u, err := promise.ToUnstructured()
+		Expect(err).NotTo(HaveOccurred())
+		spec, err := json.Marshal(u.Object["spec"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(spec)).To(MatchJSON(`{"workflows":{"config":{},"promise":{},"resource":{}}}`))
+	})
+
+	Describe("workflow namespaces", func() {
+		var promise *platformv1alpha1.Promise
+
+		BeforeEach(func() {
+			promise = &platformv1alpha1.Promise{}
+		})
+
+		When("no pipeline namespace is set", func() {
+			It("runs Promise workflows in the system namespace", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal(platformv1alpha1.SystemNamespace))
+			})
+
+			It("runs resource workflows in the request namespace", func() {
+				Expect(promise.ResourceWorkflowNamespaceSet()).To(BeFalse())
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("team-a"))
+			})
+		})
+
+		When("only the shared pipeline namespace is set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+			})
+
+			It("runs both workflow types there", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal("shared"))
+				Expect(promise.ResourceWorkflowNamespaceSet()).To(BeTrue())
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("shared"))
+			})
+		})
+
+		When("only the Promise pipeline namespace is set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+			})
+
+			It("runs Promise workflows there", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal("promise-ns"))
+			})
+
+			It("runs resource workflows in the request namespace", func() {
+				Expect(promise.ResourceWorkflowNamespaceSet()).To(BeFalse())
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("team-a"))
+			})
+		})
+
+		When("only the resource pipeline namespace is set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+			})
+
+			It("runs Promise workflows in the system namespace", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal(platformv1alpha1.SystemNamespace))
+			})
+
+			It("runs resource workflows there", func() {
+				Expect(promise.ResourceWorkflowNamespaceSet()).To(BeTrue())
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("resource-ns"))
+			})
+		})
+
+		When("the shared and Promise pipeline namespaces are set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+			})
+
+			It("runs Promise workflows in the Promise namespace", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal("promise-ns"))
+			})
+
+			It("runs resource workflows in the shared namespace", func() {
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("shared"))
+			})
+		})
+
+		When("the shared and both workflow type namespaces are set", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+				promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+			})
+
+			It("uses the workflow type namespaces", func() {
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal("promise-ns"))
+				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("resource-ns"))
+			})
+		})
+	})
+
 	Describe("Status", func() {
 		var statusWithCustomFields map[string]any
 

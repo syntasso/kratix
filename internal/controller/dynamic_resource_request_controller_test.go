@@ -676,44 +676,80 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 	})
 
-	When("a resource is deleted and the promise has workflow config namespace specified", func() {
-		const pipelineNamespace = "pipelines"
-		var ownWork, otherWork *v1alpha1.Work
-
-		pipelineWork := func(name, resourceNamespace string) *v1alpha1.Work {
+	Describe("deleting a resource when the promise has workflow config namespace specified", func() {
+		configureResource := func() {
 			GinkgoHelper()
-			work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: pipelineNamespace,
-				Labels: resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resourceNamespace,
-					"configure", v1alpha1.WorkTypeResource),
-			}}
-			Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
-			return work
-		}
-
-		BeforeEach(func() {
-			promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
+			deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+			deletePipeline.SetName("delete-pipeline")
+			promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
 			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 
 			setReconcileConfigureWorkflowToReturnFinished()
 			_, err := t.reconcileUntilCompletion(reconciler, resReq)
 			Expect(err).NotTo(HaveOccurred())
+		}
 
-			ownWork = pipelineWork("own-work", resReq.GetNamespace())
-			otherWork = pipelineWork("other-namespace-work", "team-b")
-
+		deleteResource := func() {
+			GinkgoHelper()
 			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
 			setReconcileDeleteWorkflowToReturnFinished(resReq)
-			_, err = t.reconcileUntilCompletion(reconciler, resReq)
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
 			Expect(err).NotTo(HaveOccurred())
-		})
+		}
 
-		It("deletes only its own Works", func() {
-			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
-			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+		deleteJobNamespace := func() string {
+			GinkgoHelper()
+			Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+			jobNamespace := reconcileDeleteOptsArg.Resources[0].Job.GetNamespace()
+			Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(jobNamespace), "the delete Job is looked up where it runs")
+			return jobNamespace
+		}
+
+		for _, field := range resourcePipelineNamespaceFields {
+			When("it is set via "+field.name, func() {
+				const pipelineNamespace = "pipelines"
+				var ownWork, otherWork *v1alpha1.Work
+
+				pipelineWork := func(name, resourceNamespace string) *v1alpha1.Work {
+					GinkgoHelper()
+					work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+						Name:      name,
+						Namespace: pipelineNamespace,
+						Labels: resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resourceNamespace,
+							"configure", v1alpha1.WorkTypeResource),
+					}}
+					Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+					return work
+				}
+
+				BeforeEach(func() {
+					field.set(promise, pipelineNamespace)
+					configureResource()
+					ownWork = pipelineWork("own-work", resReq.GetNamespace())
+					otherWork = pipelineWork("other-namespace-work", "team-b")
+					deleteResource()
+				})
+
+				It("runs the delete pipeline in the pipeline namespace", func() {
+					Expect(deleteJobNamespace()).To(Equal(pipelineNamespace))
+				})
+
+				It("deletes only its own Works", func() {
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+				})
+			})
+		}
+
+		When("only the Promise pipelineNamespace is set", func() {
+			It("runs the delete pipeline in the request namespace", func() {
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+				configureResource()
+				deleteResource()
+				Expect(deleteJobNamespace()).To(Equal(resReq.GetNamespace()))
+			})
 		})
 	})
 
@@ -979,6 +1015,29 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 	})
 
+	Describe("resource workflow namespace", func() {
+		configureJobNamespace := func() string {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
+			return reconcileConfigureOptsArg.Resources[0].Job.GetNamespace()
+		}
+
+		It("runs in the request namespace when only the Promise pipelineNamespace is set", func() {
+			promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+			Expect(configureJobNamespace()).To(Equal(resReq.GetNamespace()))
+		})
+
+		It("runs in the resource pipelineNamespace when it is set", func() {
+			promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
+			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+			Expect(configureJobNamespace()).To(Equal("resource-ns"))
+		})
+	})
+
 	Describe("stale dry-run Works", func() {
 		dryRunWork := func(name, namespace string, extraLabels map[string]string) *v1alpha1.Work {
 			GinkgoHelper()
@@ -1014,31 +1073,49 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
 		})
 
-		When("the promise runs its workflows in a pipeline namespace", func() {
-			const pipelineNamespace = "team-a"
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its resource workflows in a pipeline namespace via "+field.name, func() {
+				const pipelineNamespace = "team-a"
 
+				BeforeEach(func() {
+					field.set(promise, pipelineNamespace)
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+					createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+				})
+
+				It("removes the request's dry-run Works from the pipeline namespace", func() {
+					work := dryRunWork("dry-run-work", pipelineNamespace,
+						map[string]string{v1alpha1.ResourceNamespaceLabel: resReq.GetNamespace()})
+
+					reconcileResource()
+
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+				})
+
+				It("keeps the dry-run Works of a same-named request in another namespace", func() {
+					work := dryRunWork("other-namespace-dry-run-work", pipelineNamespace,
+						map[string]string{v1alpha1.ResourceNamespaceLabel: "team-b"})
+
+					reconcileResource()
+
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(Succeed())
+				})
+			})
+		}
+
+		When("only the Promise workflows run in a pipeline namespace", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "team-a"}
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 			})
 
-			It("removes the request's dry-run Works from the pipeline namespace", func() {
-				work := dryRunWork("dry-run-work", pipelineNamespace,
-					map[string]string{v1alpha1.ResourceNamespaceLabel: resReq.GetNamespace()})
+			It("removes the request's dry-run Works from the request namespace", func() {
+				work := dryRunWork("dry-run-work", resReq.GetNamespace(), nil)
 
 				reconcileResource()
 
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
-			})
-
-			It("keeps the dry-run Works of a same-named request in another namespace", func() {
-				work := dryRunWork("other-namespace-dry-run-work", pipelineNamespace,
-					map[string]string{v1alpha1.ResourceNamespaceLabel: "team-b"})
-
-				reconcileResource()
-
-				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(Succeed())
 			})
 		})
 	})
@@ -1826,80 +1903,82 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				})
 			})
 
-			When("the promise runs its workflows in a pipeline namespace", func() {
-				const pipelineNamespace = "team-a"
+			for _, field := range resourcePipelineNamespaceFields {
+				When("the promise runs its resource workflows in a pipeline namespace via "+field.name, func() {
+					const pipelineNamespace = "team-a"
 
-				BeforeEach(func() {
-					promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
-					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-					createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+					BeforeEach(func() {
+						field.set(promise, pipelineNamespace)
+						Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+						createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 
-					work.Namespace = pipelineNamespace
-					work.Labels[v1alpha1.ResourceNamespaceLabel] = resReq.GetNamespace()
-				})
-
-				createPendingWork := func(name, namespace string, labels map[string]string) {
-					GinkgoHelper()
-					pending := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}}
-					Expect(fakeK8sClient.Create(ctx, pending)).To(Succeed())
-					pending.Status.Conditions = []metav1.Condition{{
-						Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: "Pending", LastTransitionTime: metav1.Now(),
-					}}
-					Expect(fakeK8sClient.Status().Update(ctx, pending)).To(Succeed())
-				}
-
-				It("says the request is pending while its Work is pending", func() {
-					createWorkWithReadyMessage("Pending")
-
-					worksSucceeded := reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
-					Expect(string(worksSucceeded.Status)).To(Equal("Unknown"))
-					Expect(worksSucceeded.Reason).To(Equal("WorksPending"))
-					reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
-					Expect(reconciled).NotTo(BeNil())
-					Expect(string(reconciled.Status)).NotTo(Equal("True"))
-				})
-
-				It("says the request is waiting for approval while a pull request is open", func() {
-					createWorkWithReadyMessage("Pending")
-					createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason,
-						"Waiting for approval: https://github.com/org/repo/pull/7")
-
-					reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
-					reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
-					Expect(reconciled).NotTo(BeNil())
-					Expect(string(reconciled.Reason)).To(Equal("WorksAwaitingDelivery"))
-					Expect(reconciled.Message).To(ContainSubstring("https://github.com/org/repo/pull/7"))
-				})
-
-				It("says the Works succeeded once its Work is ready", func() {
-					createWorkWithReadyMessage("Ready")
-
-					Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
-				})
-
-				It("ignores a pending Work of a same-named request in another namespace", func() {
-					createWorkWithReadyMessage("Ready")
-					createPendingWork("other-namespace-work", pipelineNamespace, map[string]string{
-						v1alpha1.PromiseNameLabel:       promise.GetName(),
-						v1alpha1.ResourceNameLabel:      resReq.GetName(),
-						v1alpha1.WorkTypeLabel:          v1alpha1.WorkTypeResource,
-						v1alpha1.ResourceNamespaceLabel: "team-b",
+						work.Namespace = pipelineNamespace
+						work.Labels[v1alpha1.ResourceNamespaceLabel] = resReq.GetNamespace()
 					})
 
-					Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
-				})
+					createPendingWork := func(name, namespace string, labels map[string]string) {
+						GinkgoHelper()
+						pending := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}}
+						Expect(fakeK8sClient.Create(ctx, pending)).To(Succeed())
+						pending.Status.Conditions = []metav1.Condition{{
+							Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: "Pending", LastTransitionTime: metav1.Now(),
+						}}
+						Expect(fakeK8sClient.Status().Update(ctx, pending)).To(Succeed())
+					}
 
-				It("ignores a Work left in the request's own namespace", func() {
-					createWorkWithReadyMessage("Ready")
-					createPendingWork("orphaned-work", resReq.GetNamespace(), map[string]string{
-						v1alpha1.PromiseNameLabel:  promise.GetName(),
-						v1alpha1.ResourceNameLabel: resReq.GetName(),
-						v1alpha1.WorkTypeLabel:     v1alpha1.WorkTypeResource,
+					It("says the request is pending while its Work is pending", func() {
+						createWorkWithReadyMessage("Pending")
+
+						worksSucceeded := reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
+						Expect(string(worksSucceeded.Status)).To(Equal("Unknown"))
+						Expect(worksSucceeded.Reason).To(Equal("WorksPending"))
+						reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
+						Expect(reconciled).NotTo(BeNil())
+						Expect(string(reconciled.Status)).NotTo(Equal("True"))
 					})
 
-					Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					It("says the request is waiting for approval while a pull request is open", func() {
+						createWorkWithReadyMessage("Pending")
+						createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason,
+							"Waiting for approval: https://github.com/org/repo/pull/7")
+
+						reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
+						reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
+						Expect(reconciled).NotTo(BeNil())
+						Expect(string(reconciled.Reason)).To(Equal("WorksAwaitingDelivery"))
+						Expect(reconciled.Message).To(ContainSubstring("https://github.com/org/repo/pull/7"))
+					})
+
+					It("says the Works succeeded once its Work is ready", func() {
+						createWorkWithReadyMessage("Ready")
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
+
+					It("ignores a pending Work of a same-named request in another namespace", func() {
+						createWorkWithReadyMessage("Ready")
+						createPendingWork("other-namespace-work", pipelineNamespace, map[string]string{
+							v1alpha1.PromiseNameLabel:       promise.GetName(),
+							v1alpha1.ResourceNameLabel:      resReq.GetName(),
+							v1alpha1.WorkTypeLabel:          v1alpha1.WorkTypeResource,
+							v1alpha1.ResourceNamespaceLabel: "team-b",
+						})
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
+
+					It("ignores a Work left in the request's own namespace", func() {
+						createWorkWithReadyMessage("Ready")
+						createPendingWork("orphaned-work", resReq.GetNamespace(), map[string]string{
+							v1alpha1.PromiseNameLabel:  promise.GetName(),
+							v1alpha1.ResourceNameLabel: resReq.GetName(),
+							v1alpha1.WorkTypeLabel:     v1alpha1.WorkTypeResource,
+						})
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
 				})
-			})
+			}
 		})
 
 		Describe("HealthChecksSucceeded", func() {

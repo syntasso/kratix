@@ -1070,31 +1070,52 @@ var _ = Describe("HealthRecordController", func() {
 			})
 		})
 
-		When("the promise runs its pipelines in a dedicated namespace", func() {
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its resource pipelines in a dedicated namespace via "+field.name, func() {
+				BeforeEach(func() {
+					field.set(promise, "kratix-pipelines")
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				})
+
+				It("counts the works in the pipeline namespace that belong to this resource", func() {
+					work := createWorkForResource(promise, resource, "work-a", 1)
+					Expect(work.GetNamespace()).To(Equal("kratix-pipelines"))
+					placeWorkGroup(work, 0, "worker-1")
+					anotherRecord("b-name", "default", "healthy", version)
+
+					sameName := resource.DeepCopy()
+					sameName.SetNamespace("team-b")
+					sameName.SetResourceVersion("")
+					Expect(fakeK8sClient.Create(ctx, sameName)).To(Succeed())
+					other := createWorkForResource(promise, sameName, "work-b", 1)
+					placeWorkGroup(other, 0, "worker-1")
+
+					updated := reconcile()
+
+					Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
+					cond := condition(updated)
+					Expect(cond.Status).To(Equal(v1.ConditionTrue))
+					Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
+				})
+			})
+		}
+
+		When("only the Promise pipelines run in a dedicated namespace", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.PipelineNamespace = "kratix-pipelines"
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "kratix-pipelines"}
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 			})
 
-			It("counts the works in the pipeline namespace that belong to this resource", func() {
+			It("counts the works in the resource namespace", func() {
 				work := createWorkForResource(promise, resource, "work-a", 1)
-				Expect(work.GetNamespace()).To(Equal("kratix-pipelines"))
+				Expect(work.GetNamespace()).To(Equal(resource.GetNamespace()))
 				placeWorkGroup(work, 0, "worker-1")
 				anotherRecord("b-name", "default", "healthy", version)
-
-				sameName := resource.DeepCopy()
-				sameName.SetNamespace("team-b")
-				sameName.SetResourceVersion("")
-				Expect(fakeK8sClient.Create(ctx, sameName)).To(Succeed())
-				other := createWorkForResource(promise, sameName, "work-b", 1)
-				placeWorkGroup(other, 0, "worker-1")
 
 				updated := reconcile()
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
-				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
-				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
+				Expect(condition(updated).Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 			})
 		})
 
@@ -1369,15 +1390,12 @@ func createWorkForResource(
 			Workloads: []v1alpha1.Workload{{Filepath: "health.yaml", Content: string(content)}},
 		})
 	}
-	namespace, resourceNamespace := resource.GetNamespace(), ""
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace, resourceNamespace = promise.WorkflowPipelineNamespace(), resource.GetNamespace()
-	}
+	namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resource)
 	work := &v1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels:    resourceutil.GetWorkLabels(promise.GetName(), resource.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource),
+			Labels:    workLabels,
 			Annotations: map[string]string{
 				v1alpha1.HealthDefinitionsVersionAnnotation: expectedPromiseVersion,
 				v1alpha1.HealthDefinitionsAnnotation:        strconv.Itoa(total),

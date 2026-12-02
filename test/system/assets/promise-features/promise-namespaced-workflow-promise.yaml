@@ -1,0 +1,83 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: split-ns-promise
+spec:
+  api:
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: promisenamespacepromises.test.kratix.io
+    spec:
+      group: test.kratix.io
+      names:
+        kind: PromiseNamespacePromise
+        plural: promisenamespacepromises
+        singular: promisenamespacepromise
+      scope: Namespaced
+      versions:
+        - name: v1alpha1
+          schema:
+            openAPIV3Schema:
+              properties:
+                spec:
+                  type: object
+              type: object
+          served: true
+          storage: true
+  workflows:
+    config:
+      promise:
+        pipelineNamespace: kube-public
+      resource:
+        pipelineNamespace: kube-node-lease
+    promise:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: promise-configure
+          spec:
+            containers:
+              - image: ghcr.io/syntasso/kratix-pipeline-utility:v0.0.1
+                name: gen-configmap
+                command:
+                  - /bin/sh
+                args:
+                  - -c
+                  - |
+                    cat <<EOF > /kratix/output/promise-config.yaml
+                    apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: split-ns-promise-cm
+                      namespace: default
+                    data:
+                      key: value
+                    EOF
+    resource:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: resource-configure
+          spec:
+            containers:
+              - image: ghcr.io/syntasso/kratix-pipeline-utility:v0.0.1
+                name: gen-configmap
+                command:
+                  - /bin/sh
+                args:
+                  - -c
+                  - |
+                    set -eux
+                    name=$(yq '.metadata.name' /kratix/input/object.yaml)
+                    cat <<EOF > /kratix/output/resource-config.yaml
+                    apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: promise-namespaced-${name}
+                      namespace: default
+                    data:
+                      key: value
+                    EOF

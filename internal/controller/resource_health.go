@@ -56,9 +56,9 @@ func reconcileExpectedHealth(
 }
 
 func resourceWorksNamespaceAndLabels(promise *v1alpha1.Promise, rr *unstructured.Unstructured) (string, map[string]string) {
-	namespace, resourceNamespace := rr.GetNamespace(), ""
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace, resourceNamespace = promise.WorkflowPipelineNamespace(), rr.GetNamespace()
+	namespace, resourceNamespace := promise.ResourceWorkflowNamespace(rr.GetNamespace()), ""
+	if promise.ResourceWorkflowNamespaceSet() {
+		resourceNamespace = rr.GetNamespace()
 	}
 	return namespace, resourceutil.GetWorkLabels(promise.GetName(), rr.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource)
 }

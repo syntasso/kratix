@@ -99,10 +99,27 @@ type Workflows struct {
 type WorkflowConfig struct {
 	// Namespace for all workflow jobs (promise and resource) to run in; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+	// Settings that apply only to Promise workflows
+	Promise *WorkflowTypeConfig `json:"promise,omitempty"`
+	// Settings that apply only to resource workflows
+	Resource *WorkflowTypeConfig `json:"resource,omitempty"`
 	// Interval at which all workflows (promise and resource) defined in this Promise are reconciled; if not set, defaults to the platform-wide reconciliation interval
 	ReconciliationInterval *metav1.Duration `json:"reconciliationInterval,omitempty"`
 	// DryRun configures whether this Promise's resource workflows can be run as a preview.
 	DryRun *DryRunWorkflowConfig `json:"dryRun,omitempty"`
+}
+
+// WorkflowTypeConfig holds settings for one type of workflow (promise or resource)
+type WorkflowTypeConfig struct {
+	// Namespace for this type of workflow's jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+}
+
+func (c *WorkflowTypeConfig) pipelineNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.PipelineNamespace
 }
 
 // DryRunWorkflowConfig declares support for previewing a Promise resource pipeline.
@@ -415,12 +432,36 @@ func GenerateSharedLabelsForPromise(promiseName string) map[string]string {
 	}
 }
 
-func (p *Promise) WorkflowPipelineNamespace() string {
-	return p.Spec.Workflows.Config.PipelineNamespace
+func (p *Promise) PromiseWorkflowNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Promise.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return SystemNamespace
 }
 
-func (p *Promise) WorkflowPipelineNamespaceSet() bool {
-	return p.Spec.Workflows.Config.PipelineNamespace != ""
+// ResourceWorkflowNamespaceSet reports whether resource workflows run in a configured
+// namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSet() bool {
+	return p.resourcePipelineNamespace() != ""
+}
+
+func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
+	if ns := p.resourcePipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+func (p *Promise) resourcePipelineNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Resource.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	return config.PipelineNamespace
 }
 
 func (p *Promise) GetControllerResourceName() string {
