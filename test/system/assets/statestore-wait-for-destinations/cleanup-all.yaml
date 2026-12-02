@@ -1,0 +1,41 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: BucketStateStore
+metadata:
+  name: store-wait-store
+spec:
+  path: store-wait
+  authMethod: accessKey
+  bucketName: kratix
+  endpoint: bucket.seaweedfs.svc.cluster.local
+  insecure: true
+  secretRef:
+    name: bucket-credentials
+    namespace: default
+---
+apiVersion: platform.kratix.io/v1alpha1
+kind: Destination
+metadata:
+  name: store-wait-cleanup-all
+  labels:
+    target: store-wait-cleanup-all
+spec:
+  strictMatchLabels: true
+  cleanup: all
+  path: store-wait-cleanup-all
+  stateStoreRef:
+    name: store-wait-store
+    kind: BucketStateStore
+---
+apiVersion: platform.kratix.io/v1alpha1
+kind: Destination
+metadata:
+  name: store-wait-cleanup-none
+  labels:
+    target: store-wait-cleanup-none
+spec:
+  strictMatchLabels: true
+  cleanup: none
+  path: store-wait-cleanup-none
+  stateStoreRef:
+    name: store-wait-store
+    kind: BucketStateStore
