@@ -1,7 +1,7 @@
 apiVersion: platform.kratix.io/v1alpha1
 kind: Promise
 metadata:
-  name: promise-namespaced-promise
+  name: split-ns-promise
 spec:
   api:
     apiVersion: apiextensions.k8s.io/v1
@@ -50,7 +50,7 @@ spec:
                     apiVersion: v1
                     kind: ConfigMap
                     metadata:
-                      name: promise-namespaced-promise-cm
+                      name: split-ns-promise-cm
                       namespace: default
                     data:
                       key: value

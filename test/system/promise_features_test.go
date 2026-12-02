@@ -229,7 +229,7 @@ var _ = Describe("Promise Features", Ordered, func() {
 			requestNs           = "default"
 			promiseFile         = "assets/promise-features/promise-namespaced-workflow-promise.yaml"
 			resourceRequestFile = "assets/promise-features/promise-namespaced-workflow-resource-request.yaml"
-			promiseName         = "promise-namespaced-promise"
+			promiseName         = "split-ns-promise"
 		)
 
 		promisePipelineLabels := strings.Join([]string{
