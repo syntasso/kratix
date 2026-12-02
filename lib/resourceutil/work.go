@@ -41,13 +41,8 @@ func GetAllWorksForResource(k8sClient client.Client, namespace, promiseName, res
 	return getExistingWorks(k8sClient, namespace, workLabels)
 }
 
-// GetWorksByType returns the works for the specified workflow type
-func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *unstructured.Unstructured) ([]v1alpha1.Work, error) {
-	namespace := obj.GetNamespace()
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
-
+// GetWorksByType returns the works for the specified workflow type.
+func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *unstructured.Unstructured, pipelineNamespace string) ([]v1alpha1.Work, error) {
 	l := map[string]string{
 		v1alpha1.WorkTypeLabel: string(workflowType),
 	}
@@ -55,9 +50,12 @@ func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *un
 	if workflowType == v1alpha1.WorkflowTypeResource {
 		promiseName = obj.GetLabels()[v1alpha1.PromiseNameLabel]
 		l[v1alpha1.ResourceNameLabel] = obj.GetName()
+		if pipelineNamespace != obj.GetNamespace() {
+			l[v1alpha1.ResourceNamespaceLabel] = obj.GetNamespace()
+		}
 	}
 	l[v1alpha1.PromiseNameLabel] = promiseName
-	return getExistingWorks(k8sClient, namespace, l)
+	return getExistingWorks(k8sClient, pipelineNamespace, l)
 }
 
 // GetWork returns a Work object based on the provided inputs.
