@@ -65,6 +65,8 @@ func WithTrace(logger logr.Logger, reconcileFunc func() (ctrl.Result, error)) (c
 
 var DryRunWorksFailure = worksFailure
 
+var ResourceWorksNamespaceAndLabels = resourceWorksNamespaceAndLabels
+
 const DryRunWorksTimeout = dryRunWorksTimeout
 
 func WorkPlacementsForStateStore(r *WorkPlacementReconciler, stateStoreKind string) func(context.Context, client.Object) []reconcile.Request {

@@ -125,17 +125,16 @@ spec:
                         type: object
                       pipelineNamespace:
                         description: Namespace for all workflow jobs (promise and
-                          resource) to run in, unless promise.pipelineNamespace or
-                          resource.pipelineNamespace is set; needs to be an existing
-                          namespace or else workflow won't start
+                          resource) to run in; needs to be an existing namespace or
+                          else workflow won't start
                         type: string
                       promise:
                         description: Settings that apply only to Promise workflows
                         properties:
                           pipelineNamespace:
-                            description: Namespace for these workflow jobs to run
-                              in; overrides config.pipelineNamespace; needs to be
-                              an existing namespace or else workflow won't start
+                            description: Namespace for this type of workflow's jobs
+                              to run in; overrides config.pipelineNamespace; needs
+                              to be an existing namespace or else workflow won't start
                             type: string
                         type: object
                       reconciliationInterval:
@@ -147,9 +146,9 @@ spec:
                         description: Settings that apply only to resource workflows
                         properties:
                           pipelineNamespace:
-                            description: Namespace for these workflow jobs to run
-                              in; overrides config.pipelineNamespace; needs to be
-                              an existing namespace or else workflow won't start
+                            description: Namespace for this type of workflow's jobs
+                              to run in; overrides config.pipelineNamespace; needs
+                              to be an existing namespace or else workflow won't start
                             type: string
                         type: object
                     type: object

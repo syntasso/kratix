@@ -1329,15 +1329,12 @@ func createWorkForResource(
 			Workloads: []v1alpha1.Workload{{Filepath: "health.yaml", Content: string(content)}},
 		})
 	}
-	namespace, resourceNamespace := resource.GetNamespace(), ""
-	if promise.ResourceWorkflowNamespaceSet() {
-		namespace, resourceNamespace = promise.ResourceWorkflowNamespace(resource.GetNamespace()), resource.GetNamespace()
-	}
+	namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resource)
 	work := &v1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels:    resourceutil.GetWorkLabels(promise.GetName(), resource.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource),
+			Labels:    workLabels,
 			Annotations: map[string]string{
 				v1alpha1.HealthDefinitionsVersionAnnotation: expectedPromiseVersion,
 				v1alpha1.HealthDefinitionsAnnotation:        strconv.Itoa(total),

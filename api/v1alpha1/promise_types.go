@@ -97,7 +97,7 @@ type Workflows struct {
 }
 
 type WorkflowConfig struct {
-	// Namespace for all workflow jobs (promise and resource) to run in, unless promise.pipelineNamespace or resource.pipelineNamespace is set; needs to be an existing namespace or else workflow won't start
+	// Namespace for all workflow jobs (promise and resource) to run in; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
 	// Settings that apply only to Promise workflows
 	Promise *WorkflowTypeConfig `json:"promise,omitempty"`
@@ -111,7 +111,7 @@ type WorkflowConfig struct {
 
 // WorkflowTypeConfig holds settings for one type of workflow (promise or resource)
 type WorkflowTypeConfig struct {
-	// Namespace for these workflow jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
+	// Namespace for this type of workflow's jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
 }
 
