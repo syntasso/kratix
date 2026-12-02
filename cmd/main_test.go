@@ -92,6 +92,17 @@ var _ = Describe("dryRunEnabled", func() {
 	})
 })
 
+var _ = Describe("promiseAggregationRolesEnabled", func() {
+	It("is off unless the Kratix config turns it on", func() {
+		Expect(promiseAggregationRolesEnabled(nil)).To(BeFalse())
+		Expect(promiseAggregationRolesEnabled(&KratixConfig{FeatureFlags: &FeatureFlags{}})).To(BeFalse())
+
+		config := &KratixConfig{}
+		Expect(yaml.Unmarshal([]byte("featureFlags:\n  promiseAggregationRoles: true\n"), config)).To(Succeed())
+		Expect(promiseAggregationRolesEnabled(config)).To(BeTrue())
+	})
+})
+
 var _ = Describe("getGitMinimumFetchInterval", func() {
 	It("returns the default when config is nil", func() {
 		Expect(getGitMinimumFetchInterval(nil)).To(Equal(gitutil.DefaultMinimumFetchInterval))

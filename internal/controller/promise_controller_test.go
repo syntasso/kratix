@@ -26,6 +26,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -94,7 +95,21 @@ var _ = Describe("PromiseController", func() {
 					promise = createPromise(promisePath)
 				})
 
+				It("writes no view or edit ClusterRole unless featureFlags.promiseAggregationRoles is on", func() {
+					_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+						funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+					})
+					Expect(err).NotTo(HaveOccurred())
+
+					for _, name := range []string{promise.GetName() + "-promise-view", promise.GetName() + "-promise-edit"} {
+						err := fakeK8sClient.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRole{})
+						Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s should not exist", name)
+					}
+					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetControllerResourceName()}, &rbacv1.ClusterRole{})).To(Succeed())
+				})
+
 				It("re-reconciles until completion", func() {
+					reconciler.PromiseAggregationRolesEnabled = true
 					result, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
 						funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
 					})
@@ -233,6 +248,32 @@ var _ = Describe("PromiseController", func() {
 							Name:      "kratix-platform-controller-manager",
 						}))
 						Expect(binding.GetLabels()).To(Equal(promiseCommonLabels))
+					})
+
+					By("creating a view and an edit ClusterRole that can be aggregated", func() {
+						view := &rbacv1.ClusterRole{}
+						Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetName() + "-promise-view"}, view)).To(Succeed())
+						Expect(view.Rules).To(Equal([]rbacv1.PolicyRule{{
+							Verbs:     []string{"get", "list", "watch"},
+							APIGroups: []string{promiseGroup},
+							Resources: []string{promiseResourceName},
+						}}))
+						Expect(view.GetLabels()).To(Equal(map[string]string{
+							"kratix.io/promise-name":      promise.GetName(),
+							"kratix.io/aggregate-to-view": "true",
+						}))
+
+						edit := &rbacv1.ClusterRole{}
+						Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetName() + "-promise-edit"}, edit)).To(Succeed())
+						Expect(edit.Rules).To(Equal([]rbacv1.PolicyRule{{
+							Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
+							APIGroups: []string{promiseGroup},
+							Resources: []string{promiseResourceName},
+						}}))
+						Expect(edit.GetLabels()).To(Equal(map[string]string{
+							"kratix.io/promise-name":      promise.GetName(),
+							"kratix.io/aggregate-to-edit": "true",
+						}))
 					})
 
 					By("setting the finalizers", func() {
