@@ -264,7 +264,6 @@ var _ = Describe("Promise Features", Ordered, func() {
 		})
 
 		AfterEach(func() {
-			platform.Kubectl("delete", "-f", resourceRequestFile, "--ignore-not-found")
 			platform.Kubectl("delete", "-f", promiseFile, "--ignore-not-found")
 		})
 
