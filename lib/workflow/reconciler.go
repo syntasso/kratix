@@ -179,14 +179,14 @@ func reconcileWorkflow(opts Opts) (bool, error) {
 					return false, err
 				}
 			}
-			return false, cleanupJobs(opts, opts.namespace)
+			return false, cleanupJobs(opts)
 		}
-		return false, cleanup(opts, opts.namespace)
+		return false, cleanup(opts)
 	case FailCurrentPipeline:
 		if decision.Pipeline.WorkflowAction == v1alpha1.WorkflowActionDelete {
 			return false, ErrDeletePipelineFailed
 		}
-		return true, cleanupJobs(opts, opts.namespace)
+		return true, cleanupJobs(opts)
 	case RecordJobOutcome:
 		return recordPipelineJobOutcome(opts, decision)
 	case StartPipeline:
@@ -409,9 +409,9 @@ func recordPipelineJobOutcome(opts Opts, decision Decision) (bool, error) {
 		if phase == v1alpha1.WorkflowPhaseFailed {
 			return false, ErrDeletePipelineFailed
 		}
-		return false, cleanupJobs(opts, opts.namespace)
+		return false, cleanupJobs(opts)
 	}
-	return true, cleanupJobs(opts, opts.namespace)
+	return true, cleanupJobs(opts)
 }
 
 func waitForPreviousPipelineOutput(opts Opts, decision Decision) error {
@@ -522,8 +522,8 @@ func isRunning(job *batchv1.Job) bool {
 	return true
 }
 
-func cleanup(opts Opts, namespace string) error {
-	if err := cleanupJobs(opts, namespace); err != nil {
+func cleanup(opts Opts) error {
+	if err := cleanupJobs(opts); err != nil {
 		return err
 	}
 
@@ -534,7 +534,7 @@ func cleanup(opts Opts, namespace string) error {
 
 	allPipelineWorks, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject, opts.namespace)
 	if err != nil {
-		logging.Error(opts.logger, err, "failed to list works for Promise", "promise", opts.parentObject.GetName())
+		logging.Error(opts.logger, err, "failed to list pipeline works", "name", opts.parentObject.GetName())
 		return err
 	}
 	for _, work := range allPipelineWorks {
@@ -554,12 +554,12 @@ func cleanup(opts Opts, namespace string) error {
 
 // cleanupJobs prunes finished Jobs for every pipeline the workflow has run,
 // including pipelines that have since been renamed or removed.
-func cleanupJobs(opts Opts, namespace string) error {
+func cleanupJobs(opts Opts) error {
 	if len(opts.Resources) == 0 {
 		return nil
 	}
 
-	jobsForWorkflow, err := getJobsWithLabels(opts, labelsForAllWorkflowJobs(opts.Resources[0]), namespace)
+	jobsForWorkflow, err := getJobsWithLabels(opts, labelsForAllWorkflowJobs(opts.Resources[0]), opts.namespace)
 	if err != nil {
 		logging.Error(opts.logger, err, "failed to list jobs for workflow")
 		return err
@@ -662,7 +662,7 @@ func createPipeline(opts Opts, decision Decision) (passiveRequeue bool, err erro
 	}
 	opts.eventRecorder.Eventf(opts.parentObject, nil, "Normal", "PipelineStarted", "PipelineStarted", "%s Pipeline started: %s", action, resources.Name)
 
-	return true, cleanupJobs(opts, opts.namespace)
+	return true, cleanupJobs(opts)
 }
 
 func removeManualReconciliationLabel(opts Opts) error {
