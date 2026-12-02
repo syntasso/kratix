@@ -1041,7 +1041,7 @@ var _ = Describe("HealthRecordController", func() {
 
 		When("only the Promise pipelines run in a dedicated namespace", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "kratix-pipelines"
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "kratix-pipelines"}
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 			})
 

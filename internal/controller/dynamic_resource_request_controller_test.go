@@ -745,7 +745,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 		When("only the Promise pipelineNamespace is set", func() {
 			It("runs the delete pipeline in the request namespace", func() {
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 				configureResource()
 				deleteResource()
 				Expect(deleteJobNamespace()).To(Equal(resReq.GetNamespace()))
@@ -1027,13 +1027,13 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		}
 
 		It("runs in the request namespace when only the Promise pipelineNamespace is set", func() {
-			promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+			promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 			Expect(configureJobNamespace()).To(Equal(resReq.GetNamespace()))
 		})
 
 		It("runs in the resource pipelineNamespace when it is set", func() {
 			promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
-			promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 			Expect(configureJobNamespace()).To(Equal("resource-ns"))
 		})
 	})
@@ -1105,7 +1105,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 		When("only the Promise workflows run in a pipeline namespace", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "team-a"
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "team-a"}
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 			})

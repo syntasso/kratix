@@ -40,7 +40,9 @@ var resourcePipelineNamespaceFields = []struct {
 	set  func(promise *v1alpha1.Promise, namespace string)
 }{
 	{"config.pipelineNamespace", func(p *v1alpha1.Promise, ns string) { p.Spec.Workflows.Config.PipelineNamespace = ns }},
-	{"config.resource.pipelineNamespace", func(p *v1alpha1.Promise, ns string) { p.Spec.Workflows.Config.Resource.PipelineNamespace = ns }},
+	{"config.resource.pipelineNamespace", func(p *v1alpha1.Promise, ns string) {
+		p.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: ns}
+	}},
 }
 
 func promiseFromFile(path string) *v1alpha1.Promise {

@@ -27,6 +27,15 @@ var _ = Describe("Promise", func() {
 		Expect(promise.Status.Kratix.Workflows["example"].Pipelines[0].Hash).To(Equal("abc"))
 	})
 
+	It("leaves unset per-workflow-type config out of the spec, so it does not change the spec hash", func() {
+		promise := &platformv1alpha1.Promise{}
+		u, err := promise.ToUnstructured()
+		Expect(err).NotTo(HaveOccurred())
+		spec, err := json.Marshal(u.Object["spec"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(spec)).To(MatchJSON(`{"workflows":{"config":{},"promise":{},"resource":{}}}`))
+	})
+
 	Describe("workflow namespaces", func() {
 		var promise *platformv1alpha1.Promise
 
@@ -59,7 +68,7 @@ var _ = Describe("Promise", func() {
 
 		When("only the Promise pipeline namespace is set", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 			})
 
 			It("runs Promise workflows there", func() {
@@ -74,7 +83,7 @@ var _ = Describe("Promise", func() {
 
 		When("only the resource pipeline namespace is set", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+				promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 			})
 
 			It("runs Promise workflows in the system namespace", func() {
@@ -90,7 +99,7 @@ var _ = Describe("Promise", func() {
 		When("the shared and Promise pipeline namespaces are set", func() {
 			BeforeEach(func() {
 				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 			})
 
 			It("runs Promise workflows in the Promise namespace", func() {
@@ -105,8 +114,8 @@ var _ = Describe("Promise", func() {
 		When("the shared and both workflow type namespaces are set", func() {
 			BeforeEach(func() {
 				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
-				promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
-				promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+				promise.Spec.Workflows.Config.Promise = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+				promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 			})
 
 			It("uses the workflow type namespaces", func() {

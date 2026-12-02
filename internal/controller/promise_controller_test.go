@@ -755,12 +755,12 @@ var _ = Describe("PromiseController", func() {
 
 					It("runs in the Promise pipelineNamespace when it is set", func() {
 						promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
-						promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+						promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 						Expect(configureJobNamespace()).To(Equal("promise-ns"))
 					})
 
 					It("runs in the system namespace when only the resource pipelineNamespace is set", func() {
-						promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+						promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 						Expect(configureJobNamespace()).To(Equal(v1alpha1.SystemNamespace))
 					})
 				})
@@ -1443,12 +1443,12 @@ var _ = Describe("PromiseController", func() {
 
 					It("runs in the Promise pipelineNamespace when it is set", func() {
 						promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
-						promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+						promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 						Expect(deleteJobNamespace()).To(Equal("promise-ns"))
 					})
 
 					It("runs in the system namespace when only the resource pipelineNamespace is set", func() {
-						promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+						promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 						Expect(deleteJobNamespace()).To(Equal(v1alpha1.SystemNamespace))
 					})
 				})

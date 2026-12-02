@@ -174,7 +174,7 @@ var _ = Describe("Pipeline", func() {
 
 			When("the Promise pipelineNamespace is set", func() {
 				It("uses that namespace", func() {
-					promise.Spec.Workflows.Config.Promise.PipelineNamespace = "dolphin"
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
 					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
 					Expect(f.Namespace).To(Equal("dolphin"))
 				})
@@ -182,7 +182,7 @@ var _ = Describe("Pipeline", func() {
 
 			When("only the resource pipelineNamespace is set", func() {
 				It("uses the system namespace", func() {
-					promise.Spec.Workflows.Config.Resource.PipelineNamespace = "dolphin"
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
 					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
 					Expect(f.Namespace).To(Equal(v1alpha1.SystemNamespace))
 				})
@@ -227,7 +227,7 @@ var _ = Describe("Pipeline", func() {
 
 			When("the resource pipelineNamespace is set", func() {
 				It("uses that namespace", func() {
-					promise.Spec.Workflows.Config.Resource.PipelineNamespace = "dolphin"
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
 					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
 					Expect(f.Namespace).To(Equal("dolphin"))
 				})
@@ -235,7 +235,7 @@ var _ = Describe("Pipeline", func() {
 
 			When("only the Promise pipelineNamespace is set", func() {
 				It("uses the request namespace", func() {
-					promise.Spec.Workflows.Config.Promise.PipelineNamespace = "dolphin"
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
 					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
 					Expect(f.Namespace).To(Equal(resourceRequest.GetNamespace()))
 				})
@@ -2007,7 +2007,7 @@ var _ = Describe("Pipeline", func() {
 				It("generates the same resource job as when no namespace is set", func() {
 					expected := generateJob()
 
-					promise.Spec.Workflows.Config.Promise.PipelineNamespace = "promise-ns"
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
 					job := generateJob()
 
 					Expect(job.GetNamespace()).To(Equal("factoryNamespace"))
@@ -2026,7 +2026,7 @@ var _ = Describe("Pipeline", func() {
 
 			When("the resource pipelineNamespace is set", func() {
 				It("runs the job there and records the request namespace", func() {
-					promise.Spec.Workflows.Config.Resource.PipelineNamespace = "resource-ns"
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 					job := generateJob()
 
 					Expect(job.GetNamespace()).To(Equal("resource-ns"))

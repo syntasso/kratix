@@ -100,9 +100,9 @@ type WorkflowConfig struct {
 	// Namespace for all workflow jobs (promise and resource) to run in, unless promise.pipelineNamespace or resource.pipelineNamespace is set; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
 	// Settings that apply only to Promise workflows
-	Promise WorkflowTypeConfig `json:"promise,omitempty"`
+	Promise *WorkflowTypeConfig `json:"promise,omitempty"`
 	// Settings that apply only to resource workflows
-	Resource WorkflowTypeConfig `json:"resource,omitempty"`
+	Resource *WorkflowTypeConfig `json:"resource,omitempty"`
 	// Interval at which all workflows (promise and resource) defined in this Promise are reconciled; if not set, defaults to the platform-wide reconciliation interval
 	ReconciliationInterval *metav1.Duration `json:"reconciliationInterval,omitempty"`
 	// DryRun configures whether this Promise's resource workflows can be run as a preview.
@@ -113,6 +113,13 @@ type WorkflowConfig struct {
 type WorkflowTypeConfig struct {
 	// Namespace for these workflow jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+}
+
+func (c *WorkflowTypeConfig) pipelineNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.PipelineNamespace
 }
 
 // DryRunWorkflowConfig declares support for previewing a Promise resource pipeline.
@@ -427,8 +434,8 @@ func GenerateSharedLabelsForPromise(promiseName string) map[string]string {
 
 func (p *Promise) PromiseWorkflowNamespace() string {
 	config := p.Spec.Workflows.Config
-	if config.Promise.PipelineNamespace != "" {
-		return config.Promise.PipelineNamespace
+	if ns := config.Promise.pipelineNamespace(); ns != "" {
+		return ns
 	}
 	if config.PipelineNamespace != "" {
 		return config.PipelineNamespace
@@ -451,8 +458,8 @@ func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
 
 func (p *Promise) resourcePipelineNamespace() string {
 	config := p.Spec.Workflows.Config
-	if config.Resource.PipelineNamespace != "" {
-		return config.Resource.PipelineNamespace
+	if ns := config.Resource.pipelineNamespace(); ns != "" {
+		return ns
 	}
 	return config.PipelineNamespace
 }
