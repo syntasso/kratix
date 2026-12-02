@@ -676,6 +676,47 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 	})
 
+	When("a resource is deleted and the promise has workflow config namespace specified", func() {
+		const pipelineNamespace = "pipelines"
+		var ownWork, otherWork *v1alpha1.Work
+
+		pipelineWork := func(name, resourceNamespace string) *v1alpha1.Work {
+			GinkgoHelper()
+			work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: pipelineNamespace,
+				Labels: resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resourceNamespace,
+					"configure", v1alpha1.WorkTypeResource),
+			}}
+			Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+			return work
+		}
+
+		BeforeEach(func() {
+			promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+
+			setReconcileConfigureWorkflowToReturnFinished()
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			ownWork = pipelineWork("own-work", resReq.GetNamespace())
+			otherWork = pipelineWork("other-namespace-work", "team-b")
+
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+			setReconcileDeleteWorkflowToReturnFinished(resReq)
+			_, err = t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("deletes only its own Works", func() {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+		})
+	})
+
 	When("the DefaultReconciliationInterval is reached", func() {
 		var request ctrl.Request
 		BeforeEach(func() {

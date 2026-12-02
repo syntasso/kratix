@@ -1493,7 +1493,7 @@ func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, res
 
 // deleteWork returns the Works still to be removed
 func (r *DynamicResourceRequestController) deleteWork(o opts, resourceRequest *unstructured.Unstructured, finalizer, namespace string) ([]v1alpha1.Work, error) {
-	works, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName())
+	works, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName(), resourceRequest.GetNamespace())
 	if err != nil {
 		return nil, err
 	}

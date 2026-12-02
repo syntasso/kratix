@@ -32,13 +32,15 @@ func GetWorkLabels(promiseName, resourceName, resourceNamespace, pipelineName, w
 	return l
 }
 
-// GetAllWorksForResource returns the works for the specified resource
-func GetAllWorksForResource(k8sClient client.Client, namespace, promiseName, resourceName string) ([]v1alpha1.Work, error) {
+// GetAllWorksForResource returns the works in worksNamespace written for the
+// resource request requestNamespace/resourceName.
+func GetAllWorksForResource(k8sClient client.Client, worksNamespace, promiseName, resourceName, requestNamespace string) ([]v1alpha1.Work, error) {
 	workLabels := map[string]string{
 		v1alpha1.PromiseNameLabel:  promiseName,
 		v1alpha1.ResourceNameLabel: resourceName,
 	}
-	return getExistingWorks(k8sClient, namespace, workLabels)
+	addResourceNamespaceLabel(workLabels, worksNamespace, requestNamespace)
+	return getExistingWorks(k8sClient, worksNamespace, workLabels)
 }
 
 // GetWorksByType returns the works for the specified workflow type.
@@ -50,9 +52,7 @@ func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *un
 	if workflowType == v1alpha1.WorkflowTypeResource {
 		promiseName = obj.GetLabels()[v1alpha1.PromiseNameLabel]
 		l[v1alpha1.ResourceNameLabel] = obj.GetName()
-		if pipelineNamespace != obj.GetNamespace() {
-			l[v1alpha1.ResourceNamespaceLabel] = obj.GetNamespace()
-		}
+		addResourceNamespaceLabel(l, pipelineNamespace, obj.GetNamespace())
 	}
 	l[v1alpha1.PromiseNameLabel] = promiseName
 	return getExistingWorks(k8sClient, pipelineNamespace, l)
@@ -75,6 +75,15 @@ func GetWork(k8sClient client.Client, namespace string, labels map[string]string
 	}
 
 	return &works[0], nil
+}
+
+// addResourceNamespaceLabel narrows workLabels to one request's works when
+// they are in a pipeline namespace, where requests with the same name in other
+// namespaces can write works too.
+func addResourceNamespaceLabel(workLabels map[string]string, worksNamespace, requestNamespace string) {
+	if worksNamespace != requestNamespace {
+		workLabels[v1alpha1.ResourceNamespaceLabel] = requestNamespace
+	}
 }
 
 func getExistingWorks(k8sClient client.Client, namespace string, workLabels map[string]string) ([]v1alpha1.Work, error) {

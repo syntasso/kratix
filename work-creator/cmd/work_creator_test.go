@@ -216,7 +216,7 @@ var _ = Describe("work-creator command", func() {
 			Expect(runResourceWorkflow()).To(Succeed())
 			Expect(runResourceWorkflow("--workflow-type", "resource-custom-works")).To(Succeed())
 
-			works, err := resourceutil.GetAllWorksForResource(k8sClient, "team-a", "redis", "my-redis")
+			works, err := resourceutil.GetAllWorksForResource(k8sClient, "team-a", "redis", "my-redis", "team-a")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(works).To(HaveLen(2))
 		})
