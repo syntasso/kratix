@@ -26,6 +26,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -94,7 +95,21 @@ var _ = Describe("PromiseController", func() {
 					promise = createPromise(promisePath)
 				})
 
+				It("writes no view or edit ClusterRole unless featureFlags.promiseAggregationRoles is on", func() {
+					_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+						funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+					})
+					Expect(err).NotTo(HaveOccurred())
+
+					for _, name := range []string{promise.GetName() + "-promise-view", promise.GetName() + "-promise-edit"} {
+						err := fakeK8sClient.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRole{})
+						Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s should not exist", name)
+					}
+					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetControllerResourceName()}, &rbacv1.ClusterRole{})).To(Succeed())
+				})
+
 				It("re-reconciles until completion", func() {
+					reconciler.PromiseAggregationRolesEnabled = true
 					result, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
 						funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
 					})
@@ -1281,7 +1296,7 @@ var _ = Describe("PromiseController", func() {
 					Expect(fakeK8sClient.List(ctx, works)).To(Succeed())
 					Expect(fakeK8sClient.List(ctx, jobs)).To(Succeed())
 					Expect(fakeK8sClient.List(ctx, serviceAccounts)).To(Succeed())
-					Expect(clusterRoles.Items).To(HaveLen(3))
+					Expect(clusterRoles.Items).To(HaveLen(1))
 					Expect(clusterRoleBindings.Items).To(HaveLen(1))
 					Expect(works.Items).To(BeEmpty())
 					Expect(jobs.Items).To(BeEmpty())

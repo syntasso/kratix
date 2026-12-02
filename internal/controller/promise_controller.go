@@ -88,6 +88,8 @@ type PromiseReconciler struct {
 	// DryRunEnabled mirrors featureFlags.dryRun from the Kratix config. When
 	// false the dynamic controllers ignore dry-run labels entirely.
 	DryRunEnabled bool
+	// PromiseAggregationRolesEnabled mirrors featureFlags.promiseAggregationRoles from the Kratix config.
+	PromiseAggregationRolesEnabled bool
 }
 
 const (
@@ -1557,16 +1559,18 @@ func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(c
 		return fmt.Errorf("error creating/updating cluster role binding: %w", err)
 	}
 
-	if err = r.createRequestAccessRoles(ctx, promise, rrGVK.Group, rrCRD.Spec.Names.Plural, logger); err != nil {
-		return err
+	if r.PromiseAggregationRolesEnabled {
+		if err = r.createPromiseAggregationRoles(ctx, promise, rrGVK.Group, rrCRD.Spec.Names.Plural, logger); err != nil {
+			return err
+		}
 	}
 
 	logging.Info(logger, "finished creating resources for dynamic controller")
 	return nil
 }
 
-// createRequestAccessRoles writes <promise>-promise-view and -edit, labelled so other ClusterRoles can aggregate them.
-func (r *PromiseReconciler) createRequestAccessRoles(ctx context.Context, promise *v1alpha1.Promise,
+// createPromiseAggregationRoles writes <promise>-promise-view and -edit, labelled so other ClusterRoles can aggregate them.
+func (r *PromiseReconciler) createPromiseAggregationRoles(ctx context.Context, promise *v1alpha1.Promise,
 	group, plural string, logger logr.Logger) error {
 	roles := []struct {
 		suffix, label string

@@ -95,6 +95,9 @@ type FeatureFlags struct {
 	// DryRun starts the DryRun controller, which previews the output of a
 	// Promise's workflows without scheduling to a real Destination.
 	DryRun bool `json:"dryRun,omitempty"`
+	// PromiseAggregationRoles writes <promise>-promise-view and <promise>-promise-edit ClusterRoles for each
+	// Promise API, labelled kratix.io/aggregate-to-view and kratix.io/aggregate-to-edit for aggregation.
+	PromiseAggregationRoles bool `json:"promiseAggregationRoles,omitempty"`
 }
 
 // ResourceBindingDefaultVersion controls the version strategy for ResourceBindings.
@@ -333,18 +336,19 @@ func main() {
 	}
 
 	if err = (&controller.PromiseReconciler{
-		ApiextensionsClient:    apiextensionsClient.ApiextensionsV1(),
-		Client:                 mgr.GetClient(),
-		APIReader:              mgr.GetAPIReader(),
-		Log:                    ctrl.Log.WithName("controllers").WithName("Promise"),
-		Manager:                mgr,
-		Scheme:                 mgr.GetScheme(),
-		NumberOfJobsToKeep:     getNumJobsToKeep(kratixConfig),
-		ReconciliationInterval: getRegularReconciliationInterval(kratixConfig),
-		ReconcileAfterFailure:  getReconcileAfterFailure(kratixConfig),
-		EventRecorder:          mgr.GetEventRecorder("PromiseController"),
-		ResourceBindingPinned:  resourceBindingDefaultVersion == ResourceBindingDefaultVersionPinned,
-		DryRunEnabled:          dryRunFeatureEnabled,
+		ApiextensionsClient:            apiextensionsClient.ApiextensionsV1(),
+		Client:                         mgr.GetClient(),
+		APIReader:                      mgr.GetAPIReader(),
+		Log:                            ctrl.Log.WithName("controllers").WithName("Promise"),
+		Manager:                        mgr,
+		Scheme:                         mgr.GetScheme(),
+		NumberOfJobsToKeep:             getNumJobsToKeep(kratixConfig),
+		ReconciliationInterval:         getRegularReconciliationInterval(kratixConfig),
+		ReconcileAfterFailure:          getReconcileAfterFailure(kratixConfig),
+		EventRecorder:                  mgr.GetEventRecorder("PromiseController"),
+		ResourceBindingPinned:          resourceBindingDefaultVersion == ResourceBindingDefaultVersionPinned,
+		DryRunEnabled:                  dryRunFeatureEnabled,
+		PromiseAggregationRolesEnabled: promiseAggregationRolesEnabled(kratixConfig),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Promise")
 		os.Exit(1)
@@ -610,6 +614,12 @@ func getKratixConfigJobTTLSecondsAfterFinished(kratixConfig *KratixConfig) *int3
 	}
 
 	return &configuredTTLSecondsAfterFinished
+}
+
+// promiseAggregationRolesEnabled reports whether featureFlags.promiseAggregationRoles is set. Off unless the
+// Kratix ConfigMap explicitly opts in.
+func promiseAggregationRolesEnabled(kratixConfig *KratixConfig) bool {
+	return kratixConfig != nil && kratixConfig.FeatureFlags != nil && kratixConfig.FeatureFlags.PromiseAggregationRoles
 }
 
 // dryRunEnabled reports whether featureFlags.dryRun is set. Off unless the

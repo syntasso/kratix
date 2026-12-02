@@ -48,8 +48,8 @@ var _ = Describe("Workflow-defined RBAC", Label("rbac"), func() {
 			platform.Kubectl("apply", "-f", "assets/rbac/aggregated-roles.yaml")
 			DeferCleanup(func() { platform.Kubectl("delete", "-f", "assets/rbac/aggregated-roles.yaml", "--ignore-not-found") })
 
-			viewer := "--as=system:serviceaccount:default:rbac-test-viewer"
-			editor := "--as=system:serviceaccount:default:rbac-test-editor"
+			viewer := "--as=rbac-test-viewer"
+			editor := "--as=rbac-test-editor"
 			Eventually(func() string {
 				return platform.KubectlAllowFail("auth", "can-i", "list", "rbacbundle.test.kratix.io", viewer)
 			}).Should(ContainSubstring("yes"))
