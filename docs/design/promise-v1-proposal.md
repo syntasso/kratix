@@ -7,7 +7,7 @@ This is a design proposal for a new version of the Promise API: `platform.kratix
 **Nothing here is final, and we would love your feedback.** Tell us what makes sense, what is confusing, what would break for you, and what is missing.
 
 - **About a specific part?** Leave a comment on that line in this pull request.
-- **General thoughts?** Comment on issue #TBD, or find us in the Kratix community Slack.
+- **General thoughts?** Comment on issue #TBD, or find us in the [Kratix community Slack](https://kratixworkspace.slack.com/).
 
 ## TL;DR
 
