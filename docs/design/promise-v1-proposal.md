@@ -316,7 +316,7 @@ A `request` step asks another Promise for a request that this Promise owns. We c
     spec: ${plan.results.dbSpec}             # the whole spec comes from the pipeline
 ```
 
-**Objects from other tools.** A `request` step can also create an object that no Promise provides, such as a kro instance or a Crossplane claim. Kratix can't tell when these are Ready, so you must say with `readyWhen`:
+**Objects from other tools.** A `request` step can also create an object that no Promise provides, such as a kro instance or a Crossplane claim. `readyWhen` is optional. Without it, Kratix uses the object's standard `Ready` condition, if it has one. If the object shows it is ready in a different way, say how with `readyWhen`:
 
 ```yaml
 - id: app
@@ -534,8 +534,8 @@ There are three ways a step can produce values. Each is for a different reader:
 | What it is for | Where it goes | Who reads it | Checked? |
 | --- | --- | --- | --- |
 | A value other steps in this Promise use | `results`, written to `/kratix/metadata/results.yaml` | Other steps, and `outputs` | Yes. The step fails if a result is missing or has the wrong type |
-| A value anyone else relies on | `outputs`, shown in `status.outputs` | Developers, portals, parent compounds | Yes. Type checked, and checked when a Promise is upgraded |
-| Any other status | Any field in `/kratix/metadata/status.yaml`, as today | People reading the status | No |
+| A declared value others can depend on, like a contract | `outputs`, shown in `status.outputs` | Parent compounds, portals, scripts and developers | Yes. Type checked, and checked when a Promise is upgraded |
+| Extra information for people | Any field in `/kratix/metadata/status.yaml`, as today | People reading the status | No |
 
 ```yaml
 resource:
