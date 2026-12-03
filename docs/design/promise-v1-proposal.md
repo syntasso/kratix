@@ -751,7 +751,7 @@ Most Promises will keep working without changes. Three things break. Each one be
 
 Today's conditions are replaced by `Ready`, `Reconciling` and `Stalled` (see [Status and readiness](#8-status-and-readiness)). Anything that reads the old ones needs updating: CI scripts, GitOps health checks, dashboards, portals, and `kubectl wait`.
 
-**How to check.** Search your CI scripts, GitOps config, dashboards and portal code for the old condition names:
+**How to check.** Search your CI scripts, GitOps config, Promise Workflows, dashboards and portal code for the old condition names:
 
 ```bash
 grep -rnE "Reconciled|ConfigureWorkflowCompleted|DeleteWorkflowCompleted|WorksSucceeded|PromiseAvailable|HealthChecksSucceeded|RequirementsFulfilled" .
