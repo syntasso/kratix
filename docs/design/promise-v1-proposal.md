@@ -11,7 +11,7 @@ This is a design proposal for a new version of the Promise API: `platform.kratix
 
 ## TL;DR
 
-- **Steps instead of lists of pipelines.** A step can run a pipeline, send manifests to Destinations, request another Promise, or depend on an object it doesn't own.
+- **Steps instead of lists of pipelines.** A step can run a pipeline, send manifests to Destinations, request another Promise, share one child between several requests, or depend on an object it doesn't own.
 - **Steps form a graph.** Kratix works out the order from what each step reads or `needs`. It creates in that order, runs steps that don't depend on each other at the same time, and deletes in reverse order.
 - **Compose Promises from other Promises, natively.** A step can request another Promise. Kratix handles the order, the waiting, the passing of values, the status and the clean-up. No more glue code in pipelines.
 - **More control over deleting.** Today, a Promise has a single `delete` pipeline. In `v1`, any step can have its own `delete` pipeline, and you can add steps that only run on delete.
@@ -34,7 +34,8 @@ This is a design proposal for a new version of the Promise API: `platform.kratix
   - [4.2 `pipeline` steps](#42-pipeline-steps)
   - [4.3 `manifests` steps](#43-manifests-steps)
   - [4.4 `request` steps](#44-request-steps)
-  - [4.5 `require` steps](#45-require-steps)
+  - [4.5 `claim` steps](#45-claim-steps)
+  - [4.6 `require` steps](#46-require-steps)
 - [5. How steps run: the step graph](#5-how-steps-run-the-step-graph)
   - [5.1 Where the links come from](#51-where-the-links-come-from)
   - [5.2 Creating and updating](#52-creating-and-updating)
@@ -216,8 +217,8 @@ A step is one piece of work. Each step is exactly one kind:
 | `pipeline` | Runs containers, like today's pipelines. It can read values from other steps (`inputs`) and write values for them (`results`). |
 | `manifests` | Sends objects to Destinations without running a container. Values can use CEL. Replaces `dependencies`, and can now be used for each request too. |
 | `request` | Requests another Promise (or another kind of Kubernetes object) as a child that this Promise owns. This is how compounds work. |
+| `claim` | Shares one child between several requests, such as one encryption key for many databases. The first request creates it, and it is deleted when the last one goes. |
 | `require` | Uses an object this Promise never creates or deletes, such as a certificate authority run by another team. |
-| `claim` | Shares one child between several requests. Still being designed: see [Open questions](#13-open-questions). |
 
 ### 4.1 Fields every step has
 
@@ -346,7 +347,45 @@ A `request` step asks another Promise for a request that this Promise owns. We c
       size: ${self.spec.size}
 ```
 
-### 4.5 `require` steps
+### 4.5 `claim` steps
+
+Sometimes several requests should share one child. For example, every database in a namespace could use the same encryption key. A `claim` step does this. It works a bit like a PersistentVolumeClaim: it asks for an object by name, uses it if it already exists, and creates it if not.
+
+```yaml
+- id: kms
+  claim:
+    promiseName: kms-key
+    name: ${self.spec.kmsKey}                # requests that use the same name share one KmsKey
+    createWith:                              # only used by the claim that creates it
+      spec:
+        rotation: 90d
+```
+
+Here, every `AppEnvironment` request in the namespace that names the same key uses the same `KmsKey`.
+
+A claim takes:
+
+- `promiseName`, or `apiVersion` and `kind` for an object that no Promise provides.
+- `name`. This is required. Requests that use the same name share the same object.
+- `createWith`. The object's top-level fields, such as `metadata`, `spec` or `data`. Because it takes top-level fields, a claim also works for objects with no `spec`, such as a ConfigMap.
+
+What Kratix does depends on what already exists with that name:
+
+| What exists | What Kratix does |
+| --- | --- |
+| Nothing | Creates the object from `createWith`, and marks it as shared. |
+| A shared object | Adds this request to the object's list of users. It does not change the object. If this request's `createWith` is different, the request's status says so. |
+| An object that is not shared | Leaves it alone. The step fails with a name clash. |
+
+Some more rules:
+
+- **A claimed child has no single owner.** Kratix stops it being deleted while any request still uses it. It is deleted when the last request that uses it goes, unless the step has `deletionPolicy: Orphan`.
+- **People can change the shared object directly.** Once the object exists, `createWith` is ignored. If someone changes the object and its outputs change, Kratix runs the steps that read them again, in every request that uses it.
+- **Its version must fit every user.** The child's version must fit the `version` rule that each user's Promise gives it in `requiredPromises`. If it does not fit for a request, that request stops being Ready.
+- **It is upgraded on its own.** A claimed child is upgraded like any other request of its Promise, not by the requests that share it. See [Upgrading children](#71-upgrading-children).
+- **Sharing only works within a namespace.** Should this change? See [Q1](#13-open-questions).
+
+### 4.6 `require` steps
 
 Some things a Promise needs are run by someone else, like the security team's certificate authority. A `require` step uses them without ever creating or deleting them.
 
@@ -504,6 +543,7 @@ For this, add a step that only has a `delete` pipeline. It does nothing on creat
 Some more rules:
 
 - **Nothing is deleted while something still depends on it.** This applies to children too. Kratix deletes child requests in this same reverse order.
+- **Shared children wait for their last user.** When a request is deleted, Kratix removes it from the users of each child it claims. The child itself is only deleted when no request uses it any more.
 - **Progress is saved on the request.** If the Kratix controller restarts part-way through a delete, it carries on from where it stopped.
 - **A step can be removed without deleting the request.** For example, when `includeWhen` becomes false. Kratix first updates the steps that read from it, then deletes it.
 - **`deletionPolicy: Orphan`** keeps what a step made when it is deleted, such as a bucket of customer data.
@@ -605,6 +645,8 @@ requiredPromises:
 
 With `WithParent`, a compound upgrades as one unit: the parent and all its children move together. Children upgrade in graph order.
 
+`upgradePolicy` only applies to children from `request` steps. A child from a `claim` step is shared, so no single parent can move it. It is upgraded on its own, like any other request of its Promise. The same goes for objects that `require` steps use.
+
 In an emergency, a person can move a child outside the range by editing its ResourceBinding by hand. The parent request then stops being Ready, so the problem is visible.
 
 ## 8. Status and readiness
@@ -685,7 +727,7 @@ rules:
       - appenvironments/status
     verbs:
       - "*"
-  - apiGroups:                                   # the Promises its steps request
+  - apiGroups:                                   # the Promises its steps request or claim
       - platform.acme.io
     resources:
       - postgres
@@ -741,7 +783,7 @@ resource:
 - One step that needs a powerful credential can run apart from the rest.
 - `reconciliationInterval` applies to a step, not the whole request. If a step runs again and its results are the same, the steps after it don't run.
 - Dry runs can run in their own namespace, away from the Secrets that real pipelines use.
-- A compound supports dry runs only if every Promise its steps request also supports them. Kratix rejects the Promise otherwise.
+- A compound supports dry runs only if every Promise its steps request or claim also supports them. Kratix rejects the Promise otherwise.
 
 ## 11. Breaking changes
 
@@ -901,13 +943,14 @@ Conversion is best effort. Most fields map across, but the [breaking changes](#1
 
 These are not decided yet, and we would like your input. They are numbered so you can refer to them in comments, such as "Q3".
 
-1. **Claims across namespaces.** A `claim` step shares one child between several requests, a bit like a PersistentVolumeClaim. For example, many databases could share one encryption key. The first request creates it, later ones share it, and it is deleted when the last one goes. Should a claim be able to share a child that lives in a different namespace from the request?
+1. **Claims across namespaces.** Today, a [`claim` step](#45-claim-steps) can only share a child in the request's own namespace. Should a claim be able to share a child that lives in a different namespace? For example, one namespace that holds what several teams share.
 2. **Promise version.** Should a Promise's version stay in the `kratix.io/promise-version` label, or move to a field in its spec?
 3. **Secret references.** Should `x-kratix-secret-ref` have a fixed format, such as a Secret name and a key? Kratix could then watch the Secret, and run the steps that read it again when it changes.
 4. **Reading `forEach` results.** How should a step read the objects a `forEach` step made: as a list, or as a map by key?
 5. **Where a Promise can be used.** Should a Promise be available only in some namespaces? Or only usable inside a compound, and not requested directly?
 6. **Steps for every Promise.** How should a platform team add the same steps to many Promises (such as a policy check, or cost labels) in a way Promise authors can't remove?
 7. **Sharing step definitions.** How should Promises share a step's definition, not only its image? For example, something like Tekton task references, or GitHub reusable workflows.
+8. **Claims that ask for something different.** When a claim's `createWith` does not match the shared child that already has its name, Kratix shares the child anyway, and the request's status says they differ. Should Kratix refuse to share it instead, or create a separate child?
 
 ## 14. Full example
 
@@ -919,6 +962,7 @@ An `AppEnvironment` built from Promises owned by other teams.
 ```mermaid
 flowchart LR
   network["network · pipeline"]
+  kms["kms · claim on kms-key"]
   db["db · postgres"]
   config["config · manifests"]
   cache["cache · redis, optional"]
@@ -930,6 +974,7 @@ flowchart LR
   buckets["buckets · s3-bucket, one per name"]
   ca(["ca · require"])
   network --> db
+  kms --> db
   db --> config
   db --> tenants
   db --> app
@@ -976,6 +1021,7 @@ spec:
                   required:
                     - size
                     - region
+                    - kmsKey
                   properties:
                     size:
                       type: string
@@ -984,6 +1030,8 @@ spec:
                         - medium
                         - large
                     region:
+                      type: string
+                    kmsKey:
                       type: string
                     cache:
                       type: boolean
@@ -1010,6 +1058,10 @@ spec:
       version:
         ranges:
           - ^1.0
+    - name: kms-key
+      version:
+        ranges:
+          - ^1.2
     - name: postgres
       version:
         ranges:
@@ -1066,6 +1118,14 @@ spec:
             subnetId:
               type: string
 
+      - id: kms                                  # shared by every request in the namespace that names the same key
+        claim:
+          promiseName: kms-key
+          name: ${self.spec.kmsKey}
+          createWith:
+            spec:
+              rotation: 90d
+
       - id: db
         renamedFrom:                             # was called database in v2.0: same object, not a new one
           - database
@@ -1077,6 +1137,7 @@ spec:
           spec:
             size: ${self.spec.size}
             subnet: ${network.results.subnetId}
+            encryptionKey: ${kms.status.outputs.keyId}
 
       - id: config
         manifests:
@@ -1173,6 +1234,7 @@ metadata:
 spec:
   size: medium
   region: eu-west
+  kmsKey: team-shop
   cache: true
   tenants:
     - north
@@ -1189,6 +1251,7 @@ $ kubectl kratix tree appenvironment/shop -n team-shop
 STEP       OBJECT                              VERSION  READY    DETAIL
            AppEnvironment/shop                 v2.1.0   False    app: configure pipeline running (2 of 3)
 network    pipeline                            -        True     finished in 41s
+kms        KmsKey/team-shop                    v1.2.0   True     claimed, shared by 3 requests
 db         Postgres/shop-db                    v1.4.3   True     health checks passed
 config     ConfigMap/shop-db                   -        True     dispatched
 cache      Redis/shop-cache                    v2.3.1   True     dispatched
@@ -1213,8 +1276,8 @@ Deleting `shop` walks the graph in reverse:
 2. `dns`, `config` and the tenant schemas are deleted.
 3. `app` is deleted.
 4. `db` and `cache` are deleted. The buckets are kept (`deletionPolicy: Orphan`).
-5. `network` is deleted.
+5. `network` is deleted. `shop` stops using `kms`.
 
-`ca` is never deleted, because a `require` step does not own it.
+`kms` is only deleted if `shop` was the last request using it. `ca` is never deleted, because a `require` step does not own it.
 
 </details>
