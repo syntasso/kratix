@@ -292,7 +292,7 @@ Sends objects to Destinations without running a container. CEL is allowed only i
 
 A `request` step asks another Promise for a request that this Promise owns. We call it a **child**. Kratix creates it, waits for it, passes on its outputs, and deletes it in order, like any other step. See [the example above](#2-a-compound-promise-at-a-glance).
 
-- `promiseName` must be listed in `requiredPromises`. The step does not set a version. The version rule lives in `requiredPromises`.
+- `promiseName` must be listed in `requiredPromises`.
 - The child's name defaults to the parent's name plus the step id, such as `shop-db`.
 - Developers never change a child directly. They change their own request, and the compound passes the change on.
 - Kratix refuses a direct delete of a child that a compound owns. If a child gets stuck while deleting, a person can let the delete finish without it, with a new CLI command: `kubectl kratix orphan appenvironment/shop db`.
