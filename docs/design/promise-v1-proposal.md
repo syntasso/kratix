@@ -11,9 +11,9 @@ This is a design proposal for a new version of the Promise API: `platform.kratix
 
 ## TL;DR
 
-- **Compose Promises from other Promises, natively.** A step can request another Promise. Kratix handles the order, the waiting, the passing of values, the status and the clean-up. No more glue code in pipelines.
 - **Steps instead of lists of pipelines.** A step can run a pipeline, send manifests to Destinations, request another Promise, or depend on an object it doesn't own.
 - **Steps form a graph.** Kratix works out the order from what each step reads or `needs`. It creates in that order, runs steps that don't depend on each other at the same time, and deletes in reverse order.
+- **Compose Promises from other Promises, natively.** A step can request another Promise. Kratix handles the order, the waiting, the passing of values, the status and the clean-up. No more glue code in pipelines.
 - **More control over deleting.** Today, a Promise has a single `delete` pipeline. In `v1`, any step can have its own `delete` pipeline, and you can add steps that only run on delete.
 - **A simpler shape.** `api` and `destinationSelectors` don't change. `workflows` and `dependencies` are replaced by two sections with the same fields: `promise` (what runs for the Promise itself, when it is installed or updated) and `resource` (what runs for each request).
 - **Version rules.** `requiredPromises` takes a semver range or a regex, instead of one exact version.
