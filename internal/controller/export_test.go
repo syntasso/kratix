@@ -74,8 +74,6 @@ const DryRunFinalizer = dryRunFinalizer
 
 var DryRunRequestName = dryRunRequestName
 
-const DryRunOwnerNamespaceLabel = dryRunOwnerNamespaceLabel
-
 func WorkPlacementsForStateStore(r *WorkPlacementReconciler, stateStoreKind string) func(context.Context, client.Object) []reconcile.Request {
 	return r.workPlacementsForStateStore(stateStoreKind)
 }

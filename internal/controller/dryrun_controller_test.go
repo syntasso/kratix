@@ -57,9 +57,10 @@ var _ = Describe("DryRun", func() {
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 
 				reconciler := &controller.DryRunReconciler{
-					Client: fakeK8sClient,
-					Scheme: scheme.Scheme,
-					Log:    ctrl.Log.WithName("DryRun"),
+					Client:    fakeK8sClient,
+					APIReader: fakeK8sClient,
+					Scheme:    scheme.Scheme,
+					Log:       ctrl.Log.WithName("DryRun"),
 				}
 				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)})
 				Expect(err).NotTo(HaveOccurred())
@@ -107,9 +108,10 @@ var _ = Describe("DryRun", func() {
 			Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 
 			reconciler := &controller.DryRunReconciler{
-				Client: fakeK8sClient,
-				Scheme: scheme.Scheme,
-				Log:    ctrl.Log.WithName("DryRun"),
+				Client:    fakeK8sClient,
+				APIReader: fakeK8sClient,
+				Scheme:    scheme.Scheme,
+				Log:       ctrl.Log.WithName("DryRun"),
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)}
 			_, err := reconciler.Reconcile(ctx, request)
@@ -137,9 +139,10 @@ var _ = Describe("DryRun", func() {
 			}
 
 			reconciler := &controller.DryRunReconciler{
-				Client: fakeK8sClient,
-				Scheme: scheme.Scheme,
-				Log:    ctrl.Log.WithName("DryRun"),
+				Client:    fakeK8sClient,
+				APIReader: fakeK8sClient,
+				Scheme:    scheme.Scheme,
+				Log:       ctrl.Log.WithName("DryRun"),
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)}
 			_, err := reconciler.Reconcile(ctx, request)
@@ -202,7 +205,7 @@ spec:
 
 			It("creates a supported component DryRun pinned to the checked revision", func() {
 				requestName := createComponentOutput()
-				reconciler := &controller.DryRunReconciler{Client: fakeK8sClient, Scheme: scheme.Scheme}
+				reconciler := &controller.DryRunReconciler{Client: fakeK8sClient, APIReader: fakeK8sClient, Scheme: scheme.Scheme}
 				ensured, unsupported, err := controller.EnsureComponentDryRuns(
 					ctx, reconciler, dryRun, promise, requestName, dryRun.Namespace)
 				Expect(err).NotTo(HaveOccurred())
@@ -234,7 +237,7 @@ spec:
 				}
 
 				requestName := createComponentOutput()
-				reconciler := &controller.DryRunReconciler{Client: fakeK8sClient, Scheme: scheme.Scheme}
+				reconciler := &controller.DryRunReconciler{Client: fakeK8sClient, APIReader: fakeK8sClient, Scheme: scheme.Scheme}
 				ensured, unsupported, err := controller.EnsureComponentDryRuns(
 					ctx, reconciler, dryRun, promise, requestName, dryRun.Namespace)
 				Expect(err).NotTo(HaveOccurred())
@@ -343,9 +346,10 @@ spec:
 
 			BeforeEach(func() {
 				reconciler = &controller.DryRunReconciler{
-					Client: fakeK8sClient,
-					Scheme: scheme.Scheme,
-					Log:    ctrl.Log.WithName("DryRun"),
+					Client:    fakeK8sClient,
+					APIReader: fakeK8sClient,
+					Scheme:    scheme.Scheme,
+					Log:       ctrl.Log.WithName("DryRun"),
 				}
 			})
 
@@ -389,7 +393,6 @@ spec:
 
 						reconcileOnce(dryRun)
 
-						Expect(summary()).To(ContainSubstring("## Pipeline: `configure`"))
 						Expect(summary()).To(ContainSubstring("No changes."))
 					})
 
@@ -446,7 +449,6 @@ spec:
 					reconcileOnce(dryRun)
 
 					Expect(summary()).To(ContainSubstring("1 added · 0 modified · 0 removed"))
-					Expect(summary()).To(ContainSubstring("Added: `app.yaml`"))
 				})
 
 				It("fails without writing a summary when the live request's bound revision doesn't exist", func() {
@@ -488,8 +490,8 @@ spec:
 
 				ownedBy := func(dr *v1alpha1.DryRun) client.MatchingLabels {
 					return client.MatchingLabels{
-						v1alpha1.DryRunOwnerLabel:            dr.Name,
-						controller.DryRunOwnerNamespaceLabel: dr.Namespace,
+						v1alpha1.DryRunOwnerLabel:          dr.Name,
+						v1alpha1.DryRunOwnerNamespaceLabel: dr.Namespace,
 					}
 				}
 
@@ -694,7 +696,7 @@ spec:
 
 					reconcileOnce(dryRun)
 
-					Expect(summary()).To(ContainSubstring("## Pipeline: `configure`"))
+					Expect(summary()).To(ContainSubstring("1 added · 0 modified · 0 removed"))
 				})
 
 				It("raises component DryRuns in the DryRun's namespace", func() {

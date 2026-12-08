@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/sergi/go-diff/diffmatchpatch"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/compression"
+	"github.com/syntasso/kratix/lib/dryrun"
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
@@ -28,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,90 +36,18 @@ import (
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=dryruns,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=dryruns/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=dryruns/finalizers,verbs=update
-//+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;create;update;delete
-//+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;create;update;delete
 
 const dryRunCompletedCondition = "Completed"
-
-// dryRunComponentsSucceededCondition reports whether a compound request's preview is
-// COMPLETE. Kept separate from Completed, which only says the run finished -- a
-// compound run that wrote a partial summary is Completed=True but not complete.
 const dryRunComponentsSucceededCondition = "ComponentsSucceeded"
-
-// componentDryRunTimeout bounds how long a compound dry run waits for its
-// component dry runs before writing a partial summary. A component whose
-// pipeline crash-loops never reports a condition at all, so without a bound the
-// compound dry run would wait forever.
 const componentDryRunTimeout = 10 * time.Minute
-
-// dryRunWorksTimeout bounds how long a dry run waits for its Works once its
-// pipeline has completed. Works that fail to write are retried, so a dry run only
-// fails on its Works if they are still not ready after this.
 const dryRunWorksTimeout = 2 * time.Minute
+const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
 
 type DryRunReconciler struct {
 	Client    client.Client
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Log       logr.Logger
-}
-
-// dryRunFinalizer holds a DryRun until its throwaway request, binding, summary Works and
-// read access to the live request are gone. The request and the read access can live in
-// other namespaces, so owner references can't clean them up.
-const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
-
-// dryRunOwnerNamespaceLabel goes with DryRunOwnerLabel: DryRun names are only unique per
-// namespace, and DryRuns from many namespaces can share one dry-run pipeline namespace.
-const dryRunOwnerNamespaceLabel = v1alpha1.KratixPrefix + "dry-run-owner-namespace"
-
-const dryRunCleanupRequeue = 5 * time.Second
-
-// dryRunRequestName names the throwaway request. In a shared dry-run pipeline namespace the
-// DryRun's namespace goes into the hash, so same-named DryRuns from different namespaces
-// don't share a request.
-func dryRunRequestName(dryRun *v1alpha1.DryRun, requestNamespace string) string {
-	name := "kratix-dry-run-" + dryRun.Name
-	if requestNamespace == dryRun.Namespace {
-		return objectutil.GenerateDeterministicObjectName(name)
-	}
-	return objectutil.GenerateDeterministicObjectName(name, dryRun.Namespace+"/"+dryRun.Name)
-}
-
-func dryRunBindingName(requestName, promiseName string) string {
-	return objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s", requestName, promiseName))
-}
-
-func dryRunOwnerLabels(dryRun *v1alpha1.DryRun) map[string]string {
-	return map[string]string{
-		v1alpha1.DryRunOwnerLabel: dryRun.Name,
-		dryRunOwnerNamespaceLabel: dryRun.Namespace,
-	}
-}
-
-// dryRunLiveReaderName names the Role and RoleBinding that let a DryRun's pipelines read the
-// live request. DryRuns from many namespaces can preview requests in the same namespace.
-func dryRunLiveReaderName(dryRun *v1alpha1.DryRun) string {
-	return objectutil.GenerateDeterministicObjectName(
-		"kratix-dry-run-read-"+dryRun.Name, dryRun.Namespace+"/"+dryRun.Name)
-}
-
-func liveRequestNamespace(dryRun *v1alpha1.DryRun) string {
-	if ns := dryRun.Spec.ResourceRequestRef.Namespace; ns != "" {
-		return ns
-	}
-	return dryRun.Namespace
-}
-
-func ownedByDryRun(obj metav1.Object, dryRun *v1alpha1.DryRun) bool {
-	objLabels := obj.GetLabels()
-	if objLabels[v1alpha1.DryRunOwnerLabel] != dryRun.Name {
-		return false
-	}
-	if ownerNamespace, ok := objLabels[dryRunOwnerNamespaceLabel]; ok {
-		return ownerNamespace == dryRun.Namespace
-	}
-	return obj.GetNamespace() == dryRun.Namespace
 }
 
 func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -221,55 +147,81 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	namespace := namespaceOrSystem(dryRun.Namespace)
 
-	// Compound Promises: the pipeline output may contain component resource
-	// requests, labelled by the compound workflow. Raise a DryRun for each so the
-	// preview covers what the components would change, not just the request YAML.
+	components, result, err := r.reconcileComponentDryRuns(
+		ctx, logger, dryRun, versionedPromise, requestName, requestNamespace, namespace)
+	if err != nil || !result.IsZero() {
+		return result, err
+	}
+
+	if err := r.writeSummary(ctx, logger, dryRun, promise, versionedPromise, requestName, requestNamespace, namespace, components.children, components.unsupported); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{}, r.markDryRunCompleted(ctx, dryRun, components.statuses)
+}
+
+type compoundComponents struct {
+	children    []v1alpha1.DryRun
+	unsupported []v1alpha1.DryRunComponentStatus
+	statuses    []v1alpha1.DryRunComponentStatus
+}
+
+// reconcileComponentDryRuns raises a DryRun for each component request in a compound
+// Promise's output and waits for them to finish, so the preview covers what the
+// components would change, not just the request YAML. A non-zero Result means the
+// caller should requeue. For a plain request it returns no components.
+func (r *DryRunReconciler) reconcileComponentDryRuns(
+	ctx context.Context,
+	logger logr.Logger,
+	dryRun *v1alpha1.DryRun,
+	versionedPromise *v1alpha1.Promise,
+	requestName, requestNamespace, namespace string,
+) (compoundComponents, ctrl.Result, error) {
 	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, versionedPromise, requestName, requestNamespace, namespace)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("ensuring component dry runs: %w", err)
+		return compoundComponents{}, ctrl.Result{}, fmt.Errorf("ensuring component dry runs: %w", err)
 	}
 
 	children, err := r.componentDryRuns(ctx, dryRun, namespace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return compoundComponents{}, ctrl.Result{}, err
 	}
 
-	// The client is cache-backed, so a component DryRun created moments ago may not
-	// be listed yet. Without this the compound run would see zero components and
-	// write a summary with no component sections at all.
+	// Component DryRuns we just created may not be in the cache yet; wait for them,
+	// or the summary would leave them out.
 	if len(children) < len(componentResult.ensured) {
 		logger.Info("waiting for component dry runs to appear in cache",
 			"expected", len(componentResult.ensured), "listed", len(children))
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		return compoundComponents{}, ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
-	components := append(componentStatuses(children), componentResult.unsupported...)
-	sort.Slice(components, func(i, j int) bool {
-		if components[i].Promise == components[j].Promise {
-			return components[i].Request < components[j].Request
+	statuses := append(componentStatuses(children), componentResult.unsupported...)
+	sort.Slice(statuses, func(i, j int) bool {
+		if statuses[i].Promise == statuses[j].Promise {
+			return statuses[i].Request < statuses[j].Request
 		}
-		return components[i].Promise < components[j].Promise
+		return statuses[i].Promise < statuses[j].Promise
 	})
 
 	// Surface the component tree in status while the preview is still running, so a
 	// consumer can see its shape and progress without parsing the summary markdown.
-	if err := r.syncComponentStatus(ctx, dryRun, components); err != nil {
-		return ctrl.Result{}, err
+	if err := r.syncComponentStatus(ctx, dryRun, statuses); err != nil {
+		return compoundComponents{}, ctrl.Result{}, err
 	}
 
 	if pending := pendingComponentDryRuns(children); len(pending) > 0 {
 		if time.Since(dryRun.CreationTimestamp.Time) < componentDryRunTimeout {
 			logger.Info("waiting for component dry runs", "pending", pending)
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			return compoundComponents{}, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
 		// Partial results beat hanging: report what completed and flag the rest.
 		logger.Info("component dry run timeout; writing partial summary", "pending", pending)
 	}
 
-	if err := r.writeSummary(ctx, logger, dryRun, promise, versionedPromise, requestName, requestNamespace, namespace, children, componentResult.unsupported); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, r.markDryRunCompleted(ctx, dryRun, components)
+	return compoundComponents{
+		children:    children,
+		unsupported: componentResult.unsupported,
+		statuses:    statuses,
+	}, ctrl.Result{}, nil
 }
 
 func dryRunPinnedVersion(dryRun *v1alpha1.DryRun) string {
@@ -296,7 +248,7 @@ func (r *DryRunReconciler) reconcileDelete(
 	}
 	if waiting != "" {
 		logger.Info(waiting)
-		return ctrl.Result{RequeueAfter: dryRunCleanupRequeue}, nil
+		return fastRequeue, nil
 	}
 
 	controllerutil.RemoveFinalizer(dryRun, dryRunFinalizer)
@@ -374,7 +326,7 @@ func (r *DryRunReconciler) deleteDryRunRequestAndBinding(
 
 	request := &unstructured.Unstructured{}
 	request.SetGroupVersionKind(*gvk)
-	err = r.uncachedReader().Get(ctx, types.NamespacedName{Name: requestName, Namespace: requestNamespace}, request)
+	err = r.APIReader.Get(ctx, types.NamespacedName{Name: requestName, Namespace: requestNamespace}, request)
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
@@ -392,7 +344,7 @@ func (r *DryRunReconciler) deleteDryRunRequestAndBinding(
 	}
 
 	binding := &v1alpha1.ResourceBinding{}
-	err = r.uncachedReader().Get(ctx, types.NamespacedName{Name: dryRunBindingName(requestName, promise.Name), Namespace: requestNamespace}, binding)
+	err = r.APIReader.Get(ctx, types.NamespacedName{Name: dryRunBindingName(requestName, promise.Name), Namespace: requestNamespace}, binding)
 	if apierrors.IsNotFound(err) {
 		return "", nil
 	}
@@ -412,11 +364,11 @@ func (r *DryRunReconciler) deleteLiveRequestAccess(
 ) ([]string, error) {
 	owned := client.MatchingLabels(dryRunOwnerLabels(dryRun))
 	roles := &rbacv1.RoleList{}
-	if err := r.uncachedReader().List(ctx, roles, owned); err != nil {
+	if err := r.APIReader.List(ctx, roles, owned); err != nil {
 		return nil, err
 	}
 	bindings := &rbacv1.RoleBindingList{}
-	if err := r.uncachedReader().List(ctx, bindings, owned); err != nil {
+	if err := r.APIReader.List(ctx, bindings, owned); err != nil {
 		return nil, err
 	}
 
@@ -439,13 +391,6 @@ func (r *DryRunReconciler) deleteLiveRequestAccess(
 		remaining = append(remaining, obj.GetNamespace()+"/"+obj.GetName())
 	}
 	return remaining, nil
-}
-
-func (r *DryRunReconciler) uncachedReader() client.Reader {
-	if r.APIReader != nil {
-		return r.APIReader
-	}
-	return r.Client
 }
 
 func (r *DryRunReconciler) deleteIfPresent(ctx context.Context, obj client.Object) error {
@@ -572,7 +517,7 @@ func (r *DryRunReconciler) ensureLiveRequestAccess(
 	objLabels := labels.Merge(dryRunOwnerLabels(dryRun), map[string]string{
 		v1alpha1.PromiseNameLabel: versionedPromise.GetName(),
 	})
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: dryRunLiveReaderName(dryRun), Namespace: liveNamespace}}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: liveRequestAccessRBACName(dryRun), Namespace: liveNamespace}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		if role.ResourceVersion != "" && !ownedByDryRun(role, dryRun) {
 			return fmt.Errorf("role %s/%s belongs to another dry run", role.Namespace, role.Name)
@@ -721,12 +666,12 @@ func (r *DryRunReconciler) componentRequests(
 		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
 			continue
 		}
-		files, err := dryRunExtractWorkFiles(work)
+		files, err := dryrun.ExtractWorkFiles(work)
 		if err != nil {
 			return nil, err
 		}
 		for _, path := range sortedKeys(files) {
-			docs, err := decodeYAMLDocs(files[path])
+			docs, err := dryrun.DecodeYAMLDocs(files[path])
 			if err != nil {
 				// A non-Kubernetes file in the output is normal; skip it rather than
 				// failing the whole dry run.
@@ -889,8 +834,6 @@ func pendingComponentDryRuns(children []v1alpha1.DryRun) []string {
 	return pending
 }
 
-// promisesByGVK maps each installed Promise's resource GVK to its Promise name, so
-// a component request can be matched to the Promise that serves it.
 func (r *DryRunReconciler) promisesByGVK(ctx context.Context) (map[string]string, error) {
 	promiseList := &v1alpha1.PromiseList{}
 	if err := r.Client.List(ctx, promiseList); err != nil {
@@ -907,29 +850,6 @@ func (r *DryRunReconciler) promisesByGVK(ctx context.Context) (map[string]string
 	return byGVK, nil
 }
 
-func decodeYAMLDocs(content string) ([]*unstructured.Unstructured, error) {
-	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(content), 2048)
-	var docs []*unstructured.Unstructured
-	for {
-		doc := &unstructured.Unstructured{}
-		err := decoder.Decode(doc)
-		if errors.Is(err, io.EOF) {
-			return docs, nil
-		}
-		if err != nil {
-			return docs, err
-		}
-		if len(doc.Object) == 0 || doc.GetKind() == "" {
-			continue
-		}
-		docs = append(docs, doc)
-	}
-}
-
-// componentSummaryBody returns the diff a component DryRun produced, ready to nest
-// under a component heading. Components that failed or never finished report their
-// state instead of a diff, so a partial summary is explicit about what is missing
-// rather than silently omitting it.
 func (r *DryRunReconciler) componentSummaryBody(
 	ctx context.Context, child *v1alpha1.DryRun, namespace string,
 ) (string, error) {
@@ -957,24 +877,16 @@ func (r *DryRunReconciler) componentSummaryBody(
 		return "> No changes.\n", nil
 	}
 
-	files, err := dryRunExtractWorkFiles(&workList.Items[0])
+	files, err := dryrun.ExtractWorkFiles(&workList.Items[0])
 	if err != nil {
 		return "", err
 	}
 	for _, path := range sortedKeys(files) {
-		body := files[path]
-		body = strings.TrimPrefix(body, "# Kratix Dry Run Summary\n\n")
-		// Nest the component's pipeline headings under the component heading.
-		body = strings.ReplaceAll(body, "## Pipeline: ", "### Pipeline: ")
-		return body, nil
+		return dryrun.ComponentBody(files[path]), nil
 	}
 	return "> No changes.\n", nil
 }
 
-// dryRunSummaryFilepath keeps the top-level summary at a stable, predictable path
-// while giving component summaries distinct ones. On a Destination using
-// filepath.mode: none every summary would otherwise land on the same file and the
-// components would clobber the aggregate.
 func dryRunSummaryFilepath(dryRun *v1alpha1.DryRun) string {
 	if parent := dryRun.GetLabels()[v1alpha1.DryRunParentLabel]; parent != "" {
 		return fmt.Sprintf("kratix-dry-run-summary-%s.md", dryRun.Name)
@@ -1043,12 +955,7 @@ func (r *DryRunReconciler) writeSummary(
 		return err
 	}
 
-	type section struct {
-		pipeline string
-		content  string
-	}
-	var sections []section
-
+	var sections []dryrun.Section
 	for i := range dryWorkList.Items {
 		dryWork := &dryWorkList.Items[i]
 		if dryWork.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
@@ -1056,64 +963,52 @@ func (r *DryRunReconciler) writeSummary(
 		}
 		pipelineName := dryWork.GetLabels()[v1alpha1.PipelineNameLabel]
 
-		dryFiles, err := dryRunExtractWorkFiles(dryWork)
+		dryFiles, err := dryrun.ExtractWorkFiles(dryWork)
 		if err != nil {
 			return fmt.Errorf("extracting dry-run work files for pipeline %q: %w", pipelineName, err)
 		}
 		liveFiles := map[string]string{}
 		if liveWork, ok := liveWorksByPipeline[pipelineName]; ok {
-			liveFiles, err = dryRunExtractWorkFiles(liveWork)
+			liveFiles, err = dryrun.ExtractWorkFiles(liveWork)
 			if err != nil {
 				return fmt.Errorf("extracting live work files for pipeline %q: %w", pipelineName, err)
 			}
 		}
 
-		sections = append(sections, section{pipeline: pipelineName, content: dryRunRenderDiff(liveFiles, dryFiles)})
+		sections = append(sections, dryrun.Section{Pipeline: pipelineName, Content: dryrun.RenderDiff(liveFiles, dryFiles)})
 	}
 
 	if len(sections) == 0 && len(children) == 0 && len(unsupported) == 0 {
 		return nil
 	}
 
-	sort.Slice(sections, func(i, j int) bool { return sections[i].pipeline < sections[j].pipeline })
-
-	var sb strings.Builder
-	sb.WriteString("# Kratix Dry Run Summary\n\n")
-
-	// Without components this is a plain resource dry run: keep the output byte
-	// identical to what it has always been. Component sections only appear, and the
-	// pipeline headings only nest a level deeper, for compound requests.
+	var summary string
 	if len(children) == 0 && len(unsupported) == 0 {
-		for i, s := range sections {
-			if i > 0 {
-				sb.WriteString("\n---\n\n")
-			}
-			fmt.Fprintf(&sb, "## Pipeline: `%s`\n\n%s", s.pipeline, s.content)
-		}
+		summary = dryrun.Summary(sections)
 	} else {
-		ref := dryRun.Spec.ResourceRequestRef
-		fmt.Fprintf(&sb, "## Compound request: `%s` / `%s`\n\n", promiseName, ref.Name)
-		for _, s := range sections {
-			fmt.Fprintf(&sb, "### Pipeline: `%s`\n\n%s\n", s.pipeline, s.content)
-		}
+		var components []dryrun.Component
 		for i := range children {
 			body, err := r.componentSummaryBody(ctx, &children[i], namespace)
 			if err != nil {
 				return err
 			}
-			sb.WriteString("\n---\n\n")
-			fmt.Fprintf(&sb, "## Component request: `%s` / `%s`\n\n",
-				children[i].Spec.PromiseRef.Name, children[i].Spec.ResourceRequestRef.Name)
-			sb.WriteString(body)
+			components = append(components, dryrun.Component{
+				Promise: children[i].Spec.PromiseRef.Name,
+				Request: children[i].Spec.ResourceRequestRef.Name,
+				Body:    body,
+			})
 		}
 		for _, component := range unsupported {
-			sb.WriteString("\n---\n\n")
-			fmt.Fprintf(&sb, "## Component request: `%s` / `%s`\n\n%s\n",
-				component.Promise, component.Request, component.Message)
+			components = append(components, dryrun.Component{
+				Promise: component.Promise,
+				Request: component.Request,
+				Body:    component.Message + "\n",
+			})
 		}
+		summary = dryrun.CompoundSummary(promiseName, dryRun.Spec.ResourceRequestRef.Name, sections, components)
 	}
 
-	compressed, err := compression.CompressContent([]byte(sb.String()))
+	compressed, err := compression.CompressContent([]byte(summary))
 	if err != nil {
 		return fmt.Errorf("compressing dry-run summary: %w", err)
 	}
@@ -1176,10 +1071,6 @@ func (r *DryRunReconciler) markDryRunCompleted(
 		LastTransitionTime: metav1.Now(),
 	})
 
-	// Completed stays True even when a component failed, because a partial summary is
-	// still worth reading. ComponentsSucceeded is what tells a consumer whether the
-	// preview is COMPLETE -- gating on Completed alone would approve a preview that
-	// silently omits a component.
 	if len(components) > 0 {
 		dryRun.Status.Components = components
 		apiMeta.SetStatusCondition(&dryRun.Status.Conditions, componentsSucceededCondition(components))
@@ -1188,9 +1079,6 @@ func (r *DryRunReconciler) markDryRunCompleted(
 	return r.Client.Status().Update(ctx, dryRun)
 }
 
-// syncComponentStatus keeps status.components current while the preview runs, writing
-// only when something actually changed so a pending compound run does not update its
-// status every requeue.
 func (r *DryRunReconciler) syncComponentStatus(
 	ctx context.Context, dryRun *v1alpha1.DryRun, components []v1alpha1.DryRunComponentStatus,
 ) error {
@@ -1202,6 +1090,53 @@ func (r *DryRunReconciler) syncComponentStatus(
 	}
 	dryRun.Status.Components = components
 	return r.Client.Status().Update(ctx, dryRun)
+}
+
+// dryRunRequestName names the throwaway request. In a shared dry-run pipeline namespace the
+// DryRun's namespace goes into the hash, so same-named DryRuns from different namespaces
+// don't share a request.
+func dryRunRequestName(dryRun *v1alpha1.DryRun, requestNamespace string) string {
+	name := "kratix-dry-run-" + dryRun.Name
+	if requestNamespace == dryRun.Namespace {
+		return objectutil.GenerateDeterministicObjectName(name)
+	}
+	return objectutil.GenerateDeterministicObjectName(name, dryRun.Namespace+"/"+dryRun.Name)
+}
+
+func dryRunBindingName(requestName, promiseName string) string {
+	return objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s", requestName, promiseName))
+}
+
+func dryRunOwnerLabels(dryRun *v1alpha1.DryRun) map[string]string {
+	return map[string]string{
+		v1alpha1.DryRunOwnerLabel:          dryRun.Name,
+		v1alpha1.DryRunOwnerNamespaceLabel: dryRun.Namespace,
+	}
+}
+
+// liveRequestAccessRBACName names the Role and RoleBinding that let a DryRun's pipelines read the
+// live request. DryRuns from many namespaces can preview requests in the same namespace.
+func liveRequestAccessRBACName(dryRun *v1alpha1.DryRun) string {
+	return objectutil.GenerateDeterministicObjectName(
+		"kratix-dry-run-read-"+dryRun.Name, dryRun.Namespace+"/"+dryRun.Name)
+}
+
+func liveRequestNamespace(dryRun *v1alpha1.DryRun) string {
+	if ns := dryRun.Spec.ResourceRequestRef.Namespace; ns != "" {
+		return ns
+	}
+	return dryRun.Namespace
+}
+
+func ownedByDryRun(obj metav1.Object, dryRun *v1alpha1.DryRun) bool {
+	objLabels := obj.GetLabels()
+	if objLabels[v1alpha1.DryRunOwnerLabel] != dryRun.Name {
+		return false
+	}
+	if ownerNamespace, ok := objLabels[v1alpha1.DryRunOwnerNamespaceLabel]; ok {
+		return ownerNamespace == dryRun.Namespace
+	}
+	return obj.GetNamespace() == dryRun.Namespace
 }
 
 func componentStatuses(children []v1alpha1.DryRun) []v1alpha1.DryRunComponentStatus {
@@ -1300,90 +1235,6 @@ func isDryRunCompleted(dryRun *v1alpha1.DryRun) bool {
 func (r *DryRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.DryRun{}).
-		// Component DryRuns are owned by the compound one, so completing a component
-		// wakes the compound reconcile instead of waiting out the requeue interval.
 		Owns(&v1alpha1.DryRun{}).
 		Complete(r)
-}
-
-func dryRunExtractWorkFiles(work *v1alpha1.Work) (map[string]string, error) {
-	files := map[string]string{}
-	if work == nil {
-		return files, nil
-	}
-	for _, group := range work.Spec.WorkloadGroups {
-		for _, wl := range group.Workloads {
-			content, err := compression.DecompressContent([]byte(wl.Content))
-			if err != nil {
-				return nil, fmt.Errorf("decompressing %s: %w", wl.Filepath, err)
-			}
-			files[wl.Filepath] = string(content)
-		}
-	}
-	return files, nil
-}
-
-func dryRunRenderDiff(prev, next map[string]string) string {
-	var added, removed, modified []string
-	for path := range next {
-		if _, exists := prev[path]; !exists {
-			added = append(added, path)
-		} else if prev[path] != next[path] {
-			modified = append(modified, path)
-		}
-	}
-	for path := range prev {
-		if _, exists := next[path]; !exists {
-			removed = append(removed, path)
-		}
-	}
-	sort.Strings(added)
-	sort.Strings(removed)
-	sort.Strings(modified)
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%d added · %d modified · %d removed**\n", len(added), len(modified), len(removed))
-
-	if len(added)+len(modified)+len(removed) == 0 {
-		b.WriteString("\nNo changes.\n")
-		return b.String()
-	}
-
-	for _, path := range added {
-		fmt.Fprintf(&b, "\n---\n\n## ➕ Added: `%s`\n\n```yaml\n%s\n```\n", path, strings.TrimRight(next[path], "\n"))
-	}
-	for _, path := range modified {
-		diff := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", path, path, dryRunLineDiff(prev[path], next[path]))
-		fmt.Fprintf(&b, "\n---\n\n## ✏️ Modified: `%s`\n\n```diff\n%s```\n", path, diff)
-	}
-	for _, path := range removed {
-		fmt.Fprintf(&b, "\n---\n\n## 🗑️ Removed: `%s`\n\n```yaml\n%s\n```\n", path, strings.TrimRight(prev[path], "\n"))
-	}
-
-	return b.String()
-}
-
-func dryRunLineDiff(old, updated string) string {
-	dmp := diffmatchpatch.New()
-	a, b, lineArray := dmp.DiffLinesToChars(old, updated)
-	diffs := dmp.DiffMain(a, b, false)
-	diffs = dmp.DiffCharsToLines(diffs, lineArray)
-
-	var sb strings.Builder
-	for _, d := range diffs {
-		lines := strings.Split(strings.TrimSuffix(d.Text, "\n"), "\n")
-		prefix := " "
-		switch d.Type {
-		case diffmatchpatch.DiffInsert:
-			prefix = "+"
-		case diffmatchpatch.DiffDelete:
-			prefix = "-"
-		case diffmatchpatch.DiffEqual:
-			// Unchanged context lines keep the leading space.
-		}
-		for _, line := range lines {
-			fmt.Fprintf(&sb, "%s%s\n", prefix, line)
-		}
-	}
-	return sb.String()
 }

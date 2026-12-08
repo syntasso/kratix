@@ -57,6 +57,10 @@ const (
 	DryRunResourceNameAnnotation      = KratixPrefix + "dry-run-resource-name"
 	DryRunResourceNamespaceAnnotation = KratixPrefix + "dry-run-resource-namespace"
 
+	// DryRunOwnerNamespaceLabel goes with DryRunOwnerLabel: DryRun names are only unique per
+	// namespace, and DryRuns from many namespaces can share one dry-run pipeline namespace.
+	DryRunOwnerNamespaceLabel = KratixPrefix + "dry-run-owner-namespace"
+
 	// RedeliverLabel on a Work or WorkPlacement asks Kratix to deliver its workloads again, even
 	// after a rejection. Kratix removes it once the delivery is accepted.
 	RedeliverLabel = KratixPrefix + "redeliver"

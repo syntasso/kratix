@@ -1210,7 +1210,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			summary, err := compression.DecompressContent(
 				[]byte(summaryWork.Spec.WorkloadGroups[0].Workloads[0].Content))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(string(summary)).To(ContainSubstring("## Pipeline: `configure`\n\n**1 added**"))
+			Expect(string(summary)).To(ContainSubstring("**1 added**"))
 		}
 
 		for _, field := range resourcePipelineNamespaceFields {

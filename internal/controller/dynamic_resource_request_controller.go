@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -37,6 +36,7 @@ import (
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/lib/compression"
+	"github.com/syntasso/kratix/lib/dryrun"
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
@@ -1021,11 +1021,7 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 		return err
 	}
 
-	type section struct {
-		pipeline string
-		content  string
-	}
-	var sections []section
+	var sections []dryrun.Section
 	for _, work := range workList.Items {
 		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
 			continue
@@ -1038,7 +1034,7 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 					if err != nil {
 						return fmt.Errorf("decompressing diff for pipeline %s: %w", pipelineName, err)
 					}
-					sections = append(sections, section{pipeline: pipelineName, content: string(content)})
+					sections = append(sections, dryrun.Section{Pipeline: pipelineName, Content: string(content)})
 				}
 			}
 		}
@@ -1048,18 +1044,7 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 		return nil
 	}
 
-	sort.Slice(sections, func(i, j int) bool { return sections[i].pipeline < sections[j].pipeline })
-
-	var sb strings.Builder
-	sb.WriteString("# Kratix Dry Run Summary\n\n")
-	for i, s := range sections {
-		if i > 0 {
-			sb.WriteString("\n---\n\n")
-		}
-		fmt.Fprintf(&sb, "## Pipeline: `%s`\n\n%s", s.pipeline, s.content)
-	}
-
-	compressedContent, err := compression.CompressContent([]byte(sb.String()))
+	compressedContent, err := compression.CompressContent([]byte(dryrun.Summary(sections)))
 	if err != nil {
 		return fmt.Errorf("compressing dry-run summary: %w", err)
 	}
