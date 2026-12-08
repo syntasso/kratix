@@ -5,10 +5,6 @@ on:
   # public repos by default, and this workflow needs no secrets from fork PRs.
   pull_request:
     types: [opened, synchronize, reopened]
-  # Re-run daily so github-actions PRs blocked by the age requirement get
-  # picked up automatically once they are old enough.
-  schedule:
-    - cron: '0 9 * * *'
 
 permissions:
   pull-requests: write
@@ -22,10 +18,10 @@ permissions:
 
 jobs:
   dependabot-auto-merge:
-    uses: syntasso/ci/.github/workflows/dependabot-auto-merge.yaml@b75fc20cc1754c1be4768fe42dffa3602b75cdb1 # main
+    uses: syntasso/ci/.github/workflows/dependabot-auto-merge.yaml@01e0ab5a5e96dd6f3c373437d5a294b01ea77189 # main
     with:
       # Must match the SHA on the uses: line above.
-      scripts_ref: b75fc20cc1754c1be4768fe42dffa3602b75cdb1
+      scripts_ref: 01e0ab5a5e96dd6f3c373437d5a294b01ea77189
     secrets:
       repo_token: ${{ secrets.GITHUB_TOKEN }}
       gh_action_trigger_token: ${{ secrets.GH_ACTION_TRIGGER_TOKEN }}
