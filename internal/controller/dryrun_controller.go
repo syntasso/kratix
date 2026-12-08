@@ -470,11 +470,11 @@ func (r *DryRunReconciler) promiseRevision(
 	return promiseRevisionByExactVersion(ctx, r.Client, promise, version)
 }
 
-// boundPromise returns the Promise as defined by the revision a request is bound to,
+// promiseUsedByRequest returns the Promise as defined by the revision a request is bound to,
 // resolved the same way the resource controller resolves it, because that revision
 // decided where the request's Works were written. It returns the live Promise when the
 // request or its revision does not exist.
-func (r *DryRunReconciler) boundPromise(
+func (r *DryRunReconciler) promiseUsedByRequest(
 	ctx context.Context, promise *v1alpha1.Promise, requestName, namespace string,
 ) (*v1alpha1.Promise, error) {
 	gvk, _, err := promise.GetAPI()
@@ -502,9 +502,9 @@ func (r *DryRunReconciler) boundPromise(
 		return nil, err
 	}
 
-	boundPromise := promise.DeepCopy()
-	boundPromise.Spec = revision.Spec.PromiseSpec
-	return boundPromise, nil
+	promiseUsedByRequest := promise.DeepCopy()
+	promiseUsedByRequest.Spec = revision.Spec.PromiseSpec
+	return promiseUsedByRequest, nil
 }
 
 func (r *DryRunReconciler) ensureDryRunBinding(
@@ -1025,12 +1025,12 @@ func (r *DryRunReconciler) writeSummary(
 		if liveNS == "" {
 			liveNS = dryRun.Namespace
 		}
-		livePromise, err := r.boundPromise(ctx, promise, ref.Name, liveNS)
+		promiseUsedByRequest, err := r.promiseUsedByRequest(ctx, promise, ref.Name, liveNS)
 		if err != nil {
 			return fmt.Errorf("resolving promise revision for request %s/%s: %w", liveNS, ref.Name, err)
 		}
 		liveWorkList := &v1alpha1.WorkList{}
-		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(livePromise, ref.Name, liveNS, false)); err != nil {
+		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promiseUsedByRequest, ref.Name, liveNS, false)); err != nil {
 			return err
 		}
 		for i := range liveWorkList.Items {
