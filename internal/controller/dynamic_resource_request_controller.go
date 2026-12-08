@@ -443,6 +443,13 @@ func (r *DynamicResourceRequestController) reconcileIfPaused(
 		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
 	}
 
+	// Running a dry-run request live would change real Destinations, so it waits for the flag.
+	if !r.DryRunEnabled && rr.GetLabels()[v1alpha1.DryRunLabel] == "true" {
+		msg := "the dryRun feature flag is off; enable it to reconcile or delete this dry-run request"
+		logging.Info(logger, msg)
+		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
+	}
+
 	return false, nil
 }
 
