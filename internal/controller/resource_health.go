@@ -12,6 +12,7 @@ import (
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -56,11 +57,26 @@ func reconcileExpectedHealth(
 }
 
 func resourceWorksNamespaceAndLabels(promise *v1alpha1.Promise, rr *unstructured.Unstructured) (string, map[string]string) {
-	namespace, resourceNamespace := promise.ResourceWorkflowNamespace(rr.GetNamespace()), ""
+	return requestWorksNamespaceAndLabels(promise, rr.GetName(), rr.GetNamespace())
+}
+
+func requestWorksNamespaceAndLabels(promise *v1alpha1.Promise, requestName, requestNamespace string) (string, map[string]string) {
+	namespace, resourceNamespace := promise.ResourceWorkflowNamespace(requestNamespace), ""
 	if promise.ResourceWorkflowNamespaceSet() {
-		resourceNamespace = rr.GetNamespace()
+		resourceNamespace = requestNamespace
 	}
-	return namespace, resourceutil.GetWorkLabels(promise.GetName(), rr.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource)
+	return namespace, resourceutil.GetWorkLabels(promise.GetName(), requestName, resourceNamespace, "", v1alpha1.WorkTypeResource)
+}
+
+func requestWorksListOptions(promise *v1alpha1.Promise, requestName, requestNamespace string, dryRun bool) *client.ListOptions {
+	namespace, workLabels := requestWorksNamespaceAndLabels(promise, requestName, requestNamespace)
+	if namespace == "" {
+		namespace = v1alpha1.SystemNamespace
+	}
+	if dryRun {
+		workLabels[v1alpha1.DryRunLabel] = "true"
+	}
+	return &client.ListOptions{Namespace: namespace, LabelSelector: labels.SelectorFromSet(workLabels)}
 }
 
 // expectedHealthRecords counts the records a resource should receive at expectedVersion:

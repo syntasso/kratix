@@ -492,11 +492,7 @@ func (r *DynamicResourceRequestController) ensureResourceStatus(
 	if r.isDryRun(rr) && rr.GetLabels()[v1alpha1.DryRunOwnerLabel] == "" {
 		worksSucceeded := resourceutil.GetCondition(rr, resourceutil.WorksSucceededCondition)
 		if worksSucceeded != nil && worksSucceeded.Status == v1.ConditionTrue {
-			namespace := rr.GetNamespace()
-			if namespace == "" {
-				namespace = v1alpha1.SystemNamespace
-			}
-			if err := r.ensureDryRunSummary(ctx, logger, rr, namespace); err != nil {
+			if err := r.ensureDryRunSummary(ctx, logger, rr, promise); err != nil {
 				return false, err
 			}
 		}
@@ -1028,18 +1024,10 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	namespace string,
+	promise *v1alpha1.Promise,
 ) error {
 	workList := &v1alpha1.WorkList{}
-	selector := labels.Set{
-		v1alpha1.PromiseNameLabel:  r.PromiseIdentifier,
-		v1alpha1.ResourceNameLabel: rr.GetName(),
-		v1alpha1.DryRunLabel:       "true",
-	}.AsSelector()
-	if err := r.Client.List(ctx, workList, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     namespace,
-	}); err != nil {
+	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, rr.GetName(), rr.GetNamespace(), true)); err != nil {
 		return err
 	}
 
@@ -1071,6 +1059,11 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 	}
 
 	sort.Slice(sections, func(i, j int) bool { return sections[i].pipeline < sections[j].pipeline })
+
+	namespace := rr.GetNamespace()
+	if namespace == "" {
+		namespace = v1alpha1.SystemNamespace
+	}
 
 	var sb strings.Builder
 	sb.WriteString("# Kratix Dry Run Summary\n\n")

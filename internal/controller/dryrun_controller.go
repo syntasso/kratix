@@ -154,7 +154,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Compound Promises: the pipeline output may contain component resource
 	// requests, labelled by the compound workflow. Raise a DryRun for each so the
 	// preview covers what the components would change, not just the request YAML.
-	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, promise.GetName(), requestName, namespace)
+	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, promise, requestName, namespace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring component dry runs: %w", err)
 	}
@@ -195,7 +195,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		logger.Info("component dry run timeout; writing partial summary", "pending", pending)
 	}
 
-	if err := r.writeSummary(ctx, logger, dryRun, promise.GetName(), requestName, namespace, children, componentResult.unsupported); err != nil {
+	if err := r.writeSummary(ctx, logger, dryRun, promise, requestName, namespace, children, componentResult.unsupported); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -308,17 +308,11 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 // from an ordinary workload, so this label is the whole contract.
 func (r *DryRunReconciler) componentRequests(
 	ctx context.Context,
-	promiseName, requestName, namespace string,
+	promise *v1alpha1.Promise,
+	requestName, namespace string,
 ) ([]*unstructured.Unstructured, error) {
 	workList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, workList, &client.ListOptions{
-		LabelSelector: labels.SelectorFromSet(labels.Set{
-			v1alpha1.PromiseNameLabel:  promiseName,
-			v1alpha1.ResourceNameLabel: requestName,
-			v1alpha1.DryRunLabel:       "true",
-		}),
-		Namespace: namespace,
-	}); err != nil {
+	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, requestName, namespace, true)); err != nil {
 		return nil, err
 	}
 
@@ -363,10 +357,11 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	promiseName, requestName, namespace string,
+	promise *v1alpha1.Promise,
+	requestName, namespace string,
 ) (componentDryRunResult, error) {
 	result := componentDryRunResult{}
-	requests, err := r.componentRequests(ctx, promiseName, requestName, namespace)
+	requests, err := r.componentRequests(ctx, promise, requestName, namespace)
 	if err != nil {
 		return result, err
 	}
@@ -601,19 +596,14 @@ func (r *DryRunReconciler) writeSummary(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	promiseName, requestName, namespace string,
+	promise *v1alpha1.Promise,
+	requestName, namespace string,
 	children []v1alpha1.DryRun,
 	unsupported []v1alpha1.DryRunComponentStatus,
 ) error {
+	promiseName := promise.GetName()
 	dryWorkList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, dryWorkList, &client.ListOptions{
-		LabelSelector: labels.SelectorFromSet(labels.Set{
-			v1alpha1.PromiseNameLabel:  promiseName,
-			v1alpha1.ResourceNameLabel: requestName,
-			v1alpha1.DryRunLabel:       "true",
-		}),
-		Namespace: namespace,
-	}); err != nil {
+	if err := r.Client.List(ctx, dryWorkList, requestWorksListOptions(promise, requestName, namespace, true)); err != nil {
 		return err
 	}
 
@@ -624,17 +614,8 @@ func (r *DryRunReconciler) writeSummary(
 		if liveNS == "" {
 			liveNS = dryRun.Namespace
 		}
-		// ResourceNamespaceLabel is only set on Works when ResourceWorkflowNamespaceSet;
-		// don't require it in the selector — the Namespace ListOption is sufficient.
-		liveSelector := labels.Set{
-			v1alpha1.PromiseNameLabel:  promiseName,
-			v1alpha1.ResourceNameLabel: ref.Name,
-		}
 		liveWorkList := &v1alpha1.WorkList{}
-		if err := r.Client.List(ctx, liveWorkList, &client.ListOptions{
-			LabelSelector: labels.SelectorFromSet(liveSelector),
-			Namespace:     liveNS,
-		}); err != nil {
+		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promise, ref.Name, liveNS, false)); err != nil {
 			return err
 		}
 		for i := range liveWorkList.Items {

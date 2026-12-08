@@ -8,6 +8,7 @@ import (
 	"github.com/syntasso/kratix/lib/delivery"
 	"github.com/syntasso/kratix/lib/workflow"
 	"github.com/syntasso/kratix/lib/writers"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -77,10 +78,23 @@ func EnsureComponentDryRuns(
 	ctx context.Context,
 	r *DryRunReconciler,
 	dryRun *v1alpha1.DryRun,
-	promiseName, requestName, namespace string,
+	promise *v1alpha1.Promise,
+	requestName, namespace string,
 ) ([]string, []v1alpha1.DryRunComponentStatus, error) {
-	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promiseName, requestName, namespace)
+	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promise, requestName, namespace)
 	return result.ensured, result.unsupported, err
+}
+
+func WriteDryRunSummary(
+	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise, requestName string,
+) error {
+	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, requestName, dryRun.Namespace, nil, nil)
+}
+
+func EnsureDryRunSummary(
+	ctx context.Context, r *DynamicResourceRequestController, rr *unstructured.Unstructured, promise *v1alpha1.Promise,
+) error {
+	return r.ensureDryRunSummary(ctx, logr.Discard(), rr, promise)
 }
 
 func StateStoreObservedGenerationChangedPredicate() predicate.Funcs {

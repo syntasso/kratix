@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega/gstruct"
 	"github.com/syntasso/kratix/internal/controller"
 	"github.com/syntasso/kratix/internal/ptr"
+	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/objectutil"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
@@ -1118,6 +1119,44 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
 			})
 		})
+	})
+
+	Describe("dry-run summary", func() {
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its resource workflows in a pipeline namespace via "+field.name, func() {
+				const pipelineNamespace = "pipelines"
+
+				BeforeEach(func() {
+					field.set(promise, pipelineNamespace)
+				})
+
+				It("collects the diffs from the dry-run Works in the pipeline namespace", func() {
+					diff, err := compression.CompressContent([]byte("**1 added**\n"))
+					Expect(err).NotTo(HaveOccurred())
+					workLabels := resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resReq.GetNamespace(),
+						"configure", v1alpha1.WorkTypeResource)
+					workLabels[v1alpha1.DryRunLabel] = "true"
+					Expect(fakeK8sClient.Create(ctx, &v1alpha1.Work{
+						ObjectMeta: metav1.ObjectMeta{Name: "dry-run-work", Namespace: pipelineNamespace, Labels: workLabels},
+						Spec: v1alpha1.WorkSpec{WorkloadGroups: []v1alpha1.WorkloadGroup{{
+							Workloads: []v1alpha1.Workload{{Filepath: "kratix-diff.md", Content: string(diff)}},
+						}}},
+					})).To(Succeed())
+
+					Expect(controller.EnsureDryRunSummary(ctx, reconciler, resReq, promise)).To(Succeed())
+
+					summaryWork := &v1alpha1.Work{}
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
+						Name:      objectutil.GenerateDeterministicObjectName(promise.GetName() + "-" + resReq.GetName() + "-dry-run-summary"),
+						Namespace: resReq.GetNamespace(),
+					}, summaryWork)).To(Succeed())
+					summary, err := compression.DecompressContent(
+						[]byte(summaryWork.Spec.WorkloadGroups[0].Workloads[0].Content))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(string(summary)).To(ContainSubstring("## Pipeline: `configure`\n\n**1 added**"))
+				})
+			})
+		}
 	})
 
 	Describe("Resource Request Status", func() {
