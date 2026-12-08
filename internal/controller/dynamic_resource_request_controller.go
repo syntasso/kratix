@@ -1050,11 +1050,6 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 
 	sort.Slice(sections, func(i, j int) bool { return sections[i].pipeline < sections[j].pipeline })
 
-	namespace := rr.GetNamespace()
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
-
 	var sb strings.Builder
 	sb.WriteString("# Kratix Dry Run Summary\n\n")
 	for i, s := range sections {
@@ -1072,7 +1067,7 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 	summaryWork := &v1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s-dry-run-summary", r.PromiseIdentifier, rr.GetName())),
-			Namespace: namespace,
+			Namespace: namespaceOrSystem(rr.GetNamespace()),
 		},
 	}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, summaryWork, func() error {

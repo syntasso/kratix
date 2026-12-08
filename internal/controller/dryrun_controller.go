@@ -219,10 +219,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 
-	namespace := dryRun.Namespace
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
+	namespace := namespaceOrSystem(dryRun.Namespace)
 
 	// Compound Promises: the pipeline output may contain component resource
 	// requests, labelled by the compound workflow. Raise a DryRun for each so the
@@ -334,10 +331,7 @@ func (r *DryRunReconciler) deleteDryRunObjects(
 			strings.Join(remaining, ", ")), nil
 	}
 
-	namespace := dryRun.Namespace
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
+	namespace := namespaceOrSystem(dryRun.Namespace)
 	summaries := &v1alpha1.WorkList{}
 	if err := r.Client.List(ctx, summaries, client.InNamespace(namespace), client.MatchingLabels{
 		v1alpha1.DryRunSummaryLabel: "true",
