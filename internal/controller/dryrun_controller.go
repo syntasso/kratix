@@ -154,7 +154,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Compound Promises: the pipeline output may contain component resource
 	// requests, labelled by the compound workflow. Raise a DryRun for each so the
 	// preview covers what the components would change, not just the request YAML.
-	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, promise, requestName, namespace)
+	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, versionedPromise, requestName, namespace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring component dry runs: %w", err)
 	}
@@ -195,7 +195,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		logger.Info("component dry run timeout; writing partial summary", "pending", pending)
 	}
 
-	if err := r.writeSummary(ctx, logger, dryRun, promise, requestName, namespace, children, componentResult.unsupported); err != nil {
+	if err := r.writeSummary(ctx, logger, dryRun, promise, versionedPromise, requestName, namespace, children, componentResult.unsupported); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -209,6 +209,43 @@ func (r *DryRunReconciler) promiseRevision(
 		return latestRevision(ctx, r.Client, promise)
 	}
 	return promiseRevisionByExactVersion(ctx, r.Client, promise, version)
+}
+
+// boundPromise returns the Promise as defined by the revision a request is bound to,
+// resolved the same way the resource controller resolves it, because that revision
+// decided where the request's Works were written. It returns the live Promise when the
+// request or its revision does not exist.
+func (r *DryRunReconciler) boundPromise(
+	ctx context.Context, promise *v1alpha1.Promise, requestName, namespace string,
+) (*v1alpha1.Promise, error) {
+	gvk, _, err := promise.GetAPI()
+	if err != nil {
+		return nil, err
+	}
+	request := &unstructured.Unstructured{}
+	request.SetGroupVersionKind(*gvk)
+	if err := r.Client.Get(ctx, types.NamespacedName{Name: requestName, Namespace: namespace}, request); err != nil {
+		if apierrors.IsNotFound(err) {
+			return promise, nil
+		}
+		return nil, err
+	}
+
+	binding, err := findResourceBinding(ctx, r.Client, namespace, requestName, promise.GetName())
+	if err != nil && !errors.Is(err, errResourceBindingNotFound) {
+		return nil, err
+	}
+	revision, err := fetchRevision(ctx, r.Client, promise, binding, resourceutil.GetStatus(request, resourcePromiseVersionStatus))
+	if err != nil {
+		if errors.Is(err, errPromiseRevisionNotFound) || errors.Is(err, errNoLatestPromiseRevisionYet) {
+			return promise, nil
+		}
+		return nil, err
+	}
+
+	boundPromise := promise.DeepCopy()
+	boundPromise.Spec = revision.Spec.PromiseSpec
+	return boundPromise, nil
 }
 
 func (r *DryRunReconciler) ensureDryRunBinding(
@@ -596,14 +633,14 @@ func (r *DryRunReconciler) writeSummary(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	promise *v1alpha1.Promise,
+	promise, versionedPromise *v1alpha1.Promise,
 	requestName, namespace string,
 	children []v1alpha1.DryRun,
 	unsupported []v1alpha1.DryRunComponentStatus,
 ) error {
 	promiseName := promise.GetName()
 	dryWorkList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, dryWorkList, requestWorksListOptions(promise, requestName, namespace, true)); err != nil {
+	if err := r.Client.List(ctx, dryWorkList, requestWorksListOptions(versionedPromise, requestName, namespace, true)); err != nil {
 		return err
 	}
 
@@ -614,8 +651,12 @@ func (r *DryRunReconciler) writeSummary(
 		if liveNS == "" {
 			liveNS = dryRun.Namespace
 		}
+		livePromise, err := r.boundPromise(ctx, promise, ref.Name, liveNS)
+		if err != nil {
+			return fmt.Errorf("resolving promise revision for request %s/%s: %w", liveNS, ref.Name, err)
+		}
 		liveWorkList := &v1alpha1.WorkList{}
-		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promise, ref.Name, liveNS, false)); err != nil {
+		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(livePromise, ref.Name, liveNS, false)); err != nil {
 			return err
 		}
 		for i := range liveWorkList.Items {

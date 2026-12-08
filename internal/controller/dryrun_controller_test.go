@@ -275,7 +275,7 @@ spec:
 				writeSummary := func() string {
 					GinkgoHelper()
 					reconciler := &controller.DryRunReconciler{Client: fakeK8sClient, Scheme: scheme.Scheme}
-					Expect(controller.WriteDryRunSummary(ctx, reconciler, dryRun, promise, requestName)).To(Succeed())
+					Expect(controller.WriteDryRunSummary(ctx, reconciler, dryRun, promise, promise, requestName)).To(Succeed())
 
 					summaryWork := &v1alpha1.Work{}
 					Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
@@ -332,6 +332,152 @@ spec:
 						ctx, reconciler, dryRun, promise, requestName, dryRun.Namespace)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(ensured).To(HaveLen(1))
+				})
+			})
+
+			When("a Promise revision runs resource workflows in a pipeline namespace via "+field.name+" but the live Promise does not", func() {
+				const pipelineNamespace = "pipelines"
+				var (
+					requestName string
+					reconciler  *controller.DryRunReconciler
+				)
+
+				// createWork writes a Work where a resource pipeline would: in the pipeline
+				// namespace with the request's namespace as a label, or else in the request's
+				// own namespace.
+				createWork := func(name, resourceName, namespace string, dryRunWork bool, files map[string]string) {
+					GinkgoHelper()
+					resourceNamespace := ""
+					if namespace == pipelineNamespace {
+						resourceNamespace = dryRun.Namespace
+					}
+					workLabels := resourceutil.GetWorkLabels(
+						promise.Name, resourceName, resourceNamespace, "configure", v1alpha1.WorkTypeResource)
+					if dryRunWork {
+						workLabels[v1alpha1.DryRunLabel] = "true"
+					}
+					var workloads []v1alpha1.Workload
+					for path, content := range files {
+						compressed, err := compression.CompressContent([]byte(content))
+						Expect(err).NotTo(HaveOccurred())
+						workloads = append(workloads, v1alpha1.Workload{Filepath: path, Content: string(compressed)})
+					}
+					Expect(fakeK8sClient.Create(ctx, &v1alpha1.Work{
+						ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: workLabels},
+						Spec:       v1alpha1.WorkSpec{WorkloadGroups: []v1alpha1.WorkloadGroup{{Workloads: workloads}}},
+					})).To(Succeed())
+				}
+
+				summary := func() string {
+					GinkgoHelper()
+					summaryWork := &v1alpha1.Work{}
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
+						Name:      objectutil.GenerateDeterministicObjectName(promise.Name + "-" + dryRun.Name + "-dry-run-summary"),
+						Namespace: dryRun.Namespace,
+					}, summaryWork)).To(Succeed())
+					content, err := compression.DecompressContent(
+						[]byte(summaryWork.Spec.WorkloadGroups[0].Workloads[0].Content))
+					Expect(err).NotTo(HaveOccurred())
+					return string(content)
+				}
+
+				// reconcileUntilWorksSucceeded drives the DryRun until its request exists, then
+				// marks the request's Works as succeeded so the next reconcile reads the Works.
+				reconcileUntilWorksSucceeded := func() {
+					GinkgoHelper()
+					request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)}
+					gvk, _, err := promise.GetAPI()
+					Expect(err).NotTo(HaveOccurred())
+					rr := &unstructured.Unstructured{}
+					rr.SetGroupVersionKind(*gvk)
+					Eventually(func() error {
+						if _, err := reconciler.Reconcile(ctx, request); err != nil {
+							return err
+						}
+						return fakeK8sClient.Get(ctx, client.ObjectKey{Name: requestName, Namespace: dryRun.Namespace}, rr)
+					}).WithTimeout(time.Second).Should(Succeed())
+					resourceutil.SetCondition(rr, &clusterv1.Condition{
+						Type:               resourceutil.WorksSucceededCondition,
+						Status:             v1.ConditionTrue,
+						LastTransitionTime: metav1.Now(),
+					})
+					Expect(fakeK8sClient.Status().Update(ctx, rr)).To(Succeed())
+				}
+
+				BeforeEach(func() {
+					revisionPromise := promise.DeepCopy()
+					field.set(revisionPromise, pipelineNamespace)
+					createPromiseRevision(fakeK8sClient, revisionPromise, "v3.0.0")
+
+					requestName = objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+					reconciler = &controller.DryRunReconciler{
+						Client: fakeK8sClient,
+						Scheme: scheme.Scheme,
+						Log:    ctrl.Log.WithName("DryRun"),
+					}
+				})
+
+				It("writes the summary from the dry-run Works the DryRun's revision wrote", func() {
+					dryRun.Spec.PromiseRef.Version = "v3.0.0"
+					Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+					reconcileUntilWorksSucceeded()
+					createWork("dry-run", requestName, pipelineNamespace, true, map[string]string{"app.yaml": "size: large\n"})
+
+					_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)})
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(summary()).To(ContainSubstring("## Pipeline: `configure`"))
+				})
+
+				It("raises component DryRuns from the dry-run Works the DryRun's revision wrote", func() {
+					dryRun.Spec.PromiseRef.Version = "v3.0.0"
+					Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+					reconcileUntilWorksSucceeded()
+					gvk, _, err := promise.GetAPI()
+					Expect(err).NotTo(HaveOccurred())
+					createWork("component-output", requestName, pipelineNamespace, true, map[string]string{
+						"component.yaml": fmt.Sprintf(`apiVersion: %s
+kind: %s
+metadata:
+  name: component
+  namespace: default
+  labels:
+    %s: preview
+spec:
+  size: small
+`, gvk.GroupVersion().String(), gvk.Kind, v1alpha1.ParentResourceNameLabel),
+					})
+
+					_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)})
+					Expect(err).NotTo(HaveOccurred())
+
+					children := &v1alpha1.DryRunList{}
+					Expect(fakeK8sClient.List(ctx, children, client.InNamespace(dryRun.Namespace))).To(Succeed())
+					Expect(children.Items).To(ContainElement(
+						HaveField("Spec.ResourceRequestRef.Name", "component")))
+				})
+
+				It("diffs against the live Works the live request's bound revision wrote", func() {
+					gvk, _, err := promise.GetAPI()
+					Expect(err).NotTo(HaveOccurred())
+					liveRequest := &unstructured.Unstructured{}
+					liveRequest.SetGroupVersionKind(*gvk)
+					liveRequest.SetName("existing-request")
+					liveRequest.SetNamespace(dryRun.Namespace)
+					Expect(fakeK8sClient.Create(ctx, liveRequest)).To(Succeed())
+					createResourceBinding(fakeK8sClient, promise, liveRequest, "v3.0.0")
+					createPromiseRevision(fakeK8sClient, promise, "v4.0.0")
+
+					dryRun.Spec.PromiseRef.Version = "v4.0.0"
+					Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+					reconcileUntilWorksSucceeded()
+					createWork("dry-run", requestName, dryRun.Namespace, true, map[string]string{"app.yaml": "size: large\n"})
+					createWork("live", "existing-request", pipelineNamespace, false, map[string]string{"app.yaml": "size: large\n"})
+
+					_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)})
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(summary()).To(ContainSubstring("No changes."))
 				})
 			})
 		}

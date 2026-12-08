@@ -86,9 +86,9 @@ func EnsureComponentDryRuns(
 }
 
 func WriteDryRunSummary(
-	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise, requestName string,
+	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise, versionedPromise *v1alpha1.Promise, requestName string,
 ) error {
-	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, requestName, dryRun.Namespace, nil, nil)
+	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, versionedPromise, requestName, dryRun.Namespace, nil, nil)
 }
 
 func EnsureDryRunSummary(
