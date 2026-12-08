@@ -393,6 +393,29 @@ spec:
 						Expect(summary()).To(ContainSubstring("No changes."))
 					})
 
+					It("diffs against the live Works the live request's bound revision wrote", func() {
+						gvk, _, err := promise.GetAPI()
+						Expect(err).NotTo(HaveOccurred())
+						liveRequest := &unstructured.Unstructured{}
+						liveRequest.SetGroupVersionKind(*gvk)
+						liveRequest.SetName("existing-request")
+						liveRequest.SetNamespace(dryRun.Namespace)
+						Expect(fakeK8sClient.Create(ctx, liveRequest)).To(Succeed())
+						createResourceBinding(fakeK8sClient, promise, liveRequest, "v3.0.0")
+
+						createPromiseRevision(fakeK8sClient, promise, "v4.0.0")
+						dryRun.Spec.PromiseRef.Version = "v4.0.0"
+						Expect(fakeK8sClient.Update(ctx, dryRun)).To(Succeed())
+
+						reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+						writeWork("dry-run", dryRun.Namespace, requestName, "", true, map[string]string{"app.yaml": "size: large\n"})
+						writeWork("live", pipelineNamespace, "existing-request", dryRun.Namespace, false, map[string]string{"app.yaml": "size: large\n"})
+
+						reconcileOnce(dryRun)
+
+						Expect(summary()).To(ContainSubstring("No changes."))
+					})
+
 					It("raises component DryRuns from the dry-run Works in the request's namespace", func() {
 						reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
 						writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput())
@@ -405,6 +428,48 @@ spec:
 					})
 				})
 			}
+
+			Describe("the live Works the summary diffs against", func() {
+				var requestName string
+
+				BeforeEach(func() {
+					dryRun.Spec.PromiseRef.Version = "v2.0.0"
+					Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+					requestName = objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+				})
+
+				It("shows every dry-run file as added when the live request doesn't exist", func() {
+					reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+					writeWork("dry-run", dryRun.Namespace, requestName, "", true, map[string]string{"app.yaml": "size: large\n"})
+					writeWork("leftover", dryRun.Namespace, "existing-request", "", false, map[string]string{"app.yaml": "size: large\n"})
+
+					reconcileOnce(dryRun)
+
+					Expect(summary()).To(ContainSubstring("1 added · 0 modified · 0 removed"))
+					Expect(summary()).To(ContainSubstring("Added: `app.yaml`"))
+				})
+
+				It("fails without writing a summary when the live request's bound revision doesn't exist", func() {
+					gvk, _, err := promise.GetAPI()
+					Expect(err).NotTo(HaveOccurred())
+					liveRequest := &unstructured.Unstructured{}
+					liveRequest.SetGroupVersionKind(*gvk)
+					liveRequest.SetName("existing-request")
+					liveRequest.SetNamespace(dryRun.Namespace)
+					Expect(fakeK8sClient.Create(ctx, liveRequest)).To(Succeed())
+					createResourceBinding(fakeK8sClient, promise, liveRequest, "v9.0.0")
+
+					reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+					writeWork("dry-run", dryRun.Namespace, requestName, "", true, map[string]string{"app.yaml": "size: large\n"})
+
+					_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dryRun)})
+					Expect(err).To(MatchError(ContainSubstring("v9.0.0")))
+
+					summaryWorks := &v1alpha1.WorkList{}
+					Expect(fakeK8sClient.List(ctx, summaryWorks, client.MatchingLabels{v1alpha1.DryRunSummaryLabel: "true"})).To(Succeed())
+					Expect(summaryWorks.Items).To(BeEmpty())
+				})
+			})
 
 			When("the DryRun's Promise revision sets a dry-run pipeline namespace", func() {
 				const dryRunNamespace = "dry-runs"

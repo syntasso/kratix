@@ -466,8 +466,8 @@ func (r *DryRunReconciler) promiseRevision(
 
 // promiseUsedByRequest returns the Promise as defined by the revision a request is bound to,
 // resolved the same way the resource controller resolves it, because that revision
-// decided where the request's Works were written. It returns the live Promise when the
-// request or its revision does not exist.
+// decided where the request's Works were written. It returns nil when the request does
+// not exist, and an error when its revision does not.
 func (r *DryRunReconciler) promiseUsedByRequest(
 	ctx context.Context, promise *v1alpha1.Promise, requestName, namespace string,
 ) (*v1alpha1.Promise, error) {
@@ -478,10 +478,7 @@ func (r *DryRunReconciler) promiseUsedByRequest(
 	request := &unstructured.Unstructured{}
 	request.SetGroupVersionKind(*gvk)
 	if err := r.Client.Get(ctx, types.NamespacedName{Name: requestName, Namespace: namespace}, request); err != nil {
-		if apierrors.IsNotFound(err) {
-			return promise, nil
-		}
-		return nil, err
+		return nil, client.IgnoreNotFound(err)
 	}
 
 	binding, err := findResourceBinding(ctx, r.Client, namespace, requestName, promise.GetName())
@@ -490,9 +487,6 @@ func (r *DryRunReconciler) promiseUsedByRequest(
 	}
 	revision, err := fetchRevision(ctx, r.Client, promise, binding, resourceutil.GetStatus(request, resourcePromiseVersionStatus))
 	if err != nil {
-		if errors.Is(err, errPromiseRevisionNotFound) || errors.Is(err, errNoLatestPromiseRevisionYet) {
-			return promise, nil
-		}
 		return nil, err
 	}
 
@@ -997,6 +991,38 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
+// liveWorksByPipeline returns the Works of the live request the DryRun compares against,
+// keyed by pipeline name. It is empty when there is no live request.
+func (r *DryRunReconciler) liveWorksByPipeline(
+	ctx context.Context, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise,
+) (map[string]*v1alpha1.Work, error) {
+	worksByPipeline := map[string]*v1alpha1.Work{}
+	ref := dryRun.Spec.ResourceRequestRef
+	if ref.Name == "" {
+		return worksByPipeline, nil
+	}
+	liveNS := ref.Namespace
+	if liveNS == "" {
+		liveNS = dryRun.Namespace
+	}
+	promiseUsedByRequest, err := r.promiseUsedByRequest(ctx, promise, ref.Name, liveNS)
+	if err != nil {
+		return nil, fmt.Errorf("resolving promise revision for request %s/%s: %w", liveNS, ref.Name, err)
+	}
+	if promiseUsedByRequest == nil {
+		return worksByPipeline, nil
+	}
+	liveWorkList := &v1alpha1.WorkList{}
+	if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promiseUsedByRequest, ref.Name, liveNS, false)); err != nil {
+		return nil, err
+	}
+	for i := range liveWorkList.Items {
+		pipelineName := liveWorkList.Items[i].GetLabels()[v1alpha1.PipelineNameLabel]
+		worksByPipeline[pipelineName] = &liveWorkList.Items[i]
+	}
+	return worksByPipeline, nil
+}
+
 func (r *DryRunReconciler) writeSummary(
 	ctx context.Context,
 	logger logr.Logger,
@@ -1012,25 +1038,9 @@ func (r *DryRunReconciler) writeSummary(
 		return err
 	}
 
-	liveWorksByPipeline := map[string]*v1alpha1.Work{}
-	ref := dryRun.Spec.ResourceRequestRef
-	if ref.Name != "" {
-		liveNS := ref.Namespace
-		if liveNS == "" {
-			liveNS = dryRun.Namespace
-		}
-		promiseUsedByRequest, err := r.promiseUsedByRequest(ctx, promise, ref.Name, liveNS)
-		if err != nil {
-			return fmt.Errorf("resolving promise revision for request %s/%s: %w", liveNS, ref.Name, err)
-		}
-		liveWorkList := &v1alpha1.WorkList{}
-		if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promiseUsedByRequest, ref.Name, liveNS, false)); err != nil {
-			return err
-		}
-		for i := range liveWorkList.Items {
-			pipelineName := liveWorkList.Items[i].GetLabels()[v1alpha1.PipelineNameLabel]
-			liveWorksByPipeline[pipelineName] = &liveWorkList.Items[i]
-		}
+	liveWorksByPipeline, err := r.liveWorksByPipeline(ctx, dryRun, promise)
+	if err != nil {
+		return err
 	}
 
 	type section struct {
