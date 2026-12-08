@@ -9,6 +9,7 @@ import (
 	"github.com/syntasso/kratix/lib/workflow"
 	"github.com/syntasso/kratix/lib/writers"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -85,14 +86,20 @@ func EnsureComponentDryRuns(
 	promise *v1alpha1.Promise,
 	requestName, namespace string,
 ) ([]string, []v1alpha1.DryRunComponentStatus, error) {
-	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promise, requestName, namespace, namespace)
+	target := &dryRunTarget{promise: promise, request: types.NamespacedName{Name: requestName, Namespace: namespace}}
+	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, target, namespace)
 	return result.ensured, result.unsupported, err
 }
 
 func WriteDryRunSummary(
 	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise, versionedPromise *v1alpha1.Promise, requestName string,
 ) error {
-	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, versionedPromise, requestName, dryRun.Namespace, dryRun.Namespace, nil, nil)
+	target := &dryRunTarget{
+		promise:     versionedPromise,
+		request:     types.NamespacedName{Name: requestName, Namespace: dryRun.Namespace},
+		liveRequest: types.NamespacedName{Name: dryRun.Spec.ResourceRequestRef.Name, Namespace: liveRequestNamespace(dryRun)},
+	}
+	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, target, dryRun.Namespace, nil, nil)
 }
 
 func EnsureDryRunSummary(

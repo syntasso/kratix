@@ -19,6 +19,7 @@ import (
 	"github.com/syntasso/kratix/lib/resourceutil"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,31 +78,22 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, fmt.Errorf("fetching promise %q: %w", dryRun.Spec.PromiseRef.Name, err)
 	}
 
-	revision, err := r.promiseRevision(ctx, promise, dryRunPinnedVersion(dryRun))
+	target, err := r.resolveDryRunTarget(ctx, dryRun, promise)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("resolving promise revision for dry run: %w", err)
-	}
-
-	versionedPromise := promise.DeepCopy()
-	versionedPromise.Spec = revision.Spec.PromiseSpec
-	gvk, _, err := versionedPromise.GetAPI()
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("getting GVK from promise revision %q: %w", revision.Name, err)
+		return ctrl.Result{}, err
 	}
 
 	if dryRun.Status.PromiseVersion == "" {
-		dryRun.Status.PromiseVersion = revision.Spec.Version
+		dryRun.Status.PromiseVersion = target.version
 		return ctrl.Result{}, r.Client.Status().Update(ctx, dryRun)
 	}
 
-	if !revision.Spec.PromiseSpec.Workflows.Config.SupportsDryRun() {
+	if !target.promise.Spec.Workflows.Config.SupportsDryRun() {
 		return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun,
-			fmt.Sprintf("Promise %s revision %s does not support dry runs", promise.Name, revision.Spec.Version))
+			fmt.Sprintf("Promise %s revision %s does not support dry runs", promise.Name, target.version))
 	}
 
-	requestNamespace := versionedPromise.ResourceWorkflowNamespaceFor(dryRun.Namespace, true)
-	requestName := dryRunRequestName(dryRun, requestNamespace)
-	bindingChanged, err := r.ensureDryRunBinding(ctx, promise.Name, requestName, requestNamespace, revision.Spec.Version)
+	bindingChanged, err := r.ensureDryRunBinding(ctx, target)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to create DryRun ResourceBinding: %w", err)
 	}
@@ -109,17 +101,17 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
-	if err := r.ensureLiveRequestAccess(ctx, logger, dryRun, versionedPromise, revision.Spec.Version, requestNamespace); err != nil {
+	if err := r.ensureLiveRequestAccess(ctx, logger, dryRun, target); err != nil {
 		return ctrl.Result{}, fmt.Errorf("granting dry-run pipelines read access to the live request: %w", err)
 	}
 
-	if err := r.ensureDryRunRequest(ctx, dryRun, gvk, requestName, requestNamespace); err != nil {
+	if err := r.ensureDryRunRequest(ctx, dryRun, target); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to create DryRun request: %w", err)
 	}
 
 	rrObj := &unstructured.Unstructured{}
-	rrObj.SetGroupVersionKind(*gvk)
-	if err := r.Client.Get(ctx, types.NamespacedName{Name: requestName, Namespace: requestNamespace}, rrObj); err != nil {
+	rrObj.SetGroupVersionKind(*target.gvk)
+	if err := r.Client.Get(ctx, target.request, rrObj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fastRequeue, nil
 		}
@@ -141,19 +133,18 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if reason := worksFailure(configureCompleted, worksSucceeded, time.Now()); reason != "" {
 			return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, reason)
 		}
-		logger.Info("waiting for Request WorksSucceeded", "requestName", requestName)
+		logger.Info("waiting for Request WorksSucceeded", "requestName", target.request.Name)
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 
 	namespace := namespaceOrSystem(dryRun.Namespace)
 
-	components, result, err := r.reconcileComponentDryRuns(
-		ctx, logger, dryRun, versionedPromise, requestName, requestNamespace, namespace)
+	components, result, err := r.reconcileComponentDryRuns(ctx, logger, dryRun, target, namespace)
 	if err != nil || !result.IsZero() {
 		return result, err
 	}
 
-	if err := r.writeSummary(ctx, logger, dryRun, promise, versionedPromise, requestName, requestNamespace, namespace, components.children, components.unsupported); err != nil {
+	if err := r.writeSummary(ctx, logger, dryRun, promise, target, namespace, components.children, components.unsupported); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -174,10 +165,10 @@ func (r *DryRunReconciler) reconcileComponentDryRuns(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	versionedPromise *v1alpha1.Promise,
-	requestName, requestNamespace, namespace string,
+	target *dryRunTarget,
+	namespace string,
 ) (compoundComponents, ctrl.Result, error) {
-	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, versionedPromise, requestName, requestNamespace, namespace)
+	componentResult, err := r.ensureComponentDryRuns(ctx, logger, dryRun, target, namespace)
 	if err != nil {
 		return compoundComponents{}, ctrl.Result{}, fmt.Errorf("ensuring component dry runs: %w", err)
 	}
@@ -231,6 +222,51 @@ func dryRunPinnedVersion(dryRun *v1alpha1.DryRun) string {
 	return dryRun.Spec.PromiseRef.Version
 }
 
+// dryRunTarget is what a DryRun previews: the Promise as its pinned revision defines it, the
+// throwaway request the pipelines run on, and the live request it is compared with.
+type dryRunTarget struct {
+	promise     *v1alpha1.Promise
+	version     string
+	gvk         *schema.GroupVersionKind
+	crd         *apiextensionsv1.CustomResourceDefinition
+	request     types.NamespacedName
+	liveRequest types.NamespacedName
+}
+
+// resolveDryRunTarget fails while the pinned revision is missing, because running the
+// pipelines with another spec would preview the wrong change.
+func (r *DryRunReconciler) resolveDryRunTarget(
+	ctx context.Context, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise,
+) (*dryRunTarget, error) {
+	revision, err := r.promiseRevision(ctx, promise, dryRunPinnedVersion(dryRun))
+	if err != nil {
+		return nil, fmt.Errorf("resolving promise revision for dry run: %w", err)
+	}
+	return newDryRunTarget(dryRun, promise, revision)
+}
+
+// newDryRunTarget uses the Promise's current spec when revision is nil.
+func newDryRunTarget(
+	dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise, revision *v1alpha1.PromiseRevision,
+) (*dryRunTarget, error) {
+	target := &dryRunTarget{promise: promise.DeepCopy()}
+	if revision != nil {
+		target.promise.Spec = revision.Spec.PromiseSpec
+		target.version = revision.Spec.Version
+	}
+
+	var err error
+	target.gvk, target.crd, err = target.promise.GetAPI()
+	if err != nil {
+		return nil, fmt.Errorf("getting GVK from promise %q: %w", promise.Name, err)
+	}
+
+	requestNamespace := target.promise.ResourceWorkflowNamespaceFor(dryRun.Namespace, true)
+	target.request = types.NamespacedName{Name: dryRunRequestName(dryRun, requestNamespace), Namespace: requestNamespace}
+	target.liveRequest = types.NamespacedName{Name: dryRun.Spec.ResourceRequestRef.Name, Namespace: liveRequestNamespace(dryRun)}
+	return target, nil
+}
+
 // reconcileDelete deletes the throwaway request, its binding, the live-request Role and
 // RoleBinding and the summary Works, one step per reconcile, and drops the finalizer once all
 // of them are gone. The request goes first: its own finalizers run its delete pipelines and
@@ -260,73 +296,41 @@ func (r *DryRunReconciler) reconcileDelete(
 func (r *DryRunReconciler) deleteDryRunObjects(
 	ctx context.Context, logger logr.Logger, dryRun *v1alpha1.DryRun,
 ) (string, error) {
-	promise := &v1alpha1.Promise{}
-	err := r.Client.Get(ctx, types.NamespacedName{Name: dryRun.Spec.PromiseRef.Name}, promise)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return "", err
+	steps := []func() (string, error){
+		func() (string, error) { return r.deleteDryRunRequestAndBinding(ctx, logger, dryRun) },
+		func() (string, error) { return r.deleteAllLiveRequestAccess(ctx, dryRun) },
+		func() (string, error) { return r.deleteSummaryWorks(ctx, dryRun) },
 	}
-	// Deleting a Promise deletes its requests and their bindings, so without the Promise
-	// only the summary Works are left to remove.
-	if err == nil {
-		waiting, err := r.deleteDryRunRequestAndBinding(ctx, logger, dryRun, promise)
-		if err != nil || waiting != "" {
+	for _, step := range steps {
+		if waiting, err := step(); err != nil || waiting != "" {
 			return waiting, err
 		}
-	}
-
-	remaining, err := r.deleteLiveRequestAccess(ctx, dryRun, "")
-	if err != nil {
-		return "", err
-	}
-	if len(remaining) > 0 {
-		return fmt.Sprintf("waiting for the dry-run Roles and RoleBindings giving read access to the live request to be deleted: %s",
-			strings.Join(remaining, ", ")), nil
-	}
-
-	namespace := namespaceOrSystem(dryRun.Namespace)
-	summaries := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, summaries, client.InNamespace(namespace), client.MatchingLabels{
-		v1alpha1.DryRunSummaryLabel: "true",
-		v1alpha1.DryRunOwnerLabel:   dryRun.Name,
-	}); err != nil {
-		return "", err
-	}
-	for i := range summaries.Items {
-		if err := r.deleteIfPresent(ctx, &summaries.Items[i]); err != nil {
-			return "", err
-		}
-	}
-	if len(summaries.Items) > 0 {
-		return fmt.Sprintf("waiting for the dry-run summary Works in %s to be deleted", namespace), nil
 	}
 	return "", nil
 }
 
 func (r *DryRunReconciler) deleteDryRunRequestAndBinding(
-	ctx context.Context, logger logr.Logger, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise,
+	ctx context.Context, logger logr.Logger, dryRun *v1alpha1.DryRun,
 ) (string, error) {
-	versionedPromise := promise.DeepCopy()
-	revision, err := r.promiseRevision(ctx, promise, dryRunPinnedVersion(dryRun))
-	switch {
-	case err == nil:
-		versionedPromise.Spec = revision.Spec.PromiseSpec
-	case errors.Is(err, errPromiseRevisionNotFound) || errors.Is(err, errNoLatestPromiseRevisionYet):
+	promise := &v1alpha1.Promise{}
+	if err := r.Client.Get(ctx, types.NamespacedName{Name: dryRun.Spec.PromiseRef.Name}, promise); err != nil {
+		// Deleting a Promise deletes its requests and their bindings.
+		return "", client.IgnoreNotFound(err)
+	}
+	target, err := r.resolveDryRunTarget(ctx, dryRun, promise)
+	if errors.Is(err, errPromiseRevisionNotFound) || errors.Is(err, errNoLatestPromiseRevisionYet) {
+		// Fall back to the Promise's current spec so a DryRun can always be deleted. If that spec
+		// puts the throwaway request somewhere else, the request and its binding are left behind.
 		logger.Info("promise revision not found; looking for the dry-run request where the Promise puts it")
-	default:
-		return "", fmt.Errorf("resolving promise revision for dry run: %w", err)
+		target, err = newDryRunTarget(dryRun, promise, nil)
 	}
-
-	gvk, _, err := versionedPromise.GetAPI()
 	if err != nil {
-		return "", fmt.Errorf("getting GVK from promise %q: %w", promise.Name, err)
+		return "", err
 	}
-
-	requestNamespace := versionedPromise.ResourceWorkflowNamespaceFor(dryRun.Namespace, true)
-	requestName := dryRunRequestName(dryRun, requestNamespace)
 
 	request := &unstructured.Unstructured{}
-	request.SetGroupVersionKind(*gvk)
-	err = r.APIReader.Get(ctx, types.NamespacedName{Name: requestName, Namespace: requestNamespace}, request)
+	request.SetGroupVersionKind(*target.gvk)
+	err = r.APIReader.Get(ctx, target.request, request)
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
@@ -338,23 +342,62 @@ func (r *DryRunReconciler) deleteDryRunRequestAndBinding(
 		if err := r.deleteIfPresent(ctx, request); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("waiting for the dry-run request %s/%s to be deleted. "+
+		return fmt.Sprintf("waiting for the dry-run request %s to be deleted. "+
 			"If its delete pipeline failed or is suspended, fix it and re-run it, "+
-			"or remove the request's finalizers by hand", requestNamespace, requestName), nil
+			"or remove the request's finalizers by hand", target.request), nil
 	}
 
 	binding := &v1alpha1.ResourceBinding{}
-	err = r.APIReader.Get(ctx, types.NamespacedName{Name: dryRunBindingName(requestName, promise.Name), Namespace: requestNamespace}, binding)
-	if apierrors.IsNotFound(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
+	bindingKey := types.NamespacedName{Name: dryRunBindingName(target.request.Name, promise.Name), Namespace: target.request.Namespace}
+	if err := r.APIReader.Get(ctx, bindingKey, binding); err != nil {
+		return "", client.IgnoreNotFound(err)
 	}
 	if err := r.deleteIfPresent(ctx, binding); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("waiting for the dry-run ResourceBinding %s/%s to be deleted", requestNamespace, binding.Name), nil
+	return fmt.Sprintf("waiting for the dry-run ResourceBinding %s to be deleted", bindingKey), nil
+}
+
+func (r *DryRunReconciler) deleteAllLiveRequestAccess(ctx context.Context, dryRun *v1alpha1.DryRun) (string, error) {
+	remaining, err := r.deleteLiveRequestAccess(ctx, dryRun, "")
+	if err != nil || len(remaining) == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("waiting for the dry-run Roles and RoleBindings giving read access to the live request to be deleted: %s",
+		strings.Join(remaining, ", ")), nil
+}
+
+func (r *DryRunReconciler) deleteSummaryWorks(ctx context.Context, dryRun *v1alpha1.DryRun) (string, error) {
+	namespace := namespaceOrSystem(dryRun.Namespace)
+	summaries := &v1alpha1.WorkList{}
+	if err := r.Client.List(ctx, summaries, client.InNamespace(namespace), client.MatchingLabels{
+		v1alpha1.DryRunSummaryLabel: "true",
+		v1alpha1.DryRunOwnerLabel:   dryRun.Name,
+	}); err != nil {
+		return "", err
+	}
+	var objs []client.Object
+	for i := range summaries.Items {
+		objs = append(objs, &summaries.Items[i])
+	}
+	remaining, err := r.deleteEach(ctx, objs)
+	if err != nil || len(remaining) == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("waiting for the dry-run summary Works in %s to be deleted", namespace), nil
+}
+
+// deleteEach deletes objs and returns them as namespace/name, since they are still present
+// until their deletes finish.
+func (r *DryRunReconciler) deleteEach(ctx context.Context, objs []client.Object) ([]string, error) {
+	var remaining []string
+	for _, obj := range objs {
+		if err := r.deleteIfPresent(ctx, obj); err != nil {
+			return nil, err
+		}
+		remaining = append(remaining, obj.GetNamespace()+"/"+obj.GetName())
+	}
+	return remaining, nil
 }
 
 // deleteLiveRequestAccess deletes this DryRun's live-request Roles and RoleBindings outside
@@ -374,23 +417,16 @@ func (r *DryRunReconciler) deleteLiveRequestAccess(
 
 	var objs []client.Object
 	for i := range bindings.Items {
-		objs = append(objs, &bindings.Items[i])
+		if bindings.Items[i].Namespace != keepNamespace {
+			objs = append(objs, &bindings.Items[i])
+		}
 	}
 	for i := range roles.Items {
-		objs = append(objs, &roles.Items[i])
-	}
-
-	var remaining []string
-	for _, obj := range objs {
-		if obj.GetNamespace() == keepNamespace {
-			continue
+		if roles.Items[i].Namespace != keepNamespace {
+			objs = append(objs, &roles.Items[i])
 		}
-		if err := r.deleteIfPresent(ctx, obj); err != nil {
-			return nil, err
-		}
-		remaining = append(remaining, obj.GetNamespace()+"/"+obj.GetName())
 	}
-	return remaining, nil
+	return r.deleteEach(ctx, objs)
 }
 
 func (r *DryRunReconciler) deleteIfPresent(ctx context.Context, obj client.Object) error {
@@ -440,10 +476,8 @@ func (r *DryRunReconciler) promiseUsedByRequest(
 	return promiseUsedByRequest, nil
 }
 
-func (r *DryRunReconciler) ensureDryRunBinding(
-	ctx context.Context,
-	promiseName, requestName, requestNamespace, version string,
-) (bool, error) {
+func (r *DryRunReconciler) ensureDryRunBinding(ctx context.Context, target *dryRunTarget) (bool, error) {
+	promiseName, requestName, requestNamespace := target.promise.Name, target.request.Name, target.request.Namespace
 	binding := &v1alpha1.ResourceBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      dryRunBindingName(requestName, promiseName),
@@ -461,7 +495,7 @@ func (r *DryRunReconciler) ensureDryRunBinding(
 		}
 		binding.SetLabels(bindingLabels)
 		binding.Spec = v1alpha1.ResourceBindingSpec{
-			Version:    version,
+			Version:    target.version,
 			PromiseRef: v1alpha1.PromiseRef{Name: promiseName},
 			ResourceRef: v1alpha1.ResourceRef{
 				Name:      requestName,
@@ -486,19 +520,14 @@ func (r *DryRunReconciler) ensureLiveRequestAccess(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	versionedPromise *v1alpha1.Promise,
-	version, requestNamespace string,
+	target *dryRunTarget,
 ) error {
-	liveName := dryRun.Spec.ResourceRequestRef.Name
-	liveNamespace := liveRequestNamespace(dryRun)
+	liveName, liveNamespace := target.liveRequest.Name, target.liveRequest.Namespace
 
 	var subjects []rbacv1.Subject
-	gvk, crd, err := versionedPromise.GetAPI()
-	if err != nil {
-		return err
-	}
-	if liveName != "" && liveNamespace != requestNamespace {
-		subjects, err = dryRunPipelineSubjects(logger, versionedPromise, version, gvk, requestNamespace)
+	if liveName != "" && liveNamespace != target.request.Namespace {
+		var err error
+		subjects, err = dryRunPipelineSubjects(logger, target)
 		if err != nil {
 			return err
 		}
@@ -515,17 +544,17 @@ func (r *DryRunReconciler) ensureLiveRequestAccess(
 	}
 
 	objLabels := labels.Merge(dryRunOwnerLabels(dryRun), map[string]string{
-		v1alpha1.PromiseNameLabel: versionedPromise.GetName(),
+		v1alpha1.PromiseNameLabel: target.promise.GetName(),
 	})
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: liveRequestAccessRBACName(dryRun), Namespace: liveNamespace}}
-	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		if role.ResourceVersion != "" && !ownedByDryRun(role, dryRun) {
 			return fmt.Errorf("role %s/%s belongs to another dry run", role.Namespace, role.Name)
 		}
 		role.Labels = labels.Merge(role.Labels, objLabels)
 		role.Rules = []rbacv1.PolicyRule{{
-			APIGroups:     []string{gvk.Group},
-			Resources:     []string{crd.Spec.Names.Plural},
+			APIGroups:     []string{target.gvk.Group},
+			Resources:     []string{target.crd.Spec.Names.Plural},
 			Verbs:         []string{"get"},
 			ResourceNames: []string{liveName},
 		}}
@@ -560,25 +589,22 @@ func (r *DryRunReconciler) ensureLiveRequestAccess(
 // dryRunPipelineSubjects returns the ServiceAccounts the DryRun's resource configure and delete
 // pipelines run as, named the way the pipeline factory names them. Delete pipelines read the
 // live request too, when the throwaway request is deleted.
-func dryRunPipelineSubjects(
-	logger logr.Logger, versionedPromise *v1alpha1.Promise, version string,
-	gvk *schema.GroupVersionKind, requestNamespace string,
-) ([]rbacv1.Subject, error) {
-	pipelines, err := v1alpha1.NewPipelinesMap(versionedPromise, logger)
+func dryRunPipelineSubjects(logger logr.Logger, target *dryRunTarget) ([]rbacv1.Subject, error) {
+	pipelines, err := v1alpha1.NewPipelinesMap(target.promise, logger)
 	if err != nil {
 		return nil, err
 	}
 
 	request := &unstructured.Unstructured{}
-	request.SetGroupVersionKind(*gvk)
-	request.SetNamespace(requestNamespace)
+	request.SetGroupVersionKind(*target.gvk)
+	request.SetNamespace(target.request.Namespace)
 	request.SetLabels(map[string]string{v1alpha1.DryRunLabel: "true"})
 
 	var subjects []rbacv1.Subject
 	seen := map[rbacv1.Subject]bool{}
 	for _, action := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
 		for _, pipeline := range pipelines[v1alpha1.WorkflowTypeResource][action] {
-			factory := pipeline.ForResource(versionedPromise, version, action, request, true)
+			factory := pipeline.ForResource(target.promise, target.version, action, request, true)
 			subject := rbacv1.Subject{
 				Kind:      rbacv1.ServiceAccountKind,
 				Name:      factory.ServiceAccountName(),
@@ -596,17 +622,16 @@ func dryRunPipelineSubjects(
 func (r *DryRunReconciler) ensureDryRunRequest(
 	ctx context.Context,
 	dryRun *v1alpha1.DryRun,
-	gvk *schema.GroupVersionKind,
-	requestName, requestNamespace string,
+	target *dryRunTarget,
 ) error {
 	rrObj := &unstructured.Unstructured{}
-	rrObj.SetGroupVersionKind(*gvk)
-	rrObj.SetName(requestName)
-	rrObj.SetNamespace(requestNamespace)
+	rrObj.SetGroupVersionKind(*target.gvk)
+	rrObj.SetName(target.request.Name)
+	rrObj.SetNamespace(target.request.Namespace)
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, rrObj, func() error {
 		if rrObj.GetResourceVersion() != "" && !ownedByDryRun(rrObj, dryRun) {
-			return fmt.Errorf("request %s/%s belongs to another dry run", requestNamespace, requestName)
+			return fmt.Errorf("request %s belongs to another dry run", target.request)
 		}
 		existing := rrObj.GetLabels()
 		if existing == nil {
@@ -620,18 +645,13 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 
 		// Annotate with real resource coordinates so the reader can fetch it
 		// and give the pipeline correct metadata (name, namespace, labels, etc.).
-		ref := dryRun.Spec.ResourceRequestRef
-		if ref.Name != "" {
+		if target.liveRequest.Name != "" {
 			annotations := rrObj.GetAnnotations()
 			if annotations == nil {
 				annotations = map[string]string{}
 			}
-			realNamespace := ref.Namespace
-			if realNamespace == "" {
-				realNamespace = dryRun.Namespace
-			}
-			annotations[v1alpha1.DryRunResourceNameAnnotation] = ref.Name
-			annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = realNamespace
+			annotations[v1alpha1.DryRunResourceNameAnnotation] = target.liveRequest.Name
+			annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = target.liveRequest.Namespace
 			rrObj.SetAnnotations(annotations)
 		}
 
@@ -651,12 +671,11 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 // requests it emits. Kratix has no other way to tell a component request apart
 // from an ordinary workload, so this label is the whole contract.
 func (r *DryRunReconciler) componentRequests(
-	ctx context.Context,
-	promise *v1alpha1.Promise,
-	requestName, requestNamespace string,
+	ctx context.Context, target *dryRunTarget,
 ) ([]*unstructured.Unstructured, error) {
 	workList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, requestName, requestNamespace, true)); err != nil {
+	if err := r.Client.List(ctx, workList,
+		requestWorksListOptions(target.promise, target.request.Name, target.request.Namespace, true)); err != nil {
 		return nil, err
 	}
 
@@ -701,11 +720,11 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	promise *v1alpha1.Promise,
-	requestName, requestNamespace, namespace string,
+	target *dryRunTarget,
+	namespace string,
 ) (componentDryRunResult, error) {
 	result := componentDryRunResult{}
-	requests, err := r.componentRequests(ctx, promise, requestName, requestNamespace)
+	requests, err := r.componentRequests(ctx, target)
 	if err != nil {
 		return result, err
 	}
@@ -906,26 +925,21 @@ func sortedKeys(m map[string]string) []string {
 // liveWorksByPipeline returns the Works of the live request the DryRun compares against,
 // keyed by pipeline name. It is empty when there is no live request.
 func (r *DryRunReconciler) liveWorksByPipeline(
-	ctx context.Context, dryRun *v1alpha1.DryRun, promise *v1alpha1.Promise,
+	ctx context.Context, promise *v1alpha1.Promise, live types.NamespacedName,
 ) (map[string]*v1alpha1.Work, error) {
 	worksByPipeline := map[string]*v1alpha1.Work{}
-	ref := dryRun.Spec.ResourceRequestRef
-	if ref.Name == "" {
+	if live.Name == "" {
 		return worksByPipeline, nil
 	}
-	liveNS := ref.Namespace
-	if liveNS == "" {
-		liveNS = dryRun.Namespace
-	}
-	promiseUsedByRequest, err := r.promiseUsedByRequest(ctx, promise, ref.Name, liveNS)
+	promiseUsedByRequest, err := r.promiseUsedByRequest(ctx, promise, live.Name, live.Namespace)
 	if err != nil {
-		return nil, fmt.Errorf("resolving promise revision for request %s/%s: %w", liveNS, ref.Name, err)
+		return nil, fmt.Errorf("resolving promise revision for request %s: %w", live, err)
 	}
 	if promiseUsedByRequest == nil {
 		return worksByPipeline, nil
 	}
 	liveWorkList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promiseUsedByRequest, ref.Name, liveNS, false)); err != nil {
+	if err := r.Client.List(ctx, liveWorkList, requestWorksListOptions(promiseUsedByRequest, live.Name, live.Namespace, false)); err != nil {
 		return nil, err
 	}
 	for i := range liveWorkList.Items {
@@ -939,18 +953,20 @@ func (r *DryRunReconciler) writeSummary(
 	ctx context.Context,
 	logger logr.Logger,
 	dryRun *v1alpha1.DryRun,
-	promise, versionedPromise *v1alpha1.Promise,
-	requestName, requestNamespace, namespace string,
+	promise *v1alpha1.Promise,
+	target *dryRunTarget,
+	namespace string,
 	children []v1alpha1.DryRun,
 	unsupported []v1alpha1.DryRunComponentStatus,
 ) error {
 	promiseName := promise.GetName()
+	requestName := target.request.Name
 	dryWorkList := &v1alpha1.WorkList{}
-	if err := r.Client.List(ctx, dryWorkList, requestWorksListOptions(versionedPromise, requestName, requestNamespace, true)); err != nil {
+	if err := r.Client.List(ctx, dryWorkList, requestWorksListOptions(target.promise, requestName, target.request.Namespace, true)); err != nil {
 		return err
 	}
 
-	liveWorksByPipeline, err := r.liveWorksByPipeline(ctx, dryRun, promise)
+	liveWorksByPipeline, err := r.liveWorksByPipeline(ctx, promise, target.liveRequest)
 	if err != nil {
 		return err
 	}
