@@ -17,14 +17,15 @@ import (
 )
 
 // The dryRun feature flag is set suite-wide in assets/kratix-config.yaml. The specs
-// share namespaces, a Destination and two Promises, so they run in order on one process.
+// share namespaces, two Destinations and two Promises, so they run in order on one process.
 var _ = Describe("DryRun", Ordered, ContinueOnFailure, func() {
 	const (
-		assetsPath      = "assets/dry-run"
-		destinationName = "dryrun-test"
-		teamNs          = "dryrun-team"
-		liveNs          = "dryrun-live"
-		dryNs           = "dryrun-dry"
+		assetsPath          = "assets/dry-run"
+		destinationName     = "dryrun-test"
+		liveDestinationName = "dryrun-test-live"
+		teamNs              = "dryrun-team"
+		liveNs              = "dryrun-live"
+		dryNs               = "dryrun-dry"
 
 		defaultPromise = "drydefault"
 		defaultPlural  = "drydefaults"
@@ -164,8 +165,8 @@ var _ = Describe("DryRun", Ordered, ContinueOnFailure, func() {
 			platform.KubectlAllowFail("get", "--all-namespaces", "works", "-l", "kratix.io/promise-name="+promiseName,
 				"-o=jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{\"\\n\"}{.metadata.labels}{\"\\n\"}{.status}{\"\\n\\n\"}{end}")
 		}
-		platform.KubectlAllowFail("get", "destination", destinationName, "-o=yaml")
-		printControllerLogsMentioning(defaultPromise, pipesPromise, destinationName)
+		platform.KubectlAllowFail("get", "destination", destinationName, liveDestinationName, "-o=yaml")
+		printControllerLogsMentioning(defaultPromise, pipesPromise, destinationName, liveDestinationName)
 	})
 
 	AfterAll(func() {
@@ -175,6 +176,7 @@ var _ = Describe("DryRun", Ordered, ContinueOnFailure, func() {
 		platform.EventuallyKubectlDelete("promise", defaultPromise)
 		platform.EventuallyKubectlDelete("promise", pipesPromise)
 		platform.EventuallyKubectlDelete("destination", destinationName)
+		platform.EventuallyKubectlDelete("destination", liveDestinationName)
 		platform.EventuallyKubectlDelete("namespace", teamNs, liveNs, dryNs)
 	})
 
