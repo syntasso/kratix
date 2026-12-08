@@ -1344,6 +1344,51 @@ var _ = Describe("Workflow Reconciler", func() {
 					Expect(works.Items).To(ContainElement(HaveField("Name", otherRequestWork.Name)))
 				})
 			})
+
+			When("the request lives in the pipeline namespace beside its dry-run summary Work", func() {
+				var removedPipelineWork, summaryWork *v1alpha1.Work
+
+				BeforeEach(func() {
+					rr = rr.DeepCopy()
+					rr.SetName("request-in-pipeline-namespace")
+					rr.SetNamespace(pipelineNamespace)
+					rr.SetResourceVersion("")
+					Expect(fakeK8sClient.Create(ctx, rr)).To(Succeed())
+
+					createResourceWork(rr, "pipeline-1")
+					removedPipelineWork = createResourceWork(rr, "pipeline-2")
+
+					summaryWork = &v1alpha1.Work{}
+					summaryWork.Name = "request-dry-run-summary"
+					summaryWork.Namespace = pipelineNamespace
+					summaryWork.Spec.PromiseName = promise.Name
+					summaryWork.Spec.ResourceName = rr.GetName()
+					summaryWork.Labels = map[string]string{
+						v1alpha1.PromiseNameLabel:   promise.Name,
+						v1alpha1.ResourceNameLabel:  rr.GetName(),
+						v1alpha1.WorkTypeLabel:      v1alpha1.WorkTypeResource,
+						v1alpha1.DryRunLabel:        "true",
+						v1alpha1.DryRunSummaryLabel: "true",
+					}
+					Expect(fakeK8sClient.Create(ctx, summaryWork)).To(Succeed())
+
+					remaining := resourcePipelines(pipelines[:1])
+					setParentPipelinesSucceeded(rr, remaining, 1)
+					Expect(fakeK8sClient.Create(ctx, remaining[0].Job)).To(Succeed())
+					markJobInNamespaceAs(batchv1.JobComplete, pipelineNamespace, remaining[0].Job.Name)
+
+					opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, rr, remaining, "resource", 5, pipelineNamespace)
+					_, err := workflow.ReconcileConfigure(opts)
+					Expect(err).NotTo(HaveOccurred())
+				})
+
+				It("deletes the removed pipeline's Work but keeps the summary Work", func() {
+					works := v1alpha1.WorkList{}
+					Expect(fakeK8sClient.List(ctx, &works, client.InNamespace(pipelineNamespace))).To(Succeed())
+					Expect(works.Items).NotTo(ContainElement(HaveField("Name", removedPipelineWork.Name)))
+					Expect(works.Items).To(ContainElement(HaveField("Name", summaryWork.Name)))
+				})
+			})
 		})
 
 		When("the first pipeline's only Work is a dry run", func() {
