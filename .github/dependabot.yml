@@ -42,5 +42,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Wait 3 days after a release before opening the PR, so a release that turns
+    # out to be malicious is almost always pulled before we see it.
+    # Security updates skip the wait.
+    cooldown:
+      default-days: 3
     # No grouping — individual PRs per action allow the auto-merge workflow
     # to safely merge each SHA update independently after CI passes.
