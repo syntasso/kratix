@@ -177,3 +177,12 @@ func withTrace(logger logr.Logger, reconcileFunc func() (ctrl.Result, error)) (r
 
 	return reconcileFunc()
 }
+
+// namespaceOrSystem returns ns, or the Kratix system namespace for a cluster-scoped
+// object, which has none.
+func namespaceOrSystem(ns string) string {
+	if ns == "" {
+		return v1alpha1.SystemNamespace
+	}
+	return ns
+}

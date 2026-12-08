@@ -543,6 +543,11 @@ func cleanup(opts Opts) error {
 		return err
 	}
 	for _, work := range allPipelineWorks {
+		// Dry-run summaries are written outside any pipeline, so they are
+		// never a removed pipeline's leftover.
+		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
+			continue
+		}
 		workPipelineName := work.GetLabels()[v1alpha1.PipelineNameLabel]
 		if !pipelineNames[workPipelineName] {
 			logging.Debug(opts.logger, "deleting old work", "work", work.GetName(), "objectName", opts.parentObject.GetName(), "workType", work.Labels[v1alpha1.WorkTypeLabel])

@@ -275,9 +275,10 @@ func (p *Pipeline) ForPromise(promise *Promise, action Action) *PipelineFactory 
 	}
 }
 
-// ForResource defines the PipelineFactory fields for a Resource.
+// ForResource defines the PipelineFactory fields for a Resource. dryRun places the pipeline
+// where dry runs go; it is false for a request labelled as a dry run while the dry-run feature is off.
 func (p *Pipeline) ForResource(
-	promise *Promise, promiseVersion string, action Action, resourceRequest *unstructured.Unstructured,
+	promise *Promise, promiseVersion string, action Action, resourceRequest *unstructured.Unstructured, dryRun bool,
 ) *PipelineFactory {
 	_, crd, _ := promise.GetAPI()
 	var clusterScoped bool
@@ -295,7 +296,8 @@ func (p *Pipeline) ForResource(
 		PromiseVersion:   promiseVersion,
 		Pipeline:         p,
 		ResourceRequest:  resourceRequest,
-		Namespace:        promise.ResourceWorkflowNamespace(resourceRequest.GetNamespace()),
+		Namespace:        promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), dryRun),
+		DryRun:           dryRun,
 		ResourceWorkflow: true,
 		WorkflowType:     WorkflowTypeResource,
 		WorkflowAction:   action,

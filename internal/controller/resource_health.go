@@ -55,14 +55,6 @@ func reconcileExpectedHealth(
 	return changed, nil
 }
 
-func resourceWorksNamespaceAndLabels(promise *v1alpha1.Promise, rr *unstructured.Unstructured) (string, map[string]string) {
-	namespace, resourceNamespace := promise.ResourceWorkflowNamespace(rr.GetNamespace()), ""
-	if promise.ResourceWorkflowNamespaceSet() {
-		resourceNamespace = rr.GetNamespace()
-	}
-	return namespace, resourceutil.GetWorkLabels(promise.GetName(), rr.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource)
-}
-
 // expectedHealthRecords counts the records a resource should receive at expectedVersion:
 // per workload group, its HealthDefinitions times the destinations it is placed on.
 func expectedHealthRecords(

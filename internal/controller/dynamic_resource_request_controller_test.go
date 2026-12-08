@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega/gstruct"
 	"github.com/syntasso/kratix/internal/controller"
 	"github.com/syntasso/kratix/internal/ptr"
+	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/objectutil"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
@@ -729,16 +730,47 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					configureResource()
 					ownWork = pipelineWork("own-work", resReq.GetNamespace())
 					otherWork = pipelineWork("other-namespace-work", "team-b")
-					deleteResource()
 				})
 
-				It("runs the delete pipeline in the pipeline namespace", func() {
-					Expect(deleteJobNamespace()).To(Equal(pipelineNamespace))
+				When("the request is deleted", func() {
+					BeforeEach(func() {
+						deleteResource()
+					})
+
+					It("runs the delete pipeline in the pipeline namespace", func() {
+						Expect(deleteJobNamespace()).To(Equal(pipelineNamespace))
+					})
+
+					It("deletes only its own Works", func() {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+					})
 				})
 
-				It("deletes only its own Works", func() {
-					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
-					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+				When("the request is labelled as a dry run and then deleted", func() {
+					labelAndDelete := func() {
+						GinkgoHelper()
+						Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+						resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+						Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+						deleteResource()
+					}
+
+					When("the dry-run feature is on", func() {
+						BeforeEach(func() {
+							reconciler.DryRunEnabled = true
+							labelAndDelete()
+						})
+
+						It("runs the delete pipeline in the request namespace, as dry runs do", func() {
+							Expect(deleteJobNamespace()).To(Equal(resReq.GetNamespace()))
+						})
+
+						It("still deletes its live Works from the pipeline namespace, and only its own", func() {
+							Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+							Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+						})
+					})
 				})
 			})
 		}
@@ -1074,34 +1106,51 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 
 		for _, field := range resourcePipelineNamespaceFields {
-			When("the promise runs its resource workflows in a pipeline namespace via "+field.name, func() {
-				const pipelineNamespace = "team-a"
-
+			When("the promise runs its live resource workflows in a pipeline namespace via "+field.name, func() {
 				BeforeEach(func() {
-					field.set(promise, pipelineNamespace)
+					field.set(promise, "team-a")
 					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 					createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 				})
 
-				It("removes the request's dry-run Works from the pipeline namespace", func() {
-					work := dryRunWork("dry-run-work", pipelineNamespace,
-						map[string]string{v1alpha1.ResourceNamespaceLabel: resReq.GetNamespace()})
+				It("removes the request's dry-run Works from the request namespace, where dry runs write them", func() {
+					work := dryRunWork("dry-run-work", resReq.GetNamespace(), nil)
 
 					reconcileResource()
 
 					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
 				})
-
-				It("keeps the dry-run Works of a same-named request in another namespace", func() {
-					work := dryRunWork("other-namespace-dry-run-work", pipelineNamespace,
-						map[string]string{v1alpha1.ResourceNamespaceLabel: "team-b"})
-
-					reconcileResource()
-
-					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(Succeed())
-				})
 			})
 		}
+
+		When("the promise runs its dry-run resource workflows in a dry-run pipeline namespace", func() {
+			const dryRunNamespace = "dry-runs"
+
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "team-a"
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRunNamespace}
+				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+			})
+
+			It("removes the request's dry-run Works from the dry-run pipeline namespace", func() {
+				work := dryRunWork("dry-run-work", dryRunNamespace,
+					map[string]string{v1alpha1.ResourceNamespaceLabel: resReq.GetNamespace()})
+
+				reconcileResource()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+			})
+
+			It("keeps the dry-run Works of a same-named request in another namespace", func() {
+				work := dryRunWork("other-namespace-dry-run-work", dryRunNamespace,
+					map[string]string{v1alpha1.ResourceNamespaceLabel: "team-b"})
+
+				reconcileResource()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(Succeed())
+			})
+		})
 
 		When("only the Promise workflows run in a pipeline namespace", func() {
 			BeforeEach(func() {
@@ -1117,6 +1166,248 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
 			})
+		})
+	})
+
+	Describe("dry-run summary", func() {
+		createDiffWork := func(namespace string, workLabels map[string]string) {
+			GinkgoHelper()
+			diff, err := compression.CompressContent([]byte("**1 added**\n"))
+			Expect(err).NotTo(HaveOccurred())
+			workLabels[v1alpha1.DryRunLabel] = "true"
+			Expect(fakeK8sClient.Create(ctx, &v1alpha1.Work{
+				ObjectMeta: metav1.ObjectMeta{Name: "dry-run-work", Namespace: namespace, Labels: workLabels},
+				Spec: v1alpha1.WorkSpec{WorkloadGroups: []v1alpha1.WorkloadGroup{{
+					Workloads: []v1alpha1.Workload{{Filepath: "kratix-diff.md", Content: string(diff)}},
+				}}},
+			})).To(Succeed())
+		}
+
+		expectSummaryWithDiff := func() {
+			GinkgoHelper()
+			Expect(controller.EnsureDryRunSummary(ctx, reconciler, resReq, promise)).To(Succeed())
+
+			summaryWork := &v1alpha1.Work{}
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
+				Name:      objectutil.GenerateDeterministicObjectName(promise.GetName() + "-" + resReq.GetName() + "-dry-run-summary"),
+				Namespace: resReq.GetNamespace(),
+			}, summaryWork)).To(Succeed())
+			summary, err := compression.DecompressContent(
+				[]byte(summaryWork.Spec.WorkloadGroups[0].Workloads[0].Content))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(summary)).To(ContainSubstring("**1 added**"))
+		}
+
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its live resource workflows in a pipeline namespace via "+field.name, func() {
+				It("collects the diffs from the dry-run Works in the request namespace", func() {
+					field.set(promise, "pipelines")
+					createDiffWork(resReq.GetNamespace(), resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), "",
+						"configure", v1alpha1.WorkTypeResource))
+
+					expectSummaryWithDiff()
+				})
+			})
+		}
+
+		When("the promise runs its dry-run resource workflows in a dry-run pipeline namespace", func() {
+			It("collects the diffs from the dry-run Works in the dry-run pipeline namespace", func() {
+				const dryRunNamespace = "dry-runs"
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRunNamespace}
+				createDiffWork(dryRunNamespace, resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resReq.GetNamespace(),
+					"configure", v1alpha1.WorkTypeResource))
+
+				expectSummaryWithDiff()
+			})
+		})
+	})
+
+	Describe("dry-run requests", func() {
+		const dryRunNamespace = "dry-runs"
+
+		setDryRunPipelineNamespace := func(namespace string) {
+			promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: namespace}
+		}
+
+		updatePromise := func() {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+		}
+
+		BeforeEach(func() {
+			reconciler.DryRunEnabled = true
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+		})
+
+		Describe("the configure pipeline", func() {
+			configureJobNamespace := func() string {
+				GinkgoHelper()
+				updatePromise()
+				_, err := t.reconcileUntilCompletion(reconciler, resReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
+				jobNamespace := reconcileConfigureOptsArg.Resources[0].Job.GetNamespace()
+				Expect(reconcileConfigureOptsArg.Namespace()).To(Equal(jobNamespace), "the configure Job is looked up where it runs")
+				return jobNamespace
+			}
+
+			It("runs in the dry-run pipeline namespace when it is set", func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				setDryRunPipelineNamespace(dryRunNamespace)
+				Expect(configureJobNamespace()).To(Equal(dryRunNamespace))
+			})
+
+			It("tells every container it is a dry run", func() {
+				configureJobNamespace()
+				Expect(jobContainers(reconcileConfigureOptsArg.Resources[0].Job)).To(HaveEach(HaveField("Env",
+					ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
+			})
+
+			for _, field := range resourcePipelineNamespaceFields {
+				It("runs in the request namespace when only "+field.name+" is set", func() {
+					field.set(promise, "pipelines")
+					Expect(configureJobNamespace()).To(Equal(resReq.GetNamespace()))
+				})
+			}
+		})
+
+		When("the promise sets a dry-run pipeline namespace", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				setDryRunPipelineNamespace(dryRunNamespace)
+			})
+
+			createWork := func(name, resourceNamespace, readyMessage string) *v1alpha1.Work {
+				GinkgoHelper()
+				work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: dryRunNamespace,
+					Labels: map[string]string{
+						v1alpha1.PromiseNameLabel:       promise.GetName(),
+						v1alpha1.ResourceNameLabel:      resReq.GetName(),
+						v1alpha1.WorkTypeLabel:          v1alpha1.WorkTypeResource,
+						v1alpha1.ResourceNamespaceLabel: resourceNamespace,
+						v1alpha1.PipelineNameLabel:      "configure",
+						v1alpha1.DryRunLabel:            "true",
+					},
+				}}
+				Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+				work.Status.Conditions = []metav1.Condition{{
+					Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: readyMessage, LastTransitionTime: metav1.Now(),
+				}}
+				Expect(fakeK8sClient.Status().Update(ctx, work)).To(Succeed())
+				return work
+			}
+
+			worksSucceeded := func() *clusterv1.Condition {
+				GinkgoHelper()
+				setReconcileConfigureWorkflowToReturnFinished()
+				_, err := t.reconcileUntilCompletion(reconciler, resReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+				condition := resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition)
+				Expect(condition).NotTo(BeNil())
+				return condition
+			}
+
+			It("reports the status of its Works in the dry-run pipeline namespace", func() {
+				updatePromise()
+				createWork("dry-run-work", resReq.GetNamespace(), "Pending")
+
+				condition := worksSucceeded()
+				Expect(condition.Reason).To(Equal("WorksPending"))
+				Expect(condition.Message).To(ContainSubstring("dry-run-work"))
+			})
+
+			It("ignores the Works of a same-named request in another namespace", func() {
+				updatePromise()
+				createWork("other-namespace-work", "team-b", "Pending")
+
+				Expect(worksSucceeded().Message).NotTo(ContainSubstring("other-namespace-work"))
+			})
+
+			When("the request is deleted", func() {
+				var ownWork *v1alpha1.Work
+
+				BeforeEach(func() {
+					deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+					deletePipeline.SetName("delete-pipeline")
+					promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
+					updatePromise()
+
+					setReconcileConfigureWorkflowToReturnFinished()
+					_, err := t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+					ownWork = createWork("dry-run-work", resReq.GetNamespace(), "Ready")
+
+					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+					setReconcileDeleteWorkflowToReturnFinished(resReq)
+					_, err = t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+				})
+
+				It("runs the delete pipeline as a dry run in the dry-run pipeline namespace", func() {
+					Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+					job := reconcileDeleteOptsArg.Resources[0].Job
+					Expect(job.GetNamespace()).To(Equal(dryRunNamespace))
+					Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(dryRunNamespace), "the delete Job is looked up where it runs")
+					Expect(jobContainers(job)).To(HaveEach(HaveField("Env",
+						ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
+				})
+
+				It("removes its Works from the dry-run pipeline namespace", func() {
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+				})
+			})
+		})
+	})
+
+	Describe("requests labelled as a dry run while the dry-run feature is off", func() {
+		BeforeEach(func() {
+			deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+			deletePipeline.SetName("delete-pipeline")
+			promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+			// The fake client stores an unset status as null, which conditions cannot be set on.
+			resReq.Object["status"] = map[string]any{}
+			Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
+
+			reconcileConfigureOptsArg = workflow.Opts{}
+			reconcileDeleteOptsArg = workflow.Opts{}
+		})
+
+		It("runs no pipeline and marks the request as paused", func() {
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconcileConfigureOptsArg.Resources).To(BeEmpty())
+			verifyPauseReconciliationStatus(resReq, resReqNameNamespace)
+			Expect(eventRecorder.Events).To(Receive(ContainSubstring("the dryRun feature flag is off")))
+		})
+
+		It("runs no delete pipeline and keeps its finalizers when it is deleted", func() {
+			finalizers := []string{"kratix.io/work-cleanup", "kratix.io/workflows-cleanup", "kratix.io/delete-workflows", "kratix.io/resource-binding-cleanup"}
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetFinalizers(finalizers)
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconcileDeleteOptsArg.Resources).To(BeEmpty())
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			Expect(resReq.GetFinalizers()).To(ConsistOf(finalizers))
 		})
 	})
 
@@ -3881,4 +4172,9 @@ func getResourceBinding(promiseName string, resource types.NamespacedName) *v1al
 	bindingList := listBindings(promiseName, resource)
 	Expect(bindingList.Items).To(HaveLen(1), "found multiple resource bindings, expecting one")
 	return &bindingList.Items[0]
+}
+
+func jobContainers(job *batchv1.Job) []v1.Container {
+	podSpec := job.Spec.Template.Spec
+	return append(append([]v1.Container{}, podSpec.InitContainers...), podSpec.Containers...)
 }

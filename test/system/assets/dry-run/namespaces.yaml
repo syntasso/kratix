@@ -1,0 +1,17 @@
+# Requests and DryRuns live in dryrun-team. Live pipelines run in dryrun-live and,
+# for the drypipes Promise, dry-run pipelines in dryrun-dry, so each lookup can
+# only pass in one place.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dryrun-team
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dryrun-live
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dryrun-dry
