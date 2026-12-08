@@ -297,7 +297,7 @@ func (p *Pipeline) ForResource(
 		Pipeline:         p,
 		ResourceRequest:  resourceRequest,
 		Namespace:        promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), dryRun),
-		PlacedAsDryRun:   dryRun,
+		DryRun:           dryRun,
 		ResourceWorkflow: true,
 		WorkflowType:     WorkflowTypeResource,
 		WorkflowAction:   action,

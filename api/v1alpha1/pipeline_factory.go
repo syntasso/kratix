@@ -32,9 +32,9 @@ type PipelineFactory struct {
 	WorkflowType     Type
 	ClusterScoped    bool
 	CRDPlural        string
-	// PlacedAsDryRun decides where the pipeline runs. It can differ from IsDryRun: a request labelled
-	// as a dry run while the dry-run feature is off keeps the live placement.
-	PlacedAsDryRun bool
+	// DryRun is decided by the caller, not read from the request's dry-run label, because the label
+	// only counts when the dry-run feature is on.
+	DryRun bool
 }
 
 func (p *PipelineFactory) promiseVersion() string {
@@ -88,12 +88,6 @@ func (p *PipelineFactory) Resources(jobEnv []corev1.EnvVar) (PipelineJobResource
 			ClusterRoleBindings: clusterRoleBindings,
 		},
 	}, nil
-}
-
-func (p *PipelineFactory) IsDryRun() bool {
-	return p.ResourceWorkflow &&
-		p.ResourceRequest != nil &&
-		IsDryRunRequest(p.ResourceRequest)
 }
 
 func (p *PipelineFactory) ServiceAccountName() string {
@@ -214,7 +208,7 @@ func (p *PipelineFactory) defaultEnvVars() []corev1.EnvVar {
 		{Name: KratixCrdPlural, Value: p.CRDPlural},
 		{Name: KratixClusterScoped, Value: strconv.FormatBool(p.ClusterScoped)},
 	}
-	if p.IsDryRun() {
+	if p.DryRun {
 		envVars = append(envVars, corev1.EnvVar{Name: KratixDryRunEnvVar, Value: "true"})
 	}
 	return envVars
@@ -257,7 +251,7 @@ func (p *PipelineFactory) workCreatorContainer() corev1.Container {
 		args = append(args, "--resource-name", p.ResourceRequest.GetName())
 	}
 
-	if p.ResourceWorkflow && p.Promise.ResourceWorkflowNamespaceSetFor(p.PlacedAsDryRun) {
+	if p.ResourceWorkflow && p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 		args = append(args, "--resource-namespace", p.ResourceRequest.GetNamespace())
 	}
 
@@ -279,7 +273,7 @@ func (p *PipelineFactory) workCreatorContainer() corev1.Container {
 			},
 		},
 	}
-	if p.IsDryRun() {
+	if p.DryRun {
 		env = append(env, corev1.EnvVar{Name: KratixDryRunEnvVar, Value: "true"})
 	}
 
@@ -472,7 +466,7 @@ func (p *PipelineFactory) pipelineJobName() string {
 
 	if p.ResourceWorkflow {
 		name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetName())
-		if p.Promise.ResourceWorkflowNamespaceSetFor(p.PlacedAsDryRun) {
+		if p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 			name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetNamespace())
 		}
 	}
@@ -489,7 +483,7 @@ func (p *PipelineFactory) pipelineJobLabels(requestSHA string) map[string]string
 	ls = labels.Merge(ls, managedByKratixLabel())
 	if p.ResourceWorkflow {
 		ls = labels.Merge(ls, resourceNameLabel(p.ResourceRequest.GetName()))
-		if p.Promise.ResourceWorkflowNamespaceSetFor(p.PlacedAsDryRun) {
+		if p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 			ls = labels.Merge(ls, resourceNamespaceLabel(p.ResourceRequest.GetNamespace()))
 		}
 	}
@@ -539,10 +533,9 @@ func (p *PipelineFactory) getObjAndHash() (*unstructured.Unstructured, string, e
 		return nil, "", err
 	}
 
-	// Include dry-run state so that toggling the label forces a new Job,
-	// ensuring the pipeline runs in the correct mode.
+	// Switching between dry run and live must start a new Job, even when the request's spec is unchanged.
 	dryRunSuffix := ""
-	if p.IsDryRun() {
+	if p.DryRun {
 		dryRunSuffix = "-dry-run"
 	}
 
@@ -749,7 +742,7 @@ func (p *PipelineFactory) clusterRole() ([]rbacv1.ClusterRole, error) {
 // so each needs its own ClusterRoleBinding or they would keep replacing each other's ServiceAccount.
 func (p *PipelineFactory) requestNamespaceClusterRoleName() string {
 	name := fmt.Sprintf("%s-%s", p.ID, p.ResourceRequest.GetNamespace())
-	if p.PlacedAsDryRun {
+	if p.DryRun {
 		name += "-dry-run"
 	}
 	return name

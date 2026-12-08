@@ -458,10 +458,6 @@ func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
 	return requestNamespace
 }
 
-func IsDryRunRequest(obj metav1.Object) bool {
-	return obj.GetLabels()[DryRunLabel] == "true"
-}
-
 // ResourceWorkflowNamespaceFor returns the namespace resource workflows run in for a request
 // in requestNamespace. Dry runs ignore the live pipeline namespaces.
 func (p *Promise) ResourceWorkflowNamespaceFor(requestNamespace string, dryRun bool) string {

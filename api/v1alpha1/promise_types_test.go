@@ -152,14 +152,6 @@ var _ = Describe("Promise", func() {
 		)
 	})
 
-	Describe("IsDryRunRequest", func() {
-		It("is true only when the dry-run label is \"true\"", func() {
-			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{})).To(BeFalse())
-			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{Labels: map[string]string{platformv1alpha1.DryRunLabel: "false"}})).To(BeFalse())
-			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{Labels: map[string]string{platformv1alpha1.DryRunLabel: "true"}})).To(BeTrue())
-		})
-	})
-
 	Describe("Status", func() {
 		var statusWithCustomFields map[string]any
 

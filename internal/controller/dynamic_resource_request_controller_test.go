@@ -1276,6 +1276,12 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(configureJobNamespace()).To(Equal(dryRunNamespace))
 			})
 
+			It("tells every container it is a dry run", func() {
+				configureJobNamespace()
+				Expect(jobContainers(reconcileConfigureOptsArg.Resources[0].Job)).To(HaveEach(HaveField("Env",
+					ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
+			})
+
 			for _, field := range resourcePipelineNamespaceFields {
 				It("runs in the request namespace when only "+field.name+" is set", func() {
 					field.set(promise, "pipelines")
@@ -1365,7 +1371,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					job := reconcileDeleteOptsArg.Resources[0].Job
 					Expect(job.GetNamespace()).To(Equal(dryRunNamespace))
 					Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(dryRunNamespace), "the delete Job is looked up where it runs")
-					Expect(job.Spec.Template.Spec.InitContainers).To(HaveEach(HaveField("Env",
+					Expect(jobContainers(job)).To(HaveEach(HaveField("Env",
 						ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
 				})
 
@@ -1382,6 +1388,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		BeforeEach(func() {
 			promise.Spec.Workflows.Config.PipelineNamespace = pipelineNamespace
 			promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-runs"}
+			deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+			deletePipeline.SetName("delete-pipeline")
+			promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
 			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 
@@ -1390,7 +1399,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
 		})
 
-		It("runs the configure pipeline in the pipeline namespace", func() {
+		notToldItIsADryRun := HaveEach(HaveField("Env", Not(ContainElement(HaveField("Name", v1alpha1.KratixDryRunEnvVar)))))
+
+		It("runs the configure pipeline as a live one in the pipeline namespace", func() {
 			_, err := t.reconcileUntilCompletion(reconciler, resReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
@@ -1398,6 +1409,24 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(job.GetNamespace()).To(Equal(pipelineNamespace))
 			Expect(job.GetLabels()).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, resReq.GetNamespace()))
 			Expect(reconcileConfigureOptsArg.Namespace()).To(Equal(pipelineNamespace))
+			Expect(jobContainers(job)).To(notToldItIsADryRun)
+		})
+
+		It("runs the delete pipeline as a live one", func() {
+			setReconcileConfigureWorkflowToReturnFinished()
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+			setReconcileDeleteWorkflowToReturnFinished(resReq)
+			_, err = t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+			job := reconcileDeleteOptsArg.Resources[0].Job
+			Expect(job.GetNamespace()).To(Equal(pipelineNamespace))
+			Expect(jobContainers(job)).To(notToldItIsADryRun)
 		})
 
 		It("reports the status of its Works in the pipeline namespace", func() {
@@ -4186,4 +4215,9 @@ func getResourceBinding(promiseName string, resource types.NamespacedName) *v1al
 	bindingList := listBindings(promiseName, resource)
 	Expect(bindingList.Items).To(HaveLen(1), "found multiple resource bindings, expecting one")
 	return &bindingList.Items[0]
+}
+
+func jobContainers(job *batchv1.Job) []v1.Container {
+	podSpec := job.Spec.Template.Spec
+	return append(append([]v1.Container{}, podSpec.InitContainers...), podSpec.Containers...)
 }
