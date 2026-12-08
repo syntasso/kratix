@@ -1,0 +1,15 @@
+# Dry-run Works are only scheduled to Destinations labelled kratix.io/dry-run.
+# Without one the Work is never placed and the DryRun never completes.
+# The Promises select dryrun-test, which keeps their live Works on this Destination.
+apiVersion: platform.kratix.io/v1alpha1
+kind: Destination
+metadata:
+  name: dryrun-test
+  labels:
+    kratix.io/dry-run: "true"
+    dryrun-test: "true"
+spec:
+  path: dryrun-test
+  stateStoreRef:
+    name: default
+    kind: BucketStateStore

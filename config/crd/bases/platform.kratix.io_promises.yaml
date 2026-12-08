@@ -116,6 +116,11 @@ spec:
                         description: DryRun configures whether this Promise's resource
                           workflows can be run as a preview.
                         properties:
+                          pipelineNamespace:
+                            description: Namespace for dry-run resource workflow jobs
+                              to run in; when unset they run in the request's namespace;
+                              needs to be an existing namespace
+                            type: string
                           supported:
                             default: false
                             description: |-

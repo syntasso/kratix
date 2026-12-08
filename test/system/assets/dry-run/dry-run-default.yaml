@@ -1,0 +1,15 @@
+# Names a request that does not exist: with nothing to diff against, every file
+# reads as added.
+apiVersion: platform.kratix.io/v1alpha1
+kind: DryRun
+metadata:
+  name: new-app
+  namespace: dryrun-team
+spec:
+  promiseRef:
+    name: drydefault
+  resourceRequestRef:
+    name: not-created-yet
+    namespace: dryrun-team
+  resource:
+    value: v1

@@ -128,6 +128,8 @@ type DryRunWorkflowConfig struct {
 	// side effects while still producing its normal desired output.
 	// +kubebuilder:default=false
 	Supported bool `json:"supported,omitempty"`
+	// Namespace for dry-run resource workflow jobs to run in; when unset they run in the request's namespace; needs to be an existing namespace
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
 }
 
 // SupportsDryRun reports whether dry-run support is explicitly enabled.
@@ -456,6 +458,38 @@ func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
 	return requestNamespace
 }
 
+func IsDryRunRequest(obj metav1.Object) bool {
+	return obj.GetLabels()[DryRunLabel] == "true"
+}
+
+// ResourceWorkflowNamespaceFor returns the namespace resource workflows run in for a request
+// in requestNamespace. Dry runs ignore the live pipeline namespaces.
+func (p *Promise) ResourceWorkflowNamespaceFor(requestNamespace string, dryRun bool) string {
+	if !dryRun {
+		return p.ResourceWorkflowNamespace(requestNamespace)
+	}
+	if ns := p.dryRunPipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+// ResourceWorkflowNamespaceSetFor reports whether resource workflows for a live or dry-run
+// request run in a configured namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSetFor(dryRun bool) bool {
+	if !dryRun {
+		return p.ResourceWorkflowNamespaceSet()
+	}
+	return p.dryRunPipelineNamespace() != ""
+}
+
+func (p *Promise) dryRunPipelineNamespace() string {
+	if dryRun := p.Spec.Workflows.Config.DryRun; dryRun != nil {
+		return dryRun.PipelineNamespace
+	}
+	return ""
+}
+
 func (p *Promise) resourcePipelineNamespace() string {
 	config := p.Spec.Workflows.Config
 	if ns := config.Resource.pipelineNamespace(); ns != "" {
@@ -573,7 +607,9 @@ func (p *Promise) GetWorkloadGroupScheduling() []WorkloadGroupScheduling {
 	return workloadGroupScheduling
 }
 
-func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, logger logr.Logger) ([]PipelineJobResources, error) {
+func (p *Promise) generatePipelinesObjects(
+	workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
 	promisePipelines, err := NewPipelinesMap(p, logger)
 	if err != nil {
 		return nil, err
@@ -592,7 +628,7 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 		var factory *PipelineFactory
 		switch workflowType {
 		case WorkflowTypeResource:
-			factory = pipe.ForResource(p, promiseVersion, workflowAction, resourceRequest)
+			factory = pipe.ForResource(p, promiseVersion, workflowAction, resourceRequest, dryRun)
 		case WorkflowTypePromise:
 			factory = pipe.ForPromise(p, workflowAction)
 		}
@@ -612,11 +648,13 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 // GeneratePromisePipelines takes the version from the Promise's own label, which is
 // authoritative for Promise workflows.
 func (p *Promise) GeneratePromisePipelines(workflowAction Action, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, p.GetLabels()[PromiseVersionLabel], logger)
+	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, p.GetLabels()[PromiseVersionLabel], false, logger)
 }
 
-func (p *Promise) GenerateResourcePipelines(workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, promiseVersion, logger)
+func (p *Promise) GenerateResourcePipelines(
+	workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
+	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, promiseVersion, dryRun, logger)
 }
 
 func (p *Promise) HasPipeline(workflowType Type, workflowAction Action) bool {

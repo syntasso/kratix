@@ -123,6 +123,41 @@ var _ = Describe("Promise", func() {
 				Expect(promise.ResourceWorkflowNamespace("team-a")).To(Equal("resource-ns"))
 			})
 		})
+
+		DescribeTable("resource workflow namespace for live and dry-run requests",
+			func(shared, resource, dryRun string, dryRunRequest bool, expectedNamespace string, expectedSet bool) {
+				promise.Spec.Workflows.Config.PipelineNamespace = shared
+				if resource != "" {
+					promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: resource}
+				}
+				if dryRun != "" {
+					promise.Spec.Workflows.Config.DryRun = &platformv1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRun}
+				}
+
+				Expect(promise.ResourceWorkflowNamespaceFor("team-a", dryRunRequest)).To(Equal(expectedNamespace))
+				Expect(promise.ResourceWorkflowNamespaceSetFor(dryRunRequest)).To(Equal(expectedSet))
+			},
+			Entry("live, nothing set", "", "", "", false, "team-a", false),
+			Entry("live, shared set", "shared", "", "", false, "shared", true),
+			Entry("live, resource set", "", "resource-ns", "", false, "resource-ns", true),
+			Entry("live, shared and resource set", "shared", "resource-ns", "", false, "resource-ns", true),
+			Entry("live, only dry-run set", "", "", "dry-ns", false, "team-a", false),
+			Entry("live, all set", "shared", "resource-ns", "dry-ns", false, "resource-ns", true),
+			Entry("dry run, nothing set", "", "", "", true, "team-a", false),
+			Entry("dry run, shared set", "shared", "", "", true, "team-a", false),
+			Entry("dry run, resource set", "", "resource-ns", "", true, "team-a", false),
+			Entry("dry run, shared and resource set", "shared", "resource-ns", "", true, "team-a", false),
+			Entry("dry run, only dry-run set", "", "", "dry-ns", true, "dry-ns", true),
+			Entry("dry run, all set", "shared", "resource-ns", "dry-ns", true, "dry-ns", true),
+		)
+	})
+
+	Describe("IsDryRunRequest", func() {
+		It("is true only when the dry-run label is \"true\"", func() {
+			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{})).To(BeFalse())
+			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{Labels: map[string]string{platformv1alpha1.DryRunLabel: "false"}})).To(BeFalse())
+			Expect(platformv1alpha1.IsDryRunRequest(&metav1.ObjectMeta{Labels: map[string]string{platformv1alpha1.DryRunLabel: "true"}})).To(BeTrue())
+		})
 	})
 
 	Describe("Status", func() {

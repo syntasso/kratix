@@ -238,14 +238,14 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
 	}
 
-	pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, logger)
+	pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, r.isDryRun(rr), logger)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	r.removeUnversionedPipelineResources(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
 
-	namespace := promise.ResourceWorkflowNamespace(rr.GetNamespace())
+	namespace := promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.isDryRun(rr))
 	jobOpts := workflow.NewOpts(
 		ctx,
 		r.Client,
@@ -318,7 +318,7 @@ func (r *DynamicResourceRequestController) removeUnversionedPipelineResources(
 
 	var pipelines []v1alpha1.PipelineJobResources
 	for _, action := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
-		unversionedPipelines, err := promise.GenerateResourcePipelines(action, rr, "", logger)
+		unversionedPipelines, err := promise.GenerateResourcePipelines(action, rr, "", r.isDryRun(rr), logger)
 		if err != nil {
 			logging.Warn(logger, "failed to generate unversionedPipelines pipelines; will retry on the next reconcile", "error", err)
 			return
@@ -481,7 +481,7 @@ func (r *DynamicResourceRequestController) ensureResourceStatus(
 	bindingVersion string,
 	promiseRevisionUsed *v1alpha1.PromiseRevision,
 ) (bool, error) {
-	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr)
+	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, r.isDryRun(rr))
 
 	statusUpdate, err := r.generateResourceStatus(ctx, logger, promise, rr, worksNamespace, workLabels, bindingVersion, promiseRevisionUsed)
 	if err != nil {
@@ -983,19 +983,9 @@ func (r *DynamicResourceRequestController) cleanupStaleDryRunWorks(
 		return false, nil
 	}
 
-	// Look where the status looks: the pipeline namespace holds the Works of every request
-	namespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr)
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
-	workLabels[v1alpha1.DryRunLabel] = "true"
-
+	// The leftover Works sit where the request wrote them while it was a dry run.
 	workList := &v1alpha1.WorkList{}
-	selector := labels.Set(workLabels).AsSelector()
-	if err := r.Client.List(ctx, workList, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     namespace,
-	}); err != nil {
+	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, rr.GetName(), rr.GetNamespace(), true)); err != nil {
 		return false, err
 	}
 
@@ -1310,10 +1300,10 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1al
 		return ctrl.Result{}, nil
 	}
 
-	namespace := promise.ResourceWorkflowNamespace(resourceRequest.GetNamespace())
+	namespace := promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), r.isDryRun(resourceRequest))
 
 	if controllerutil.ContainsFinalizer(resourceRequest, runDeleteWorkflowsFinalizer) {
-		pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionDelete, resourceRequest, promiseVersion, o.logger)
+		pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionDelete, resourceRequest, promiseVersion, r.isDryRun(resourceRequest), o.logger)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1349,7 +1339,12 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1al
 	}
 
 	if controllerutil.ContainsFinalizer(resourceRequest, workFinalizer) {
-		remaining, err := r.deleteWork(o, resourceRequest, workFinalizer, namespace)
+		// A request labelled as a dry run after it ran live has Works in both places.
+		worksNamespaces := []string{
+			promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), false),
+			promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), r.DryRunEnabled),
+		}
+		remaining, err := r.deleteWork(o, resourceRequest, workFinalizer, worksNamespaces)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1476,10 +1471,16 @@ func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, res
 }
 
 // deleteWork returns the Works still to be removed
-func (r *DynamicResourceRequestController) deleteWork(o opts, resourceRequest *unstructured.Unstructured, finalizer, namespace string) ([]v1alpha1.Work, error) {
-	works, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName(), resourceRequest.GetNamespace())
-	if err != nil {
-		return nil, err
+func (r *DynamicResourceRequestController) deleteWork(
+	o opts, resourceRequest *unstructured.Unstructured, finalizer string, namespaces []string,
+) ([]v1alpha1.Work, error) {
+	var works []v1alpha1.Work
+	for _, namespace := range slices.Compact(slices.Sorted(slices.Values(namespaces))) {
+		found, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName(), resourceRequest.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
+		works = append(works, found...)
 	}
 
 	if len(works) == 0 {

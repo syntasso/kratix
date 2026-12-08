@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/ptr"
@@ -344,6 +346,67 @@ var _ = Describe("PromiseWebhook", func() {
 
 	})
 
+	Context("spec.workflows.config.dryRun.pipelineNamespace", func() {
+		var promise *v1alpha1.Promise
+		var jobNamespaces []string
+
+		BeforeEach(func() {
+			jobNamespaces = nil
+			fakeClient = clientfake.NewClientBuilder().WithScheme(scheme.Scheme).
+				WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kratix-platform-system"}}).
+				WithInterceptorFuncs(interceptor.Funcs{Create: rejectJobsInMissingNamespaces(&jobNamespaces)}).
+				Build()
+			kratixWebhook.SetClient(fakeClient)
+
+			promise = newPromise()
+			setPipeline(promise, v1alpha1.Pipeline{ObjectMeta: metav1.ObjectMeta{Name: "configure"}})
+		})
+
+		When("the dry-run pipeline namespace does not exist", func() {
+			It("rejects the Promise, naming the pipeline and the dry-run check", func() {
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "missing"}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).To(MatchError(SatisfyAll(
+					ContainSubstring("resource.configure pipeline with name configure failed to generate dry-run Job definition"),
+					ContainSubstring(`namespaces "missing" not found`),
+				)))
+			})
+
+			It("rejects the update too", func() {
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "missing"}
+
+				_, err := validator.ValidateUpdate(ctx, oldPromise, promise)
+
+				Expect(err).To(MatchError(ContainSubstring(`namespaces "missing" not found`)))
+			})
+		})
+
+		When("the dry-run pipeline namespace exists", func() {
+			It("accepts the Promise after checking the dry-run Job in that namespace", func() {
+				Expect(fakeClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dry-ns"}})).To(Succeed())
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-ns"}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(jobNamespaces).To(ConsistOf("kratix-platform-system", "dry-ns"))
+			})
+		})
+
+		When("the dry-run pipeline namespace is not set", func() {
+			It("checks only the live Jobs", func() {
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(jobNamespaces).To(ConsistOf("kratix-platform-system"))
+			})
+		})
+	})
+
 	Context("spec.workflows.config.reconciliationInterval", func() {
 		DescribeTable("validates the interval on create",
 			func(interval *metav1.Duration, expectErr bool) {
@@ -641,6 +704,21 @@ var _ = Describe("PromiseWebhook", func() {
 		})
 	})
 })
+
+// rejectJobsInMissingNamespaces fails a Job create in a namespace that does not exist, as the API server does
+// and the fake client does not. It records the namespace of every Job it lets through.
+func rejectJobsInMissingNamespaces(jobNamespaces *[]string) func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+	return func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*batchv1.Job); ok {
+			err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, &corev1.Namespace{})
+			if err != nil {
+				return err
+			}
+			*jobNamespaces = append(*jobNamespaces, obj.GetNamespace())
+		}
+		return c.Create(ctx, obj, opts...)
+	}
+}
 
 func randomishString(length int) string {
 	bufLen := 1 + length>>1 // half of length plus 1

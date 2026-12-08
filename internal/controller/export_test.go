@@ -70,6 +70,12 @@ var ResourceWorksNamespaceAndLabels = resourceWorksNamespaceAndLabels
 
 const DryRunWorksTimeout = dryRunWorksTimeout
 
+const DryRunFinalizer = dryRunFinalizer
+
+var DryRunRequestName = dryRunRequestName
+
+const DryRunOwnerNamespaceLabel = dryRunOwnerNamespaceLabel
+
 func WorkPlacementsForStateStore(r *WorkPlacementReconciler, stateStoreKind string) func(context.Context, client.Object) []reconcile.Request {
 	return r.workPlacementsForStateStore(stateStoreKind)
 }
@@ -81,14 +87,14 @@ func EnsureComponentDryRuns(
 	promise *v1alpha1.Promise,
 	requestName, namespace string,
 ) ([]string, []v1alpha1.DryRunComponentStatus, error) {
-	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promise, requestName, namespace)
+	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promise, requestName, namespace, namespace)
 	return result.ensured, result.unsupported, err
 }
 
 func WriteDryRunSummary(
 	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise, versionedPromise *v1alpha1.Promise, requestName string,
 ) error {
-	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, versionedPromise, requestName, dryRun.Namespace, nil, nil)
+	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, versionedPromise, requestName, dryRun.Namespace, dryRun.Namespace, nil, nil)
 }
 
 func EnsureDryRunSummary(

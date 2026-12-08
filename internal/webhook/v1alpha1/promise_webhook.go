@@ -156,6 +156,7 @@ func validatePipelines(p *v1alpha1.Promise) error {
 		return err
 	}
 	unstructuredResourceRequest := exampleResourceRequest(p)
+	dryRunResourceRequest := exampleDryRunResourceRequest(p)
 
 	for workflowType, actionToPipelineMap := range promisePipelines {
 		for workflowAction, pipelines := range actionToPipelineMap {
@@ -179,7 +180,7 @@ func validatePipelines(p *v1alpha1.Promise) error {
 
 				switch workflowType {
 				case v1alpha1.WorkflowTypeResource:
-					factory = pipeline.ForResource(p, p.GetLabels()[v1alpha1.PromiseVersionLabel], workflowAction, unstructuredResourceRequest)
+					factory = pipeline.ForResource(p, p.GetLabels()[v1alpha1.PromiseVersionLabel], workflowAction, unstructuredResourceRequest, false)
 				case v1alpha1.WorkflowTypePromise:
 					factory = pipeline.ForPromise(p, workflowAction)
 				}
@@ -190,22 +191,47 @@ func validatePipelines(p *v1alpha1.Promise) error {
 						workflowType, workflowAction, pipeline.GetName(), p.GetName(), workflowType, workflowAction, pipeline.GetName())
 				}
 
-				var jobResources v1alpha1.PipelineJobResources
-				if jobResources, err = factory.Resources(nil); err != nil {
-					return fmt.Errorf("failed to generate pipeline resources %w", err)
+				if err = dryRunCreateJob(factory, "Job"); err != nil {
+					return err
 				}
 
-				err = k8sClient.Create(context.TODO(), jobResources.Job, &client.CreateOptions{DryRun: []string{metav1.DryRunAll}})
-				if err != nil {
-					return fmt.Errorf(
-						"\n%s.%s pipeline with name %s failed to generate Job definition: \n%s",
-						workflowType, workflowAction, pipeline.GetName(), err.Error(),
-					)
+				if workflowType == v1alpha1.WorkflowTypeResource && dryRunResourceRequest != nil {
+					dryRunFactory := pipeline.ForResource(p, p.GetLabels()[v1alpha1.PromiseVersionLabel], workflowAction, dryRunResourceRequest, true)
+					if err = dryRunCreateJob(dryRunFactory, "dry-run Job"); err != nil {
+						return err
+					}
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func dryRunCreateJob(factory *v1alpha1.PipelineFactory, jobDescription string) error {
+	jobResources, err := factory.Resources(nil)
+	if err != nil {
+		return fmt.Errorf("failed to generate pipeline resources %w", err)
+	}
+
+	err = k8sClient.Create(context.TODO(), jobResources.Job, &client.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+	if err != nil {
+		return fmt.Errorf(
+			"\n%s.%s pipeline with name %s failed to generate %s definition: \n%s",
+			factory.WorkflowType, factory.WorkflowAction, factory.Pipeline.GetName(), jobDescription, err.Error(),
+		)
+	}
+	return nil
+}
+
+// exampleDryRunResourceRequest returns an example dry-run request, or nil when the Promise sets no
+// dry-run pipeline namespace. Dry runs then run in each request's own namespace, which is not known here.
+func exampleDryRunResourceRequest(p *v1alpha1.Promise) *unstructured.Unstructured {
+	if !p.ResourceWorkflowNamespaceSetFor(true) {
+		return nil
+	}
+	request := exampleResourceRequest(p)
+	request.SetLabels(map[string]string{v1alpha1.DryRunLabel: "true"})
+	return request
 }
 
 // exampleResourceRequest returns an unstructured resource request with name, namespace, gvk, and a fake UID.

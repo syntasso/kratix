@@ -1390,7 +1390,7 @@ func createWorkForResource(
 			Workloads: []v1alpha1.Workload{{Filepath: "health.yaml", Content: string(content)}},
 		})
 	}
-	namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resource)
+	namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resource, false)
 	work := &v1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,

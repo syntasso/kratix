@@ -118,7 +118,7 @@ var _ = Describe("Workflow Reconciler", func() {
 			resources := make([]v1alpha1.PipelineJobResources, len(pipelines))
 			for i, pipeline := range pipelines {
 				var err error
-				resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+				resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 				Expect(err).NotTo(HaveOccurred())
 			}
 			setParentPipelinesSucceeded(rr, resources, succeeded)
@@ -141,7 +141,7 @@ var _ = Describe("Workflow Reconciler", func() {
 				Expect(fakeK8sClient.Update(ctx, rr)).To(Succeed())
 				for i, pipeline := range pipelines {
 					var err error
-					resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+					resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 					Expect(err).NotTo(HaveOccurred())
 				}
 			case "running Job":
@@ -1272,7 +1272,7 @@ var _ = Describe("Workflow Reconciler", func() {
 				resources := make([]v1alpha1.PipelineJobResources, len(ps))
 				for i, pipeline := range ps {
 					var err error
-					resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+					resources[i], err = pipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 					Expect(err).NotTo(HaveOccurred())
 				}
 				return resources
@@ -1979,7 +1979,7 @@ var _ = Describe("Workflow Reconciler", func() {
 
 				pipeline := pipelines[0]
 				pipeline.Spec.RBAC.Permissions = permissions
-				resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+				resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 				Expect(err).NotTo(HaveOccurred())
 
 				opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, rr, []v1alpha1.PipelineJobResources{resources}, "resource", 5, namespace)
@@ -3189,7 +3189,7 @@ var _ = Describe("Workflow Reconciler", func() {
 				rr.SetNamespace(namespace)
 				rr.SetLabels(map[string]string{v1alpha1.PromiseNameLabel: promise.Name})
 				Expect(fakeK8sClient.Create(ctx, rr)).To(Succeed())
-				resource, err := pipelines[0].ForResource(&promise, "", v1alpha1.WorkflowActionDelete, rr).Resources(nil)
+				resource, err := pipelines[0].ForResource(&promise, "", v1alpha1.WorkflowActionDelete, rr, false).Resources(nil)
 				Expect(err).NotTo(HaveOccurred())
 
 				opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, rr, []v1alpha1.PipelineJobResources{resource}, "resource", 5, namespace)
