@@ -1,7 +1,9 @@
 name: Dependabot Auto-merge
 
 on:
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub blocks pull_request_target in
+  # public repos by default, and this workflow needs no secrets from fork PRs.
+  pull_request:
     types: [opened, synchronize, reopened]
   # Re-run daily so github-actions PRs blocked by the age requirement get
   # picked up automatically once they are old enough.
@@ -15,13 +17,15 @@ permissions:
   contents: write
   checks: read
   statuses: read
+  # The shared workflow reads each check's workflow run, so it asks for actions: read.
+  actions: read
 
 jobs:
   dependabot-auto-merge:
-    uses: syntasso/ci/.github/workflows/dependabot-auto-merge.yaml@54007329cdcb283e1d830d7305e5d34549eecee2 # main
+    uses: syntasso/ci/.github/workflows/dependabot-auto-merge.yaml@b75fc20cc1754c1be4768fe42dffa3602b75cdb1 # main
     with:
       # Must match the SHA on the uses: line above.
-      scripts_ref: 54007329cdcb283e1d830d7305e5d34549eecee2
+      scripts_ref: b75fc20cc1754c1be4768fe42dffa3602b75cdb1
     secrets:
       repo_token: ${{ secrets.GITHUB_TOKEN }}
       gh_action_trigger_token: ${{ secrets.GH_ACTION_TRIGGER_TOKEN }}
