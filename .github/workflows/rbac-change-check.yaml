@@ -14,8 +14,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: syntasso/ci/.github/workflows/rbac-change-check.yaml@39fa03fc92b1e611eb1b37745fc531446106043a # feat/rbac-change-check
+    uses: syntasso/ci/.github/workflows/rbac-change-check.yaml@d117bec481801bb4a43cf6d7cea3132a347f909d # main
     with:
-      scripts_ref: 39fa03fc92b1e611eb1b37745fc531446106043a
+      scripts_ref: d117bec481801bb4a43cf6d7cea3132a347f909d
       watch: |
         config/rbac/ https://docs.kratix.io/main/platform-concepts/auth/control-plane-permissions
