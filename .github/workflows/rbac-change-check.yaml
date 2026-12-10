@@ -1,0 +1,21 @@
+name: RBAC change check
+
+# Comments on PRs that change Kratix's permissions, as a reminder to call the change out in the release
+# notes and update the permissions docs (syntasso/enterprise-kratix#2026).
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rbac:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: syntasso/ci/.github/workflows/rbac-change-check.yaml@39fa03fc92b1e611eb1b37745fc531446106043a # feat/rbac-change-check
+    with:
+      scripts_ref: 39fa03fc92b1e611eb1b37745fc531446106043a
+      watch: |
+        config/rbac/ https://docs.kratix.io/main/platform-concepts/auth/control-plane-permissions
