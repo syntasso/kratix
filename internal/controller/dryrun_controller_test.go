@@ -13,7 +13,6 @@ import (
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
-	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -321,9 +319,9 @@ spec:
 					}
 					return fakeK8sClient.Get(ctx, client.ObjectKey{Name: requestName, Namespace: requestNamespace}, rr)
 				}).WithTimeout(time.Second).Should(Succeed())
-				resourceutil.SetCondition(rr, &clusterv1.Condition{
+				resourceutil.SetCondition(rr, &metav1.Condition{
 					Type:               resourceutil.WorksSucceededCondition,
-					Status:             v1.ConditionTrue,
+					Status:             metav1.ConditionTrue,
 					LastTransitionTime: metav1.Now(),
 				})
 				Expect(fakeK8sClient.Status().Update(ctx, rr)).To(Succeed())
@@ -940,28 +938,28 @@ spec:
 	Describe("works failure", func() {
 		var (
 			now             time.Time
-			worksFailing    *clusterv1.Condition
-			pipelineRunning *clusterv1.Condition
+			worksFailing    *metav1.Condition
+			pipelineRunning *metav1.Condition
 		)
 
-		pipelineCompleted := func(ago time.Duration) *clusterv1.Condition {
-			return &clusterv1.Condition{
+		pipelineCompleted := func(ago time.Duration) *metav1.Condition {
+			return &metav1.Condition{
 				Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-				Status:             v1.ConditionTrue,
+				Status:             metav1.ConditionTrue,
 				LastTransitionTime: metav1.NewTime(now.Add(-ago)),
 			}
 		}
 
 		BeforeEach(func() {
 			now = time.Now()
-			worksFailing = &clusterv1.Condition{
+			worksFailing = &metav1.Condition{
 				Type:    resourceutil.WorksSucceededCondition,
-				Status:  v1.ConditionFalse,
+				Status:  metav1.ConditionFalse,
 				Message: "Some works associated with this resource failed: [work-a]",
 			}
-			pipelineRunning = &clusterv1.Condition{
+			pipelineRunning = &metav1.Condition{
 				Type:   resourceutil.ConfigureWorkflowCompletedCondition,
-				Status: v1.ConditionFalse,
+				Status: metav1.ConditionFalse,
 				Reason: resourceutil.PipelinesInProgressReason,
 			}
 		})

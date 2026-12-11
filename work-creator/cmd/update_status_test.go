@@ -167,6 +167,57 @@ var _ = Describe("updateStatus", func() {
 		})
 	})
 
+	When("status.yaml sets the Ready condition next to a custom condition", func() {
+		BeforeEach(func() {
+			writeFile("status.yaml", "conditions:\n- type: BackupReady\n  status: \"True\"\n  reason: Done\n"+
+				"- type: Ready\n  status: \"True\"\n  reason: Ready\n")
+		})
+
+		It("rejects the update and leaves the object untouched", func() {
+			Expect(run()).To(MatchError(ContainSubstring(
+				"'Ready' is a kratix managed condition that cannot be updated via workflows; " +
+					"remove it from the '/kratix/metadata/status.yaml' file")))
+			Expect(currentStatus()).NotTo(HaveKey("conditions"))
+		})
+	})
+
+	When("status.yaml sets the Reconciling condition", func() {
+		BeforeEach(func() {
+			writeFile("status.yaml", "conditions:\n- type: Reconciling\n  status: \"True\"\n  reason: WorkflowRunning\n")
+		})
+
+		It("rejects the update and leaves the object untouched", func() {
+			Expect(run()).To(MatchError(ContainSubstring(
+				"'Reconciling' is a kratix managed condition that cannot be updated via workflows")))
+			Expect(currentStatus()).NotTo(HaveKey("conditions"))
+		})
+	})
+
+	When("status.yaml sets the Stalled condition", func() {
+		BeforeEach(func() {
+			writeFile("status.yaml", "conditions:\n- type: Stalled\n  status: \"True\"\n  reason: ConfigureWorkflowFailed\n")
+		})
+
+		It("rejects the update and leaves the object untouched", func() {
+			Expect(run()).To(MatchError(ContainSubstring(
+				"'Stalled' is a kratix managed condition that cannot be updated via workflows")))
+			Expect(currentStatus()).NotTo(HaveKey("conditions"))
+		})
+	})
+
+	When("a resource workflow sets observedGeneration", func() {
+		BeforeEach(func() {
+			writeFile("status.yaml", "observedGeneration: 5\n")
+		})
+
+		It("rejects the update and leaves the object untouched", func() {
+			Expect(run()).To(MatchError(ContainSubstring(
+				"'observedGeneration' is a kratix managed status field that cannot be updated via workflows; " +
+					"remove update to 'observedGeneration' from the '/kratix/metadata/status.yaml' file")))
+			Expect(currentStatus()).NotTo(HaveKey("observedGeneration"))
+		})
+	})
+
 	When("status.yaml sets another condition", func() {
 		BeforeEach(func() {
 			writeFile("status.yaml", "conditions:\n- type: BackupReady\n  status: \"True\"\n  reason: Done\n")

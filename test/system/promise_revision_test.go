@@ -67,13 +67,13 @@ var _ = Describe("Promise Revisions", func() {
 		By("creating two resources", func() {
 			platform.Kubectl("apply", "-f", filepath.Join(assetsPath, "resource-request.yaml"))
 			Eventually(func() string {
-				return platform.Kubectl("get", "upgrades", rrOneName)
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", "upgrades", rrOneName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			platform.Kubectl("apply", "-f", filepath.Join(assetsPath, "resource-request-2.yaml"))
 			Eventually(func() string {
-				return platform.Kubectl("get", "upgrades", rrTwoName)
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", "upgrades", rrTwoName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 		})
 
 		By("creating a resource binding when making a request", func() {
@@ -521,8 +521,8 @@ var _ = Describe("Promise Revisions upgrade failures and bindings", func() {
 			platform.Kubectl("apply", "-f", filepath.Join(assetsPath, "resource-request-3-fail.yaml"))
 
 			Eventually(func() string {
-				return platform.Kubectl("get", "upgradefails", rrThreeName)
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", "upgradefails", rrThreeName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			Eventually(func(g Gomega) {
 				g.Expect(platform.Kubectl("get", "upgradefails", rrThreeName,

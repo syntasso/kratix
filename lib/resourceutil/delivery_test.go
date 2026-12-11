@@ -9,7 +9,6 @@ import (
 	"github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
@@ -89,7 +88,7 @@ var _ = Describe("delivery text on the resource request's conditions", func() {
 		rr = &unstructured.Unstructured{Object: map[string]interface{}{}}
 	})
 
-	reconciled := func() *clusterv1.Condition {
+	reconciled := func() *metav1.Condition {
 		GinkgoHelper()
 		condition := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 		Expect(condition).NotTo(BeNil())

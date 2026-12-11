@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -158,7 +157,7 @@ var _ = Describe("Workflow Reconciler", func() {
 			Expect(listJobs(namespace)).To(ConsistOf(HaveField("Name", resources[expectedPipeline].Job.Name)))
 			Expect(resourceutil.GetCurrentPipelinePhase(rr, resources[expectedPipeline].Job, "configure")).To(Equal(v1alpha1.WorkflowPhaseRunning))
 			if trigger != "running Job" {
-				Expect(resourceutil.GetConfigureWorkflowCompletedConditionStatus(rr)).To(Equal(v1.ConditionFalse))
+				Expect(resourceutil.GetConfigureWorkflowCompletedConditionStatus(rr)).To(Equal(metav1.ConditionFalse))
 			}
 			createdJob := resources[expectedPipeline].Job.Name
 			resetWorkflowPipelineJobs(resources)
@@ -334,6 +333,49 @@ var _ = Describe("Workflow Reconciler", func() {
 							"Normal PipelineStarted Configure Pipeline started: pipeline-1")))
 					})
 				})
+			})
+		})
+
+		When("a pipeline starts for a new generation", func() {
+			It("sets the observed generation to that generation in the same status update", func() {
+				uPromise.SetGeneration(3)
+				Expect(fakeK8sClient.Update(ctx, uPromise)).To(Succeed())
+
+				opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, uPromise, workflowPipelines, "promise", 5, namespace)
+				_, err := workflow.ReconcileConfigure(opts)
+				Expect(err).NotTo(HaveOccurred())
+
+				updatedPromise := &v1alpha1.Promise{}
+				Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.Name}, updatedPromise)).To(Succeed())
+				Expect(updatedPromise.Status.Kratix.Workflows["configure"].Pipelines[0].Phase).To(Equal("Running"))
+				Expect(updatedPromise.Status.ObservedGeneration).To(Equal(int64(3)))
+			})
+		})
+
+		When("the current pipeline failed before the observed generation was written", func() {
+			It("sets the observed generation without starting the pipeline again", func() {
+				uPromise.SetGeneration(3)
+				Expect(fakeK8sClient.Update(ctx, uPromise)).To(Succeed())
+				Expect(unstructured.SetNestedSlice(uPromise.Object, []any{
+					map[string]any{
+						"name":  "pipeline-1",
+						"phase": v1alpha1.WorkflowPhaseFailed,
+						"hash":  workflowPipelines[0].Job.Labels[v1alpha1.KratixResourceHashLabel],
+					},
+					map[string]any{"name": "pipeline-2", "phase": v1alpha1.WorkflowPhasePending},
+				}, "status", "kratix", "workflows", "configure", "pipelines")).To(Succeed())
+				Expect(fakeK8sClient.Status().Update(ctx, uPromise)).To(Succeed())
+
+				opts := workflow.NewOpts(ctx, fakeK8sClient, eventRecorder, logger, uPromise, workflowPipelines, "promise", 5, namespace)
+				passiveRequeue, err := workflow.ReconcileConfigure(opts)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(passiveRequeue).To(BeTrue())
+
+				updatedPromise := &v1alpha1.Promise{}
+				Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.Name}, updatedPromise)).To(Succeed())
+				Expect(updatedPromise.Status.ObservedGeneration).To(Equal(int64(3)))
+				Expect(updatedPromise.Status.Kratix.Workflows["configure"].Pipelines[0].Phase).To(Equal(v1alpha1.WorkflowPhaseFailed))
+				Expect(listJobs(namespace)).To(BeEmpty())
 			})
 		})
 
@@ -1463,13 +1505,13 @@ var _ = Describe("Workflow Reconciler", func() {
 				conditions, found, err := unstructured.NestedSlice(updatedResource.Object, "status", "conditions")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(found).To(BeTrue())
-				Expect(conditions[0]).To(SatisfyAll(
+				Expect(conditions).To(ContainElement(SatisfyAll(
 					HaveKeyWithValue("type", "ConfigureWorkflowCompleted"),
 					HaveKeyWithValue("status", "False"),
 					HaveKeyWithValue("message", "Pipelines are still in progress"),
 					HaveKeyWithValue("reason", resourceutil.PipelinesInProgressReason),
 					HaveKeyWithValue("lastTransitionTime", Not(BeEmpty())),
-				))
+				)))
 				Expect(resourceutil.GetCondition(updatedResource, resourceutil.DeleteWorkflowCompletedCondition)).To(BeNil())
 			})
 
@@ -3218,7 +3260,7 @@ var _ = Describe("Workflow Reconciler", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				Expect(deleteWorkflowCompletedCondition(uPromise)).To(SatisfyAll(
-					HaveField("Status", v1.ConditionFalse),
+					HaveField("Status", metav1.ConditionFalse),
 					HaveField("Reason", resourceutil.PipelinesInProgressReason),
 				))
 			})
@@ -3247,7 +3289,7 @@ var _ = Describe("Workflow Reconciler", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(requeue).To(BeFalse())
 				Expect(deleteWorkflowCompletedCondition(rr)).To(SatisfyAll(
-					HaveField("Status", v1.ConditionTrue),
+					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
 				))
 			})
@@ -3266,7 +3308,7 @@ var _ = Describe("Workflow Reconciler", func() {
 					Expect(err).NotTo(HaveOccurred())
 
 					Expect(deleteWorkflowCompletedCondition(uPromise)).To(SatisfyAll(
-						HaveField("Status", v1.ConditionFalse),
+						HaveField("Status", metav1.ConditionFalse),
 						HaveField("Reason", resourceutil.PipelinesInProgressReason),
 					))
 				})
@@ -3345,7 +3387,7 @@ var _ = Describe("Workflow Reconciler", func() {
 					Expect(requeue).To(BeFalse())
 
 					Expect(deleteWorkflowCompletedCondition(uPromise)).To(SatisfyAll(
-						HaveField("Status", v1.ConditionTrue),
+						HaveField("Status", metav1.ConditionTrue),
 						HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
 					))
 				})
@@ -3364,7 +3406,7 @@ var _ = Describe("Workflow Reconciler", func() {
 					Expect(requeue).To(BeFalse())
 
 					Expect(deleteWorkflowCompletedCondition(uPromise)).To(SatisfyAll(
-						HaveField("Status", v1.ConditionTrue),
+						HaveField("Status", metav1.ConditionTrue),
 						HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
 					))
 				})
@@ -3439,7 +3481,7 @@ var _ = Describe("Workflow Reconciler", func() {
 					Expect(err).NotTo(HaveOccurred())
 
 					Expect(deleteWorkflowCompletedCondition(uPromise)).To(SatisfyAll(
-						HaveField("Status", v1.ConditionFalse),
+						HaveField("Status", metav1.ConditionFalse),
 						HaveField("Reason", "PipelinesInProgress"),
 					))
 				})
@@ -3929,7 +3971,7 @@ func clientWithEmptyJobCache() client.Client {
 	})
 }
 
-func deleteWorkflowCompletedCondition(obj *unstructured.Unstructured) *clusterv1.Condition {
+func deleteWorkflowCompletedCondition(obj *unstructured.Unstructured) *metav1.Condition {
 	stored := &unstructured.Unstructured{}
 	stored.SetGroupVersionKind(obj.GroupVersionKind())
 	ExpectWithOffset(1, fakeK8sClient.Get(ctx, types.NamespacedName{Name: obj.GetName(), Namespace: obj.GetNamespace()}, stored)).To(Succeed())

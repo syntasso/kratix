@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -693,7 +692,7 @@ var _ = Describe("HealthRecordController", func() {
 
 		var anotherRecord func(name, namespace, state, promiseVersion string) *v1alpha1.HealthRecord
 
-		condition := func(r *unstructured.Unstructured) *clusterv1.Condition {
+		condition := func(r *unstructured.Unstructured) *metav1.Condition {
 			GinkgoHelper()
 			cond := resourceutil.GetCondition(r, resourceutil.HealthChecksSucceededCondition)
 			Expect(cond).NotTo(BeNil(), "HealthChecksSucceeded condition missing")
@@ -741,9 +740,32 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(records[0]).To(HaveKeyWithValue("promiseVersion", "v1.0.0"))
 
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("0 of 2 records have reported at v2.0.0"))
+			})
+
+			It("keeps the Ready, Reconciling and Stalled conditions and their observed generation when it writes the status", func() {
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Reconciling", Status: metav1.ConditionFalse, Reason: "Ready", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Stalled", Status: metav1.ConditionFalse, Reason: "Ready", ObservedGeneration: 4})
+				Expect(fakeK8sClient.Status().Update(ctx, resource)).To(Succeed())
+
+				updated := reconcile()
+
+				Expect(condition(updated).Status).To(Equal(metav1.ConditionUnknown))
+				Expect(resourceutil.GetCondition(updated, "Ready")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("ObservedGeneration", int64(4)),
+				))
+				Expect(resourceutil.GetCondition(updated, "Reconciling")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("ObservedGeneration", int64(4)),
+				))
+				Expect(resourceutil.GetCondition(updated, "Stalled")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("ObservedGeneration", int64(4)),
+				))
 			})
 
 			It("waits for records when one of two has reported", func() {
@@ -753,7 +775,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(2)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
@@ -766,7 +788,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "healthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 			})
@@ -779,7 +801,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "unhealthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionFalse))
+				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksUnhealthyReason))
 				Expect(cond.Message).To(Equal("1 of 2 records at v2.0.0 is unhealthy"))
 			})
@@ -792,7 +814,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "degraded"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionFalse))
+				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksDegradedReason))
 				Expect(cond.Message).To(Equal("1 of 2 records at v2.0.0 is degraded"))
 			})
@@ -806,7 +828,7 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(healthStatus).To(HaveKeyWithValue("expectedRecords", int64(0)))
 				Expect(getHealthRecordsList(getResourceStatus(updated))).To(HaveLen(1))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksNoHealthChecksReason))
 				Expect(cond.Message).To(Equal("v2.0.0 ships no health checks"))
 			})
@@ -822,7 +844,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "unhealthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 			})
@@ -843,14 +865,14 @@ var _ = Describe("HealthRecordController", func() {
 				By("reconciling twice with the same inputs")
 				reconcile()
 				cond := condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 				Expect(cond.LastTransitionTime.Time).To(BeTemporally("==", anHourAgo))
 
 				By("changing only the message")
 				anotherRecord("d-name", "default", "healthy", version)
 				cond = condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Message).To(Equal("3 of 2 records have reported at v2.0.0"))
 				Expect(cond.LastTransitionTime.Time).To(BeTemporally("==", anHourAgo))
 			})
@@ -861,7 +883,7 @@ var _ = Describe("HealthRecordController", func() {
 				anotherRecord("d-name", "default", "healthy", version)
 
 				cond := condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("3 of 2 records have reported at v2.0.0"))
 			})
@@ -877,7 +899,7 @@ var _ = Describe("HealthRecordController", func() {
 					"default/a-name", "default/b-name",
 				))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
 
@@ -886,7 +908,7 @@ var _ = Describe("HealthRecordController", func() {
 				deleted := anotherRecord("c-name", "default", "healthy", version)
 				_, err := t.reconcileUntilCompletion(reconciler, deleted)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(condition(reconcile()).Status).To(Equal(v1.ConditionTrue))
+				Expect(condition(reconcile()).Status).To(Equal(metav1.ConditionTrue))
 
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(deleted), deleted)).To(Succeed())
 				Expect(fakeK8sClient.Delete(ctx, deleted)).To(Succeed())
@@ -898,7 +920,7 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resource), updated)).To(Succeed())
 				Expect(getHealthRecordsList(getResourceStatus(updated))).To(HaveLen(2))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
@@ -1017,7 +1039,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(0)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("health checks for v2.0.0 have not been placed on a destination yet"))
 			})
@@ -1034,7 +1056,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(2)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
 		})
@@ -1051,7 +1073,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("1 of 1 records have reported at v2.0.0"))
 			})
@@ -1094,7 +1116,7 @@ var _ = Describe("HealthRecordController", func() {
 
 					Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
 					cond := condition(updated)
-					Expect(cond.Status).To(Equal(v1.ConditionTrue))
+					Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 					Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				})
 			})

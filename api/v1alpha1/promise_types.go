@@ -251,6 +251,9 @@ type KratixPromiseStatus struct {
 
 	// Status of the Workflow execution
 	Workflows WorkflowStatuses `json:"workflows,omitempty"`
+
+	// The Promise generation for which all resource requests were last reconciled
+	ResourcesReconciledGeneration int64 `json:"resourcesReconciledGeneration,omitempty"`
 }
 
 type WorkflowStatuses map[string]WorkflowStatus
@@ -334,6 +337,7 @@ type RequiredPromiseStatus struct {
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:scope=Cluster,path=promises,categories=kratix
 //+kubebuilder:printcolumn:JSONPath=".status.status",name="Status",type=string
+//+kubebuilder:printcolumn:JSONPath=".status.conditions[?(@.type==\"Ready\")].status",name="Ready",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.kind",name=Kind,type=string
 //+kubebuilder:printcolumn:JSONPath=".status.apiVersion",name="API Version",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.version",name="Version",type=string
