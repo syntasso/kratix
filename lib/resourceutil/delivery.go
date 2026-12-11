@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
-	v1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 )
 
 const (
@@ -61,7 +59,7 @@ func AnyWorkWriteFailed(works []v1alpha1.Work) bool {
 
 func MarkReconciledWorksPending(obj *unstructured.Unstructured, entries []DeliveryEntry) bool {
 	if message, found := reconciledDeliveryMessage(entries, v1alpha1.WorkloadsAwaitingDeliveryReason); found {
-		return markReconciled(obj, v1.ConditionUnknown, WorksAwaitingDeliveryReason, message)
+		return markReconciled(obj, metav1.ConditionUnknown, WorksAwaitingDeliveryReason, message)
 	}
 	return MarkReconciledPending(obj, "WorksPending")
 }
@@ -70,17 +68,17 @@ func MarkReconciledWorksPending(obj *unstructured.Unstructured, entries []Delive
 func MarkReconciledWorksFailing(obj *unstructured.Unstructured, entries []DeliveryEntry, writeFailed bool) bool {
 	if !writeFailed {
 		if message, found := reconciledDeliveryMessage(entries, v1alpha1.WorkloadsRejectedReason); found {
-			return markReconciled(obj, v1.ConditionFalse, WorksRejectedReason, message)
+			return markReconciled(obj, metav1.ConditionFalse, WorksRejectedReason, message)
 		}
 		if message, found := reconciledDeliveryMessage(entries, v1alpha1.WorkloadsAwaitingDeliveryReason); found {
-			return markReconciled(obj, v1.ConditionUnknown, WorksAwaitingDeliveryReason, message)
+			return markReconciled(obj, metav1.ConditionUnknown, WorksAwaitingDeliveryReason, message)
 		}
 	}
 	return MarkReconciledFailing(obj, "WorksFailing")
 }
 
-func markReconciled(obj *unstructured.Unstructured, status v1.ConditionStatus, reason, message string) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+func markReconciled(obj *unstructured.Unstructured, status metav1.ConditionStatus, reason, message string) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
 		Status:             status,
 		Message:            message,
