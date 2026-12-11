@@ -191,6 +191,9 @@ func reconcileWorkflow(opts Opts) (bool, error) {
 		if decision.Pipeline.WorkflowAction == v1alpha1.WorkflowActionDelete {
 			return false, ErrDeletePipelineFailed
 		}
+		if err := markGenerationOfFailedPipelineAsObserved(opts); err != nil {
+			return true, err
+		}
 		return true, cleanupJobs(opts)
 	case RecordJobOutcome:
 		return recordPipelineJobOutcome(opts, decision)
@@ -696,9 +699,23 @@ func removeLabel(opts Opts, labelKey string) error {
 	return nil
 }
 
+// Older Kratix versions only wrote status.observedGeneration after a workflow succeeded,
+// so a pipeline that failed before an upgrade can leave it behind.
+func markGenerationOfFailedPipelineAsObserved(opts Opts) error {
+	if !opts.coreConfigure() {
+		return nil
+	}
+	generation := opts.parentObject.GetGeneration()
+	if resourceutil.GetObservedGeneration(opts.parentObject) == generation {
+		return nil
+	}
+	resourceutil.SetStatus(opts.parentObject, opts.logger, "observedGeneration", generation)
+	return opts.client.Status().Update(opts.ctx, opts.parentObject)
+}
+
 func setPipelineStartingStatus(opts Opts, obj *unstructured.Unstructured, job *batchv1.Job) error {
 	if opts.coreConfigure() {
-		resourceutil.SetStatus(obj, opts.logger, "message", "Pending")
+		resourceutil.SetStatus(obj, opts.logger, "message", "Pending", "observedGeneration", obj.GetGeneration())
 		resourceutil.MarkReconciledPending(obj, "WorkflowPending")
 		resourceutil.MarkConfigureWorkflowAsRunning(opts.logger, obj)
 	}

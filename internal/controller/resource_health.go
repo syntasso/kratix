@@ -8,11 +8,9 @@ import (
 	"strconv"
 
 	"github.com/go-logr/logr"
-	v1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
@@ -163,14 +161,14 @@ func countWorkPlacements(ctx context.Context, c client.Client, work *v1alpha1.Wo
 
 func healthChecksCondition(
 	records []v1alpha1.HealthRecord, expectedVersion string, healthDefinitions, expectedRecords int64,
-) clusterv1.Condition {
-	condition := func(status v1.ConditionStatus, reason, message string) clusterv1.Condition {
-		return clusterv1.Condition{
+) metav1.Condition {
+	condition := func(status metav1.ConditionStatus, reason, message string) metav1.Condition {
+		return metav1.Condition{
 			Type: resourceutil.HealthChecksSucceededCondition, Status: status, Reason: reason, Message: message,
 		}
 	}
 	if healthDefinitions == 0 {
-		return condition(v1.ConditionTrue, resourceutil.HealthChecksNoHealthChecksReason,
+		return condition(metav1.ConditionTrue, resourceutil.HealthChecksNoHealthChecksReason,
 			fmt.Sprintf("%s ships no health checks", expectedVersion))
 	}
 
@@ -194,19 +192,19 @@ func healthChecksCondition(
 	switch {
 	// Nothing placed means nothing to judge, even if a record is already unhealthy (ADR0016).
 	case expectedRecords == 0:
-		return condition(v1.ConditionUnknown, resourceutil.HealthChecksWaitingForRecordsReason,
+		return condition(metav1.ConditionUnknown, resourceutil.HealthChecksWaitingForRecordsReason,
 			fmt.Sprintf("health checks for %s have not been placed on a destination yet", expectedVersion))
 	case unhealthy > 0:
-		return condition(v1.ConditionFalse, resourceutil.HealthChecksUnhealthyReason,
+		return condition(metav1.ConditionFalse, resourceutil.HealthChecksUnhealthyReason,
 			recordsInState(unhealthy, expectedRecords, expectedVersion, "unhealthy"))
 	case reported < expectedRecords:
-		return condition(v1.ConditionUnknown, resourceutil.HealthChecksWaitingForRecordsReason,
+		return condition(metav1.ConditionUnknown, resourceutil.HealthChecksWaitingForRecordsReason,
 			recordsReported(reported, expectedRecords, expectedVersion))
 	case degraded > 0:
-		return condition(v1.ConditionFalse, resourceutil.HealthChecksDegradedReason,
+		return condition(metav1.ConditionFalse, resourceutil.HealthChecksDegradedReason,
 			recordsInState(degraded, expectedRecords, expectedVersion, "degraded"))
 	default:
-		return condition(v1.ConditionTrue, resourceutil.HealthChecksAllRecordsHealthyReason,
+		return condition(metav1.ConditionTrue, resourceutil.HealthChecksAllRecordsHealthyReason,
 			recordsReported(reported, expectedRecords, expectedVersion))
 	}
 }

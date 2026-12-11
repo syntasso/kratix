@@ -1,0 +1,56 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: ready-conditions-with-requirement
+spec:
+  requiredPromises:
+    - name: ready-conditions-required
+      version: "v1.0.0"
+  api:
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: readyconditionswithrequirements.test.kratix.io
+    spec:
+      group: test.kratix.io
+      names:
+        kind: ReadyConditionsWithRequirement
+        plural: readyconditionswithrequirements
+        singular: readyconditionswithrequirement
+      scope: Namespaced
+      versions:
+        - name: v1alpha1
+          served: true
+          storage: true
+          schema:
+            openAPIV3Schema:
+              type: object
+              properties:
+                spec:
+                  type: object
+  workflows:
+    promise:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: promise-configure
+          spec:
+            jobOptions:
+              backoffLimit: 0
+            containers:
+              - name: configure
+                image: ghcr.io/syntasso/kratix-pipeline-utility:v0.0.1
+                command: ["/bin/sh", "-c"]
+                args:
+                  - |
+                    set -eu
+                    cat <<EOF > /kratix/output/configmap.yaml
+                    apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: ready-conditions-with-requirement
+                      namespace: default
+                    data:
+                      key: value
+                    EOF

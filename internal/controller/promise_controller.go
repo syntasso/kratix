@@ -38,6 +38,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
+	"github.com/syntasso/kratix/lib/kstatus"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/workflow"
 	"go.opentelemetry.io/otel/attribute"
@@ -177,6 +178,11 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return ctrl.Result{}, err
 	}
 
+	if statusChanged := seedResourcesReconciledGenerationAndSetReadinessConditions(promise); statusChanged {
+		logging.Debug(logger, "resources reconciled generation or Ready, Reconciling or Stalled condition changed; updating status")
+		return r.updatePromiseStatus(ctx, promise)
+	}
+
 	if v, ok := promise.Labels[pauseReconciliationLabel]; ok && v == "true" {
 		msg := fmt.Sprintf("'%s' label set to 'true' for promise; pausing reconciliation", pauseReconciliationLabel)
 		logging.Info(r.Log, msg)
@@ -282,6 +288,10 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return *reconcileResult, nil
 	}
 
+	if promise.Status.ObservedGeneration != promise.GetGeneration() {
+		return r.markLatestGenerationAsObserved(ctx, promise, logger)
+	}
+
 	if promise.ContainsAPI() {
 		dynamicControllerCanCreateResources := true
 		for _, req := range promise.Status.RequiredPromises {
@@ -306,6 +316,11 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		}
 	} else {
 		logging.Debug(logger, "Promise only contains dependencies; skipping API and dynamic controller creation")
+
+		if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+			logging.Warn(logger, "requirements not fulfilled; Promise not available", "requirementsStatus", promise.Status.RequiredPromises)
+			return slowRequeue, nil
+		}
 	}
 
 	// If the originalStatus was not equal to `Available` then set the PromiseStatus to Available and exit reconciliation loop
@@ -659,7 +674,7 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 ) bool {
 	cond := promise.GetCondition(string(resourceutil.WorksSucceededCondition))
 	if len(failed) > 0 {
-		if cond == nil || cond.Status == metav1.ConditionTrue {
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "WorksFailing" {
 			updateConditionOnPromise(promise, promiseWorksSucceededFailedCondition(failed))
 			r.EventRecorder.Eventf(promise, nil, v1.EventTypeWarning, "WorksFailing", "WorksFailing", "Some works associated with this promise has failed: [%s]", strings.Join(failed, ","))
 			return true
@@ -702,8 +717,8 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 		return ctrl.Result{}, r.removeReconcileResourcesLabel(ctx, promise)
 	}
 
-	logging.Debug(logger, "updating observed generation", "from", promise.Status.ObservedGeneration, "to", promise.GetGeneration())
-	promise.Status.ObservedGeneration = promise.GetGeneration()
+	logging.Debug(logger, "updating resources reconciled generation", "from", promise.Status.Kratix.ResourcesReconciledGeneration, "to", promise.GetGeneration())
+	promise.Status.Kratix.ResourcesReconciledGeneration = promise.GetGeneration()
 
 	// at the beginning of Promise reconciliation, we set promise availability to unavailable so
 	// if reconciliation exits at an earlier point, promise is marked as unavailable
@@ -893,10 +908,64 @@ func shouldReconcileResources(promise *v1alpha1.Promise) bool {
 		return true
 	}
 
-	if promise.GetGeneration() != promise.Status.ObservedGeneration && promise.GetGeneration() != 1 {
+	if promise.GetGeneration() != promise.Status.Kratix.ResourcesReconciledGeneration && promise.GetGeneration() != 1 {
 		return true
 	}
 	return false
+}
+
+func resourcesReconciledGenerationIsMissing(promise *v1alpha1.Promise) bool {
+	return promise.Status.Kratix.ResourcesReconciledGeneration == 0 && promise.GetGeneration() > 0
+}
+
+// Before this field existed, status.observedGeneration recorded when all resource
+// requests were last reconciled, so Promises created before the upgrade start from it.
+func initialResourcesReconciledGeneration(promise *v1alpha1.Promise) int64 {
+	if promise.Status.ObservedGeneration > 0 {
+		return promise.Status.ObservedGeneration
+	}
+	return 1
+}
+
+func (r *PromiseReconciler) markLatestGenerationAsObserved(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
+	logging.Debug(logger, "updating observed generation", "from", promise.Status.ObservedGeneration, "to", promise.GetGeneration())
+	observedGenerationPatch := fmt.Sprintf(`{"status":{"observedGeneration":%d}}`, promise.GetGeneration())
+	return ctrl.Result{}, r.Client.Status().Patch(ctx, promise, client.RawPatch(types.MergePatchType, []byte(observedGenerationPatch)))
+}
+
+func seedResourcesReconciledGenerationAndSetReadinessConditions(promise *v1alpha1.Promise) bool {
+	isBeingDeleted := !promise.DeletionTimestamp.IsZero()
+	if isBeingDeleted {
+		return false
+	}
+
+	readinessConditionsChanged := setReadinessConditions(promise)
+	if resourcesReconciledGenerationIsMissing(promise) {
+		promise.Status.Kratix.ResourcesReconciledGeneration = initialResourcesReconciledGeneration(promise)
+		return true
+	}
+	return readinessConditionsChanged
+}
+
+func setReadinessConditions(promise *v1alpha1.Promise) bool {
+	isBeingDeleted := !promise.DeletionTimestamp.IsZero()
+	if isBeingDeleted {
+		return false
+	}
+
+	ready, reconciling, stalled := kstatus.ConditionsForPromise(kstatus.PromiseState{
+		Generation:         promise.GetGeneration(),
+		ObservedGeneration: promise.Status.ObservedGeneration,
+		Conditions:         promise.Status.Conditions,
+	})
+
+	conditionsChanged := kstatus.ConditionsChanged(promise.Status.Conditions, ready, reconciling, stalled)
+	if conditionsChanged {
+		meta.SetStatusCondition(&promise.Status.Conditions, ready)
+		meta.SetStatusCondition(&promise.Status.Conditions, reconciling)
+		meta.SetStatusCondition(&promise.Status.Conditions, stalled)
+	}
+	return conditionsChanged
 }
 
 func (r *PromiseReconciler) removeReconcileResourcesLabel(ctx context.Context, promise *v1alpha1.Promise) error {
@@ -2202,9 +2271,9 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 					JSONPath: ".status.message",
 				},
 				{
-					Name:     "status",
+					Name:     "Ready",
 					Type:     "string",
-					JSONPath: ".status.conditions[?(@.type==\"Reconciled\")].message",
+					JSONPath: ".status.conditions[?(@.type==\"Ready\")].status",
 				},
 			}
 		}
@@ -2232,6 +2301,10 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 								},
 								"message": {
 									Type: "string",
+								},
+								"observedGeneration": {
+									Type:   "integer",
+									Format: "int64",
 								},
 								"reason": {
 									Type: "string",

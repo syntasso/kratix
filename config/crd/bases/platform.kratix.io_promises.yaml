@@ -20,6 +20,9 @@ spec:
     - jsonPath: .status.status
       name: Status
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
     - jsonPath: .status.kind
       name: Kind
       type: string
@@ -283,6 +286,11 @@ spec:
                       state
                     format: date-time
                     type: string
+                  resourcesReconciledGeneration:
+                    description: The Promise generation for which all resource requests
+                      were last reconciled
+                    format: int64
+                    type: integer
                   status:
                     description: 'Overall status of the Promise: Available or Unavailable'
                     type: string

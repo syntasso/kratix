@@ -38,8 +38,8 @@ var _ = Describe("Reconciliation", func() {
 			promiseWorkflowTimeStamp := platform.Kubectl("get", "promises", promiseName, workflowTimeStampJsonPath)
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			podLabels := "kratix.io/promise-name=pausedtest,kratix.io/workflow-type=resource"
 			goTemplate := `go-template='{{printf "%d\n" (len  .items)}}'`
@@ -56,11 +56,11 @@ var _ = Describe("Reconciliation", func() {
 			platform.Kubectl("apply", "-f", "assets/reconciliation/pause-promise-rr-two.yaml")
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "two")
-			}).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", promiseName, "two", `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}).Should(Equal("Paused"))
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}).Should(Equal("Paused"))
 
 			By("not running any workflow while paused")
 			// Reconciliation is event-driven and the global re-reconcile
@@ -83,11 +83,11 @@ var _ = Describe("Reconciliation", func() {
 			}, 90*time.Second, time.Second).Should(ContainSubstring("3"))
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "two")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "two", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 		})
 	})
 
@@ -113,15 +113,15 @@ var _ = Describe("Reconciliation", func() {
 
 			By("not running any workflow while paused")
 			Consistently(func() string {
-				return platform.Kubectl("get", kindName, resourceRequestName)
-			}, 10*time.Second).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", kindName, resourceRequestName, `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}, 10*time.Second).Should(Equal("Paused"))
 
 			platform.Kubectl("label", kindName, resourceRequestName, "kratix.io/paused-")
 
 			By("resuming reconciliation for resource request after unpaused")
 			Eventually(func() string {
-				return platform.Kubectl("get", kindName, resourceRequestName)
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", kindName, resourceRequestName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			Eventually(func() string {
 				return worker.KubectlAllowFail("get", "configmap", "one-after", "-n", "pausedtestrr", "-o=jsonpath='{.data.key1}'")

@@ -38,14 +38,13 @@ import (
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/dryrun"
 	"github.com/syntasso/kratix/lib/hash"
+	"github.com/syntasso/kratix/lib/kstatus"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/workflow"
 
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
-
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -149,6 +148,13 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 
 	if err := persistReconcileTrace(traceCtx, r.Client, logger); err != nil {
 		logging.Error(logger, err, "failed to persist trace annotations")
+		return ctrl.Result{}, err
+	}
+
+	if updated, err := r.updateReadyReconcilingAndStalledConditions(ctx, logger, promise, rr); updated || err != nil {
+		if apierrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -423,6 +429,75 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 	return ctrl.Result{}, nil
 }
 
+func (r *DynamicResourceRequestController) updateReadyReconcilingAndStalledConditions(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *v1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (bool, error) {
+	if !rr.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+
+	unscheduledWorks, err := r.listUnscheduledWorkNames(ctx, logger, promise, rr)
+	if err != nil {
+		return false, err
+	}
+
+	existingConditions := resourceutil.GetConditions(rr)
+	ready, reconciling, stalled := kstatus.ConditionsForRequest(kstatus.RequestState{
+		Generation:         rr.GetGeneration(),
+		ObservedGeneration: resourceutil.GetObservedGeneration(rr),
+		Conditions:         existingConditions,
+		UnscheduledWorks:   unscheduledWorks,
+	})
+	if !kstatus.ConditionsChanged(existingConditions, ready, reconciling, stalled) {
+		return false, nil
+	}
+
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, ready)
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, reconciling)
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, stalled)
+	logging.Debug(logger, "updating Ready, Reconciling and Stalled conditions",
+		"ready", ready.Status, "reconciling", reconciling.Status, "stalled", stalled.Status)
+	return true, r.Client.Status().Update(ctx, rr)
+}
+
+func (r *DynamicResourceRequestController) listUnscheduledWorkNames(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *v1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) ([]string, error) {
+	namespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, r.isDryRun(rr))
+
+	var works v1alpha1.WorkList
+	err := r.Client.List(ctx, &works, &client.ListOptions{
+		Namespace:     namespace,
+		LabelSelector: labels.SelectorFromSet(workLabels),
+	})
+	if err != nil {
+		logging.Error(logger, err, "failed listing works", "namespace", namespace)
+		return nil, err
+	}
+
+	var unscheduledWorkNames []string
+	for _, work := range works.Items {
+		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
+			continue
+		}
+		scheduleSucceeded := apiMeta.FindStatusCondition(work.Status.Conditions, v1alpha1.ScheduleSucceededConditionType)
+		if scheduleSucceeded == nil {
+			continue
+		}
+		if scheduleSucceeded.Status == metav1.ConditionFalse && scheduleSucceeded.Reason == "UnscheduledWorkloads" {
+			unscheduledWorkNames = append(unscheduledWorkNames, work.Name)
+		}
+	}
+	slices.Sort(unscheduledWorkNames)
+	return unscheduledWorkNames, nil
+}
+
 func (r *DynamicResourceRequestController) reconcileIfPaused(
 	ctx context.Context,
 	promise *v1alpha1.Promise,
@@ -498,7 +573,7 @@ func (r *DynamicResourceRequestController) ensureResourceStatus(
 	// Skip summary generation for ephemeral RRs owned by a DryRun object — DryRunReconciler handles those.
 	if r.isDryRun(rr) && rr.GetLabels()[v1alpha1.DryRunOwnerLabel] == "" {
 		worksSucceeded := resourceutil.GetCondition(rr, resourceutil.WorksSucceededCondition)
-		if worksSucceeded != nil && worksSucceeded.Status == v1.ConditionTrue {
+		if worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionTrue {
 			if err := r.ensureDryRunSummary(ctx, logger, rr, promise); err != nil {
 				return false, err
 			}
@@ -967,7 +1042,7 @@ func (r *DynamicResourceRequestController) updateWorksSucceededCondition(rr *uns
 }
 
 // worksEventChanged ignores the delivery text appended after the Work names
-func worksEventChanged(previous *clusterv1.Condition, reason, message string) bool {
+func worksEventChanged(previous *metav1.Condition, reason, message string) bool {
 	return previous == nil || string(previous.Reason) != reason || !strings.HasPrefix(previous.Message, message)
 }
 
@@ -1095,17 +1170,17 @@ func (r *DynamicResourceRequestController) updateReconciledCondition(rr *unstruc
 	worksSucceeded := resourceutil.GetCondition(rr, resourceutil.WorksSucceededCondition)
 	workflowCompleted := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 
-	workflowRunning := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse &&
+	workflowRunning := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse &&
 		(workflowCompleted.Reason == resourceutil.PipelinesInProgressReason ||
 			workflowCompleted.Reason == resourceutil.WaitingForPipelineOutputReason)
-	workflowFailed := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse && !workflowRunning
-	workflowDone := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionTrue
+	workflowFailed := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse && !workflowRunning
+	workflowDone := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionTrue
 
-	worksPending := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionUnknown
-	worksFailed := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionFalse
-	worksReady := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionTrue
+	worksPending := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionUnknown
+	worksFailed := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionFalse
+	worksReady := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionTrue
 
-	waitingForPipelineOutput := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse &&
+	waitingForPipelineOutput := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse &&
 		workflowCompleted.Reason == resourceutil.WaitingForPipelineOutputReason
 
 	switch {
@@ -1178,7 +1253,7 @@ func (r *DynamicResourceRequestController) setPausedReconciliationStatusConditio
 func (r *DynamicResourceRequestController) setWorkflowSuspendedStatusCondition(ctx context.Context, rr *unstructured.Unstructured, eventMsg string) error {
 	reconciled := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 	if reconciled == nil ||
-		reconciled.Status != v1.ConditionUnknown ||
+		reconciled.Status != metav1.ConditionUnknown ||
 		reconciled.Reason != workflowSuspendedReason ||
 		reconciled.Message != "Suspended" {
 		resourceutil.MarkReconciledSuspended(rr)
@@ -1191,7 +1266,7 @@ func (r *DynamicResourceRequestController) setWorkflowSuspendedStatusCondition(c
 func (r *DynamicResourceRequestController) setDeleteWorkflowSuspendedCondition(ctx context.Context, logger logr.Logger, rr *unstructured.Unstructured) error {
 	deleteCompleted := resourceutil.GetCondition(rr, resourceutil.DeleteWorkflowCompletedCondition)
 	if deleteCompleted == nil ||
-		deleteCompleted.Status != v1.ConditionFalse ||
+		deleteCompleted.Status != metav1.ConditionFalse ||
 		deleteCompleted.Reason != resourceutil.DeleteWorkflowSuspendedReason {
 		resourceutil.MarkDeleteWorkflowSuspended(logger, rr)
 		return r.Client.Status().Update(ctx, rr)
@@ -1525,21 +1600,21 @@ func (r *DynamicResourceRequestController) deleteWorkflows(o opts, resourceReque
 	return nil
 }
 
-func workflowsCompletedSuccessfully(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowsCompletedSuccessfully(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionTrue &&
+		workflowCompletedCondition.Status == metav1.ConditionTrue &&
 		workflowCompletedCondition.Reason == resourceutil.PipelinesExecutedSuccessfully
 }
 
-func workflowCompletedWithFailure(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowCompletedWithFailure(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionFalse &&
+		workflowCompletedCondition.Status == metav1.ConditionFalse &&
 		workflowCompletedCondition.Reason == resourceutil.ConfigureWorkflowCompletedFailedReason
 }
 
-func workflowInProgress(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowInProgress(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionFalse &&
+		workflowCompletedCondition.Status == metav1.ConditionFalse &&
 		(workflowCompletedCondition.Reason == resourceutil.PipelinesInProgressReason ||
 			workflowCompletedCondition.Reason == resourceutil.WaitingForPipelineOutputReason)
 }
@@ -1554,7 +1629,7 @@ func (r *DynamicResourceRequestController) restartOnReconciliationInterval(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	completedCond *clusterv1.Condition,
+	completedCond *metav1.Condition,
 	forcePipelineRun bool,
 ) (bool, error) {
 	if forcePipelineRun && notManualReconcile(rr) {
@@ -1860,11 +1935,11 @@ func updateObservedGeneration(
 	return opts.client.Status().Update(opts.ctx, rr)
 }
 
-func shouldForcePipelineRun(completedCond *clusterv1.Condition, reconciliationInterval time.Duration, reconcileAfterFailure bool) bool {
+func shouldForcePipelineRun(completedCond *metav1.Condition, reconciliationInterval time.Duration, reconcileAfterFailure bool) bool {
 	if completedCond == nil || time.Since(completedCond.LastTransitionTime.Time) <= reconciliationInterval {
 		return false
 	}
-	return completedCond.Status == v1.ConditionTrue ||
+	return completedCond.Status == metav1.ConditionTrue ||
 		(reconcileAfterFailure && workflowCompletedWithFailure(completedCond))
 }
 
@@ -1891,7 +1966,7 @@ func getResourceLabels(rr *unstructured.Unstructured) map[string]string {
 }
 
 func shouldUpdateLastSuccessfulConfigureWorkflowTime(
-	workflowCompletedCondition *clusterv1.Condition,
+	workflowCompletedCondition *metav1.Condition,
 	rr *unstructured.Unstructured,
 ) bool {
 	lastTransitionTime := workflowCompletedCondition.LastTransitionTime.Format(time.RFC3339)
@@ -1901,7 +1976,7 @@ func shouldUpdateLastSuccessfulConfigureWorkflowTime(
 	return lastTransitionTime != lastSuccessfulLegacy || lastTransitionTime != lastSuccessfulKratix
 }
 
-func updateLastSuccessfulConfigureWorkflowTime(workflowCompletedCondition *clusterv1.Condition, rr *unstructured.Unstructured, opts opts) error {
+func updateLastSuccessfulConfigureWorkflowTime(workflowCompletedCondition *metav1.Condition, rr *unstructured.Unstructured, opts opts) error {
 	lastTransitionTime := workflowCompletedCondition.LastTransitionTime.Format(time.RFC3339)
 	resourceutil.SetStatus(rr, opts.logger, "lastSuccessfulConfigureWorkflowTime", lastTransitionTime)
 	if err := resourceutil.SetKratixWorkflowsStatus(rr, "lastSuccessfulConfigureWorkflowTime", lastTransitionTime); err != nil {

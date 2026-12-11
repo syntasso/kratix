@@ -1,0 +1,9 @@
+apiVersion: test.kratix.io/v1alpha1
+kind: ReadyCheck
+metadata:
+  name: ready-check-writes-ready
+  namespace: default
+spec:
+  sleepSeconds: 0
+  shouldFail: false
+  writeReadyCondition: true

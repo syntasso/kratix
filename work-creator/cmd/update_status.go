@@ -93,6 +93,20 @@ func updateStatusOnce(ctx context.Context, baseDir string, params *helpers.Param
 			"remove it from the '/kratix/metadata/status.yaml' file", resourceutil.HealthChecksSucceededCondition)
 	}
 
+	for _, conditionType := range []string{"Ready", "Reconciling", "Stalled"} {
+		if hasCondition(incomingStatus, conditionType) {
+			return fmt.Errorf("'%s' is a kratix managed condition that cannot be updated via workflows; "+
+				"remove it from the '/kratix/metadata/status.yaml' file", conditionType)
+		}
+	}
+
+	if params.WorkflowType == v1alpha1.WorkflowTypeResource {
+		if _, ok := incomingStatus["observedGeneration"]; ok {
+			return fmt.Errorf("'observedGeneration' is a kratix managed status field that cannot be updated via workflows; " +
+				"remove update to 'observedGeneration' from the '/kratix/metadata/status.yaml' file")
+		}
+	}
+
 	if params.WorkflowType == v1alpha1.WorkflowTypePromise {
 		for key := range incomingStatus {
 			if v1alpha1.IsKratixOwnedPromiseStatusField(key) {
