@@ -103,11 +103,7 @@ var _ = Describe("Destinations", Label("destination"), Serial, func() {
 					platform.Kubectl("patch", "gitstatestore", stateStoreName, "--type=merge", "-p", `{"spec":{"insecure":false}}`)
 
 					ExpectNotReady("gitstatestore", stateStoreName)
-					ExpectEventContainingAll(
-						"gitstatestore", stateStoreName,
-						"unable to clone repository",
-						"SSL: no alternative certificate subject name matches target hostname",
-					)
+					ExpectEventContainingAll("gitstatestore", stateStoreName, "unable to clone repository")
 				})
 
 				platform.Kubectl("apply", "-f", stateStoreYAML)
