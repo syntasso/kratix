@@ -31,13 +31,17 @@ var _ = Describe("ConditionsForPromise", func() {
 
 			Expect(ready.Type).To(Equal("Ready"))
 			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-			Expect(ready.Reason).To(Equal("Ready"))
+			Expect(ready.Reason).To(Equal("ReconciliationSucceeded"))
 			Expect(ready.ObservedGeneration).To(Equal(int64(2)))
 			Expect(reconciling.Type).To(Equal("Reconciling"))
 			Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
+			Expect(reconciling.Reason).To(Equal("ReconciliationSucceeded"))
+			Expect(reconciling.Message).To(Equal("Reconciliation succeeded"))
 			Expect(reconciling.ObservedGeneration).To(Equal(int64(2)))
 			Expect(stalled.Type).To(Equal("Stalled"))
 			Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
+			Expect(stalled.Reason).To(Equal("ReconciliationSucceeded"))
+			Expect(stalled.Message).To(Equal("Reconciliation succeeded"))
 			Expect(stalled.ObservedGeneration).To(Equal(int64(2)))
 		})
 	})
@@ -47,7 +51,7 @@ var _ = Describe("ConditionsForPromise", func() {
 			oldReady := metav1.Condition{
 				Type:               "Ready",
 				Status:             metav1.ConditionTrue,
-				Reason:             "Ready",
+				Reason:             "ReconciliationSucceeded",
 				Message:            "Ready",
 				ObservedGeneration: 1,
 				LastTransitionTime: metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),

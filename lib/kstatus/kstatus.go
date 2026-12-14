@@ -10,7 +10,7 @@ const (
 	ReconcilingConditionType = "Reconciling"
 	StalledConditionType     = "Stalled"
 
-	ReadyReason                       = "Ready"
+	ReconciliationSucceededReason     = "ReconciliationSucceeded"
 	ReconcilingReason                 = "Reconciling"
 	StalledReason                     = "Stalled"
 	LatestGenerationNotObservedReason = "LatestGenerationNotObserved"
@@ -55,7 +55,7 @@ type outcome struct {
 }
 
 func readyOutcome() outcome {
-	return outcome{kind: outcomeReady, reason: ReadyReason, message: "Ready"}
+	return outcome{kind: outcomeReady, reason: ReconciliationSucceededReason, message: "Ready"}
 }
 
 func reconcilingOutcome(reason, message string) outcome {
@@ -87,8 +87,8 @@ func conditionsForOutcome(generation int64, existingConditions []metav1.Conditio
 		return ready, reconciling, stalled
 	default:
 		ready = newCondition(ReadyConditionType, metav1.ConditionTrue, result.reason, result.message, generation)
-		reconciling = newCondition(ReconcilingConditionType, metav1.ConditionFalse, ReadyReason, "Not reconciling", generation)
-		stalled = newCondition(StalledConditionType, metav1.ConditionFalse, ReadyReason, "Not stalled", generation)
+		reconciling = newCondition(ReconcilingConditionType, metav1.ConditionFalse, ReconciliationSucceededReason, "Reconciliation succeeded", generation)
+		stalled = newCondition(StalledConditionType, metav1.ConditionFalse, ReconciliationSucceededReason, "Reconciliation succeeded", generation)
 		return ready, reconciling, stalled
 	}
 }

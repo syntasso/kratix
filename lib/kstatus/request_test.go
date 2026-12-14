@@ -46,7 +46,7 @@ var _ = Describe("ConditionsForRequest", func() {
 
 			Expect(ready.Type).To(Equal("Ready"))
 			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-			Expect(ready.Reason).To(Equal("Ready"))
+			Expect(ready.Reason).To(Equal("ReconciliationSucceeded"))
 			Expect(ready.Message).NotTo(BeEmpty())
 			Expect(ready.ObservedGeneration).To(Equal(int64(3)))
 			Expect(ready.LastTransitionTime.IsZero()).To(BeTrue())
@@ -110,7 +110,7 @@ var _ = Describe("ConditionsForRequest", func() {
 			oldReady := metav1.Condition{
 				Type:               "Ready",
 				Status:             metav1.ConditionTrue,
-				Reason:             "Ready",
+				Reason:             "ReconciliationSucceeded",
 				Message:            "Ready",
 				ObservedGeneration: 1,
 				LastTransitionTime: metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
@@ -153,7 +153,7 @@ var _ = Describe("ConditionsForRequest", func() {
 			conditions := withCondition(healthyRequestConditions(),
 				condition("ConfigureWorkflowCompleted", metav1.ConditionFalse, "PipelinesInProgress", "Pipelines are still in progress"))
 			conditions = withCondition(conditions, metav1.Condition{
-				Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", Message: "Ready", ObservedGeneration: 3,
+				Type: "Ready", Status: metav1.ConditionTrue, Reason: "ReconciliationSucceeded", Message: "Ready", ObservedGeneration: 3,
 			})
 
 			ready, reconciling, _ := kstatus.ConditionsForRequest(requestState(conditions))

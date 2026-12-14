@@ -746,9 +746,9 @@ var _ = Describe("HealthRecordController", func() {
 			})
 
 			It("keeps the Ready, Reconciling and Stalled conditions and their observed generation when it writes the status", func() {
-				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 4})
-				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Reconciling", Status: metav1.ConditionFalse, Reason: "Ready", ObservedGeneration: 4})
-				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Stalled", Status: metav1.ConditionFalse, Reason: "Ready", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Reconciling", Status: metav1.ConditionFalse, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Stalled", Status: metav1.ConditionFalse, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
 				Expect(fakeK8sClient.Status().Update(ctx, resource)).To(Succeed())
 
 				updated := reconcile()

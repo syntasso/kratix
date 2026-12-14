@@ -2308,7 +2308,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					Expect(resourceutil.GetObservedGeneration(request)).To(Equal(request.GetGeneration()))
 					Expect(resourceutil.GetCondition(request, "Ready")).To(SatisfyAll(
 						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "Ready"),
+						HaveField("Reason", "ReconciliationSucceeded"),
 						HaveField("ObservedGeneration", request.GetGeneration()),
 					))
 					Expect(resourceutil.GetCondition(request, "Reconciling")).To(SatisfyAll(

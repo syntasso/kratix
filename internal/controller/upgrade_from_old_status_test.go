@@ -173,7 +173,7 @@ var _ = Describe("Upgrading from a status written by an older Kratix", func() {
 
 				Expect(resourceutil.GetCondition(updated, "Ready")).To(SatisfyAll(
 					HaveField("Status", metav1.ConditionTrue),
-					HaveField("Reason", "Ready"),
+					HaveField("Reason", "ReconciliationSucceeded"),
 					HaveField("ObservedGeneration", int64(1)),
 				))
 				Expect(resourceutil.GetCondition(updated, "Reconciling").Status).To(Equal(metav1.ConditionFalse))
@@ -333,7 +333,7 @@ var _ = Describe("Upgrading from a status written by an older Kratix", func() {
 
 				Expect(resourceutil.GetCondition(updated, "Ready")).To(SatisfyAll(
 					HaveField("Status", metav1.ConditionTrue),
-					HaveField("Reason", "Ready"),
+					HaveField("Reason", "ReconciliationSucceeded"),
 					HaveField("ObservedGeneration", int64(1)),
 				))
 			})
