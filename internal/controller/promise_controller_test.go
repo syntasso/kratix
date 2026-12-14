@@ -2765,7 +2765,7 @@ var _ = Describe("PromiseController", func() {
 			})
 		})
 
-		When("the requirements are not fulfilled", func() {
+		When("a required Promise is not installed", func() {
 			BeforeEach(func() {
 				promiseResourceName = "namespaces"
 				expectedCRDName = promiseResourceName + "." + promiseGroup
@@ -2780,13 +2780,13 @@ var _ = Describe("PromiseController", func() {
 				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 			})
 
-			It("is Reconciling and not Ready", func() {
+			It("is Stalled and not Ready", func() {
 				Expect(promise.Status.ObservedGeneration).To(Equal(int64(1)))
 
-				reconciling := apimeta.FindStatusCondition(promise.Status.Conditions, "Reconciling")
-				Expect(reconciling).NotTo(BeNil())
-				Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-				Expect(reconciling.Reason).To(Equal("RequirementsNotFulfilled"))
+				stalled := apimeta.FindStatusCondition(promise.Status.Conditions, "Stalled")
+				Expect(stalled).NotTo(BeNil())
+				Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
+				Expect(stalled.Reason).To(Equal("RequirementsNotInstalled"))
 
 				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
 				Expect(ready).NotTo(BeNil())

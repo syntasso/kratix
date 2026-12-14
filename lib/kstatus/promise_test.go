@@ -122,10 +122,24 @@ var _ = Describe("ConditionsForPromise", func() {
 		})
 	})
 
-	When("the requirements are not fulfilled", func() {
-		It("is Reconciling", func() {
+	When("a required Promise is missing or at the wrong version", func() {
+		It("is Stalled and not Ready", func() {
 			conditions := withCondition(healthyPromiseConditions(),
 				condition("RequirementsFulfilled", metav1.ConditionFalse, "RequirementsNotInstalled", "Requirements not fulfilled"))
+
+			ready, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
+
+			Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
+			Expect(stalled.Reason).To(Equal("RequirementsNotInstalled"))
+			Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		})
+	})
+
+	When("a required Promise is installed but not yet available", func() {
+		It("is Reconciling", func() {
+			conditions := withCondition(healthyPromiseConditions(),
+				condition("RequirementsFulfilled", metav1.ConditionFalse, "RequirementsNotAvailable", "Requirements not fulfilled"))
 
 			_, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
 

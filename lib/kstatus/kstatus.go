@@ -20,6 +20,7 @@ const (
 	WorkflowRunningReason             = "WorkflowRunning"
 	PromiseUnavailableReason          = "PromiseUnavailable"
 	RequirementsNotFulfilledReason    = "RequirementsNotFulfilled"
+	RequirementsNotInstalledReason    = "RequirementsNotInstalled"
 	WorksRejectedReason               = "WorksRejected"
 	WorksUnscheduledReason            = "WorksUnscheduled"
 	WorksPendingReason                = "WorksPending"

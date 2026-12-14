@@ -171,12 +171,12 @@ var _ = Describe("Ready, Reconciling and Stalled conditions on a Promise", func(
 	It("is not Ready until the Promises it requires are installed", func() {
 		platform.Kubectl("apply", "-f", filepath.Join(readyConditionsAssetsPath, "promise-with-requirement.yaml"))
 
-		By("reporting Reconciling while its required Promise is missing", func() {
+		By("reporting Stalled while its required Promise is missing", func() {
 			Eventually(func(g Gomega) {
 				snapshot := readyConditionsSnapshotOfPromise(g, readyConditionsPromiseWithRequirement)
 				g.Expect(snapshot.condition("ConfigureWorkflowCompleted")).To(HaveField("Status", metav1.ConditionTrue))
 				g.Expect(snapshot.condition("RequirementsFulfilled")).To(HaveField("Status", metav1.ConditionFalse))
-				g.Expect(snapshot.condition("Reconciling")).To(HaveField("Status", metav1.ConditionTrue))
+				g.Expect(snapshot.condition("Stalled")).To(HaveField("Status", metav1.ConditionTrue))
 				g.Expect(snapshot.condition("Ready")).To(HaveField("Status", metav1.ConditionFalse))
 			}).Should(Succeed())
 		})

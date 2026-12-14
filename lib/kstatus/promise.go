@@ -38,6 +38,9 @@ func promiseOutcome(state PromiseState) outcome {
 
 	requirementsFulfilled := meta.FindStatusCondition(state.Conditions, requirementsFulfilledConditionType)
 	if requirementsFulfilled != nil && requirementsFulfilled.Status == metav1.ConditionFalse {
+		if requirementsFulfilled.Reason == RequirementsNotInstalledReason {
+			return stalledOutcome(RequirementsNotInstalledReason, messageOrDefault(requirementsFulfilled, "A required Promise is not installed"))
+		}
 		return reconcilingOutcome(RequirementsNotFulfilledReason, messageOrDefault(requirementsFulfilled, "Waiting for the required Promises"))
 	}
 
