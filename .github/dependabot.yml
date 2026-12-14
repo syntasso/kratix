@@ -27,7 +27,7 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: gomod
-    directory: /test/system/assets/promise-release/test-server
+    directory: /test/system/v1alpha1/assets/promise-release/test-server
     schedule:
       interval: weekly
       day: monday

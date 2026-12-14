@@ -1,10 +1,15 @@
 # System tests
 
-These specs run against a real Kratix on kind clusters.
+These specs run against a real Kratix on kind clusters. There are two suites:
+
+- `test/system/` tests Kratix with v1 Promises.
+- `test/system/v1alpha1/` tests Kratix with v1alpha1 Promises.
 
 ```sh
-make system-test                         # recreate the clusters, then run the suite
-make run-system-test                     # run against clusters that are already up
+make system-test                         # recreate the clusters, then run both suites
+make run-system-test                     # run both suites against clusters that are already up
+make run-system-test-v1                  # run only the v1 suite
+make run-system-test-v1alpha1            # run only the v1alpha1 suite
 GINKGO_PROCS=--procs=4 make system-test  # cap parallelism
 ```
 
