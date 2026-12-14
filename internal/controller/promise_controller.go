@@ -220,27 +220,8 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	// Mark the Promise.Status.Conditions to Unavailable
 	updateConditionOnPromise(promise, promiseUnavailableStatusCondition())
 
-	requirementsChanged := r.refreshRequirementsStatus(ctx, promise)
-	if requirementsChanged {
-		if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
-			// Mark the Promise.Status.Conditions to `Message: "Pending"`
-			updateConditionOnPromise(promise, promiseReconciledPendingCondition("RequirementsNotFulfilled"))
-		}
-
-		if result, statusUpdateErr := r.updatePromiseStatus(ctx, promise); statusUpdateErr != nil || !result.IsZero() {
-			return result, statusUpdateErr
-		}
-
-		// If the originalStatus was available, now we have transitioned to an Unavailable or Pending state
-		// therefore we need to produce an event to inform of this transition
-		if originalStatus == v1alpha1.PromiseStatusAvailable {
-			msg := "Promise no longer available: Requirements have changed"
-			r.EventRecorder.Eventf(promise, nil, "Warning", "Unavailable", "Unavailable", "%s", msg)
-			logging.Info(r.Log, msg)
-		}
-
-		logging.Warn(logger, "promise requirements changed; requeueing")
-		return ctrl.Result{}, nil
+	if r.refreshRequirementsStatus(ctx, promise) {
+		return r.updateStatusAfterRequirementsChanged(ctx, promise, originalStatus, logger)
 	}
 
 	var rrCRD *apiextensionsv1.CustomResourceDefinition
@@ -707,6 +688,33 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 		return true
 	}
 	return false
+}
+
+func (r *PromiseReconciler) updateStatusAfterRequirementsChanged(
+	ctx context.Context,
+	promise *v1alpha1.Promise,
+	originalStatus string,
+	logger logr.Logger,
+) (ctrl.Result, error) {
+	if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+		// Mark the Promise.Status.Conditions to `Message: "Pending"`
+		updateConditionOnPromise(promise, promiseReconciledPendingCondition("RequirementsNotFulfilled"))
+	}
+
+	if result, statusUpdateErr := r.updatePromiseStatus(ctx, promise); statusUpdateErr != nil || !result.IsZero() {
+		return result, statusUpdateErr
+	}
+
+	// If the originalStatus was available, now we have transitioned to an Unavailable or Pending state
+	// therefore we need to produce an event to inform of this transition
+	if originalStatus == v1alpha1.PromiseStatusAvailable {
+		msg := "Promise no longer available: Requirements have changed"
+		r.EventRecorder.Eventf(promise, nil, "Warning", "Unavailable", "Unavailable", "%s", msg)
+		logging.Info(r.Log, msg)
+	}
+
+	logging.Warn(logger, "promise requirements changed; requeueing")
+	return ctrl.Result{}, nil
 }
 
 func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise,
