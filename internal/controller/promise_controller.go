@@ -178,8 +178,8 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return ctrl.Result{}, err
 	}
 
-	if statusChanged := seedResourcesReconciledGenerationAndSetReadinessConditions(promise); statusChanged {
-		logging.Debug(logger, "resources reconciled generation or Ready, Reconciling or Stalled condition changed; updating status")
+	if statusChanged := seedResourcesLastReconciledAtGenerationAndSetReadinessConditions(promise); statusChanged {
+		logging.Debug(logger, "resources last reconciled at generation or Ready, Reconciling or Stalled condition changed; updating status")
 		return r.updatePromiseStatus(ctx, promise)
 	}
 
@@ -717,8 +717,8 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 		return ctrl.Result{}, r.removeReconcileResourcesLabel(ctx, promise)
 	}
 
-	logging.Debug(logger, "updating resources reconciled generation", "from", promise.Status.Kratix.ResourcesReconciledGeneration, "to", promise.GetGeneration())
-	promise.Status.Kratix.ResourcesReconciledGeneration = promise.GetGeneration()
+	logging.Debug(logger, "updating resources last reconciled at generation", "from", promise.Status.Kratix.ResourcesLastReconciledAtGeneration, "to", promise.GetGeneration())
+	promise.Status.Kratix.ResourcesLastReconciledAtGeneration = promise.GetGeneration()
 
 	// at the beginning of Promise reconciliation, we set promise availability to unavailable so
 	// if reconciliation exits at an earlier point, promise is marked as unavailable
@@ -908,19 +908,19 @@ func shouldReconcileResources(promise *v1alpha1.Promise) bool {
 		return true
 	}
 
-	if promise.GetGeneration() != promise.Status.Kratix.ResourcesReconciledGeneration && promise.GetGeneration() != 1 {
+	if promise.GetGeneration() != promise.Status.Kratix.ResourcesLastReconciledAtGeneration && promise.GetGeneration() != 1 {
 		return true
 	}
 	return false
 }
 
-func resourcesReconciledGenerationIsMissing(promise *v1alpha1.Promise) bool {
-	return promise.Status.Kratix.ResourcesReconciledGeneration == 0 && promise.GetGeneration() > 0
+func resourcesLastReconciledAtGenerationIsMissing(promise *v1alpha1.Promise) bool {
+	return promise.Status.Kratix.ResourcesLastReconciledAtGeneration == 0 && promise.GetGeneration() > 0
 }
 
 // Before this field existed, status.observedGeneration recorded when all resource
 // requests were last reconciled, so Promises created before the upgrade start from it.
-func initialResourcesReconciledGeneration(promise *v1alpha1.Promise) int64 {
+func initialResourcesLastReconciledAtGeneration(promise *v1alpha1.Promise) int64 {
 	if promise.Status.ObservedGeneration > 0 {
 		return promise.Status.ObservedGeneration
 	}
@@ -933,15 +933,15 @@ func (r *PromiseReconciler) markLatestGenerationAsObserved(ctx context.Context, 
 	return ctrl.Result{}, r.Client.Status().Patch(ctx, promise, client.RawPatch(types.MergePatchType, []byte(observedGenerationPatch)))
 }
 
-func seedResourcesReconciledGenerationAndSetReadinessConditions(promise *v1alpha1.Promise) bool {
+func seedResourcesLastReconciledAtGenerationAndSetReadinessConditions(promise *v1alpha1.Promise) bool {
 	isBeingDeleted := !promise.DeletionTimestamp.IsZero()
 	if isBeingDeleted {
 		return false
 	}
 
 	readinessConditionsChanged := setReadinessConditions(promise)
-	if resourcesReconciledGenerationIsMissing(promise) {
-		promise.Status.Kratix.ResourcesReconciledGeneration = initialResourcesReconciledGeneration(promise)
+	if resourcesLastReconciledAtGenerationIsMissing(promise) {
+		promise.Status.Kratix.ResourcesLastReconciledAtGeneration = initialResourcesLastReconciledAtGeneration(promise)
 		return true
 	}
 	return readinessConditionsChanged

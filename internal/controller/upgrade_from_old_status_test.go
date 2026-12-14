@@ -520,7 +520,7 @@ var _ = Describe("Upgrading from a status written by an older Kratix", func() {
 
 				expectPromiseToBeReady(updated)
 				Expect(redisRequestLabels(existingRequest)).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
-				Expect(updated.Status.Kratix.ResourcesReconciledGeneration).To(Equal(int64(1)))
+				Expect(updated.Status.Kratix.ResourcesLastReconciledAtGeneration).To(Equal(int64(1)))
 			})
 		})
 
@@ -536,7 +536,7 @@ var _ = Describe("Upgrading from a status written by an older Kratix", func() {
 
 				expectPromiseToBeReady(updated)
 				Expect(redisRequestLabels(existingRequest)).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
-				Expect(updated.Status.Kratix.ResourcesReconciledGeneration).To(Equal(int64(3)))
+				Expect(updated.Status.Kratix.ResourcesLastReconciledAtGeneration).To(Equal(int64(3)))
 			})
 		})
 
@@ -552,7 +552,7 @@ var _ = Describe("Upgrading from a status written by an older Kratix", func() {
 
 				expectPromiseToBeReady(updated)
 				Expect(redisRequestLabels(existingRequest)).To(HaveKeyWithValue(resourceutil.WorkflowRunFromStartLabel, "true"))
-				Expect(updated.Status.Kratix.ResourcesReconciledGeneration).To(Equal(int64(3)))
+				Expect(updated.Status.Kratix.ResourcesLastReconciledAtGeneration).To(Equal(int64(3)))
 			})
 		})
 

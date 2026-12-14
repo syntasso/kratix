@@ -286,7 +286,7 @@ spec:
                       state
                     format: date-time
                     type: string
-                  resourcesReconciledGeneration:
+                  resourcesLastReconciledAtGeneration:
                     description: The Promise generation for which all resource requests
                       were last reconciled
                     format: int64

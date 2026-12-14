@@ -2262,7 +2262,7 @@ var _ = Describe("PromiseController", func() {
 
 				It("re runs resources only once for the new generation", func() {
 					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-					Expect(promise.Status.Kratix.ResourcesReconciledGeneration).To(Equal(promise.GetGeneration()))
+					Expect(promise.Status.Kratix.ResourcesLastReconciledAtGeneration).To(Equal(promise.GetGeneration()))
 
 					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(unbound), unbound)).To(Succeed())
 					labels := unbound.GetLabels()
@@ -2287,7 +2287,7 @@ var _ = Describe("PromiseController", func() {
 
 					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 					promise.Status.ObservedGeneration = 3
-					promise.Status.Kratix.ResourcesReconciledGeneration = 0
+					promise.Status.Kratix.ResourcesLastReconciledAtGeneration = 0
 					Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
 
 					_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
@@ -2303,7 +2303,7 @@ var _ = Describe("PromiseController", func() {
 
 				It("records the observed generation as the generation its resources were reconciled for", func() {
 					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-					Expect(promise.Status.Kratix.ResourcesReconciledGeneration).To(Equal(int64(3)))
+					Expect(promise.Status.Kratix.ResourcesLastReconciledAtGeneration).To(Equal(int64(3)))
 				})
 			})
 
@@ -2506,7 +2506,7 @@ var _ = Describe("PromiseController", func() {
 				configure := promise.Status.Kratix.Workflows["configure"]
 				configure.SuspendedGeneration = 1
 				promise.Status.Kratix.Workflows["configure"] = configure
-				promise.Status.Kratix.ResourcesReconciledGeneration = 1
+				promise.Status.Kratix.ResourcesLastReconciledAtGeneration = 1
 				Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
 				reconcileOnceToUpdateReadinessConditions(reconciler)
 

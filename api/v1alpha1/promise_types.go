@@ -253,7 +253,7 @@ type KratixPromiseStatus struct {
 	Workflows WorkflowStatuses `json:"workflows,omitempty"`
 
 	// The Promise generation for which all resource requests were last reconciled
-	ResourcesReconciledGeneration int64 `json:"resourcesReconciledGeneration,omitempty"`
+	ResourcesLastReconciledAtGeneration int64 `json:"resourcesLastReconciledAtGeneration,omitempty"`
 }
 
 type WorkflowStatuses map[string]WorkflowStatus
