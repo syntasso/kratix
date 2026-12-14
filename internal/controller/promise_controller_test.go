@@ -2228,7 +2228,7 @@ var _ = Describe("PromiseController", func() {
 				createResourceBinding(fakeK8sClient, promise, pinnedToOther, "v1.0.0")
 			})
 
-			updatePromiseSpec := func(version string) {
+			updatePromiseSpec := func(version string, beforeEachReconcile ...func(client.Object) error) {
 				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 				promise.Labels[v1alpha1.PromiseVersionLabel] = version
 				promise.Spec.DestinationSelectors = []v1alpha1.PromiseScheduling{
@@ -2239,10 +2239,29 @@ var _ = Describe("PromiseController", func() {
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 
 				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+					funcs: append([]func(client.Object) error{autoMarkCRDAsEstablished}, beforeEachReconcile...),
 				})
 				Expect(err).NotTo(HaveOccurred())
 			}
+
+			It("stays available while it re runs its resources", func() {
+				var availableStatuses []string
+				recordAvailableStatus := func(obj client.Object) error {
+					conditions, _, _ := unstructured.NestedSlice(obj.(*unstructured.Unstructured).Object, "status", "conditions")
+					for _, condition := range conditions {
+						if c, ok := condition.(map[string]any); ok && c["type"] == v1alpha1.PromiseAvailableConditionType {
+							availableStatuses = append(availableStatuses, c["status"].(string))
+						}
+					}
+					return nil
+				}
+
+				updatePromiseSpec("v1.1.0", recordAvailableStatus)
+
+				Expect(redisRequestLabels(boundToLatest)).To(HaveKeyWithValue(resourceutil.WorkflowRunFromStartLabel, "true"))
+				Expect(availableStatuses).NotTo(BeEmpty())
+				Expect(availableStatuses).To(HaveEach(string(metav1.ConditionTrue)))
+			})
 
 			When("the version stays the same", func() {
 				BeforeEach(func() {

@@ -205,7 +205,12 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 	// Gather Promise original information
 	originalStatus := promise.Status.Kratix.Status
-	originalAvailableCondition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType)
+	// Copied because GetCondition points into the conditions that are marked unavailable below.
+	var originalAvailableCondition *metav1.Condition
+	if condition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType); condition != nil {
+		conditionCopy := *condition
+		originalAvailableCondition = &conditionCopy
+	}
 
 	// Set status to unavailable, at the end of this function we set it to
 	// available. If at any time we return early, it persisted as unavailable
@@ -312,7 +317,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 		logging.Info(logger, "requirements fulfilled", "requirementsStatus", promise.Status.RequiredPromises)
 		if shouldReconcileResources(promise) {
-			return r.reconcileResources(ctx, logger, promise, rrGVK, originalStatus)
+			return r.reconcileResources(ctx, logger, promise, rrGVK, originalStatus, originalAvailableCondition)
 		}
 	} else {
 		logging.Debug(logger, "Promise only contains dependencies; skipping API and dynamic controller creation")
@@ -705,7 +710,7 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 }
 
 func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise,
-	rrGVK *schema.GroupVersionKind, originalPromiseAvailability string) (ctrl.Result, error) {
+	rrGVK *schema.GroupVersionKind, originalPromiseAvailability string, originalAvailableCondition *metav1.Condition) (ctrl.Result, error) {
 	logging.Debug(logger, "reconciling resource requests", "promiseName", promise.Name)
 	if err := r.reconcileAllRRs(ctx, promise, rrGVK); err != nil {
 		return ctrl.Result{}, err
@@ -723,9 +728,15 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 	// at the beginning of Promise reconciliation, we set promise availability to unavailable so
 	// if reconciliation exits at an earlier point, promise is marked as unavailable
 	// here we check if the previous promise.status.status is available
-	// and set it back to available before we update the promise status to avoid flickering promise availability
+	// and set it back to available before we update the promise status to avoid flickering promise availability.
+	// Resource requests back off while the PromiseAvailable condition is False, so a flicker
+	// here would delay the resource requests this function has just asked to re-run.
 	if originalPromiseAvailability == v1alpha1.PromiseStatusAvailable {
 		promise.Status.Status = v1alpha1.PromiseStatusAvailable
+		promise.Status.Kratix.Status = v1alpha1.PromiseStatusAvailable
+		if originalAvailableCondition != nil {
+			updateConditionOnPromise(promise, *originalAvailableCondition)
+		}
 	}
 
 	return r.updatePromiseStatus(ctx, promise)
