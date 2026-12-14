@@ -5,6 +5,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
 type RequestState struct {
@@ -15,72 +17,73 @@ type RequestState struct {
 }
 
 func ConditionsForRequest(state RequestState) (ready, reconciling, stalled metav1.Condition) {
-	return conditionsForOutcome(state.Generation, state.Conditions, requestOutcome(state))
+	outcome, reason, message := requestOutcome(state)
+	return conditionsFor(state.Generation, state.Conditions, outcome, reason, message)
 }
 
-func requestOutcome(state RequestState) outcome {
-	reconciled := meta.FindStatusCondition(state.Conditions, reconciledConditionType)
-	if reconciled != nil && reconciled.Reason == pausedReconciliationReason {
-		return reconcilingOutcome(PausedReason, "Reconciliation is paused")
+func requestOutcome(state RequestState) (outcome, reason, message string) {
+	reconciled := meta.FindStatusCondition(state.Conditions, resourceutil.ReconciledCondition)
+	if reconciled != nil && reconciled.Reason == resourceutil.PausedReconciliationReason {
+		return resourceutil.ReconcilingCondition, pausedReason, "Reconciliation is paused"
 	}
-	if reconciled != nil && reconciled.Reason == WorkflowSuspendedReason {
-		return reconcilingOutcome(WorkflowSuspendedReason, "The workflow is suspended")
+	if reconciled != nil && reconciled.Reason == resourceutil.WorkflowSuspendedReason {
+		return resourceutil.ReconcilingCondition, resourceutil.WorkflowSuspendedReason, "The workflow is suspended"
 	}
 
 	if state.ObservedGeneration < state.Generation {
-		return reconcilingOutcome(LatestGenerationNotObservedReason, "Kratix has not started on the latest generation yet")
+		return resourceutil.ReconcilingCondition, latestGenerationNotObservedReason, "Kratix has not started on the latest generation yet"
 	}
 
-	workflowCompleted := meta.FindStatusCondition(state.Conditions, configureWorkflowCompletedConditionType)
+	workflowCompleted := meta.FindStatusCondition(state.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)
 	if workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse {
-		if workflowCompleted.Reason == ConfigureWorkflowFailedReason {
-			return stalledOutcome(ConfigureWorkflowFailedReason, messageOrDefault(workflowCompleted, "The configure workflow failed"))
+		if workflowCompleted.Reason == resourceutil.ConfigureWorkflowCompletedFailedReason {
+			return resourceutil.StalledCondition, resourceutil.ConfigureWorkflowCompletedFailedReason, messageOrDefault(workflowCompleted, "The configure workflow failed")
 		}
-		return reconcilingOutcome(WorkflowRunningReason, "Waiting for the configure workflow to finish")
+		return resourceutil.ReconcilingCondition, workflowRunningReason, "Waiting for the configure workflow to finish"
 	}
 
-	if meta.IsStatusConditionFalse(state.Conditions, promiseAvailableConditionType) {
-		return reconcilingOutcome(PromiseUnavailableReason, "Waiting for the Promise to become available")
+	if meta.IsStatusConditionFalse(state.Conditions, resourceutil.PromiseAvailableCondition) {
+		return resourceutil.ReconcilingCondition, promiseUnavailableReason, "Waiting for the Promise to become available"
 	}
 
-	worksSucceeded := meta.FindStatusCondition(state.Conditions, worksSucceededConditionType)
+	worksSucceeded := meta.FindStatusCondition(state.Conditions, resourceutil.WorksSucceededCondition)
 	if worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionFalse {
-		return stalledOutcome(worksSucceeded.Reason, messageOrDefault(worksSucceeded, "Some Works failed"))
+		return resourceutil.StalledCondition, worksSucceeded.Reason, messageOrDefault(worksSucceeded, "Some Works failed")
 	}
 
-	if reconciled != nil && reconciled.Status == metav1.ConditionFalse && reconciled.Reason == WorksRejectedReason {
-		return stalledOutcome(WorksRejectedReason, messageOrDefault(reconciled, "Some Works were rejected"))
+	if reconciled != nil && reconciled.Status == metav1.ConditionFalse && reconciled.Reason == resourceutil.WorksRejectedReason {
+		return resourceutil.StalledCondition, resourceutil.WorksRejectedReason, messageOrDefault(reconciled, "Some Works were rejected")
 	}
 
 	if len(state.UnscheduledWorks) > 0 {
-		return stalledOutcome(WorksUnscheduledReason, "Some Works could not be scheduled: "+strings.Join(state.UnscheduledWorks, ", "))
+		return resourceutil.StalledCondition, worksUnscheduledReason, "Some Works could not be scheduled: " + strings.Join(state.UnscheduledWorks, ", ")
 	}
 
-	healthChecks := meta.FindStatusCondition(state.Conditions, healthChecksSucceededConditionType)
+	healthChecks := meta.FindStatusCondition(state.Conditions, resourceutil.HealthChecksSucceededCondition)
 	if healthChecks != nil && healthChecks.Status == metav1.ConditionFalse {
-		return stalledOutcome(healthChecks.Reason, messageOrDefault(healthChecks, "Health checks are failing"))
+		return resourceutil.StalledCondition, healthChecks.Reason, messageOrDefault(healthChecks, "Health checks are failing")
 	}
 
 	hasNoConfigureWorkflow := workflowCompleted == nil
 	if hasNoConfigureWorkflow {
-		return readyOutcome()
+		return resourceutil.ReadyCondition, reconciliationSucceededReason, "Ready"
 	}
 
 	if worksSucceeded == nil || worksSucceeded.Status == metav1.ConditionUnknown {
-		return reconcilingOutcome(WorksPendingReason, messageOrDefault(worksSucceeded, "Waiting for the Works to succeed"))
+		return resourceutil.ReconcilingCondition, worksPendingReason, messageOrDefault(worksSucceeded, "Waiting for the Works to succeed")
 	}
 	if reconciled != nil && reconciled.Status == metav1.ConditionUnknown {
-		return reconcilingOutcome(reconciled.Reason, messageOrDefault(reconciled, "Waiting for reconciliation to finish"))
+		return resourceutil.ReconcilingCondition, reconciled.Reason, messageOrDefault(reconciled, "Waiting for reconciliation to finish")
 	}
 	if healthChecks != nil && healthChecks.Status == metav1.ConditionUnknown {
-		return reconcilingOutcome(WaitingForHealthRecordsReason, "Waiting for health records")
+		return resourceutil.ReconcilingCondition, waitingForHealthRecordsReason, "Waiting for health records"
 	}
 
 	if reconciled != nil && reconciled.Status == metav1.ConditionTrue {
-		return readyOutcome()
+		return resourceutil.ReadyCondition, reconciliationSucceededReason, "Ready"
 	}
 	if reconciled != nil && reconciled.Status == metav1.ConditionFalse {
-		return stalledOutcome(reconciled.Reason, messageOrDefault(reconciled, "Reconciliation failed"))
+		return resourceutil.StalledCondition, reconciled.Reason, messageOrDefault(reconciled, "Reconciliation failed")
 	}
-	return reconcilingOutcome(WaitingForReconciliationReason, "Waiting for reconciliation to finish")
+	return resourceutil.ReconcilingCondition, waitingForReconciliationReason, "Waiting for reconciliation to finish"
 }

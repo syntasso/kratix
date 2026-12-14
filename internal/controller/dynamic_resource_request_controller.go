@@ -1244,7 +1244,7 @@ func (r *DynamicResourceRequestController) setPausedReconciliationStatusConditio
 	reconciled := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 	if reconciled == nil || reconciled.Status != "Unknown" || reconciled.Message != "Paused" {
 		resourceutil.MarkReconciledPaused(rr)
-		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, pausedReconciliationReason, pausedReconciliationReason, "%s", eventMsg)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, resourceutil.PausedReconciliationReason, resourceutil.PausedReconciliationReason, "%s", eventMsg)
 		return r.Client.Status().Update(ctx, rr)
 	}
 	return nil
@@ -1254,10 +1254,10 @@ func (r *DynamicResourceRequestController) setWorkflowSuspendedStatusCondition(c
 	reconciled := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 	if reconciled == nil ||
 		reconciled.Status != metav1.ConditionUnknown ||
-		reconciled.Reason != workflowSuspendedReason ||
+		reconciled.Reason != resourceutil.WorkflowSuspendedReason ||
 		reconciled.Message != "Suspended" {
 		resourceutil.MarkReconciledSuspended(rr)
-		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, workflowSuspendedReason, workflowSuspendedReason, "%s", eventMsg)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, resourceutil.WorkflowSuspendedReason, resourceutil.WorkflowSuspendedReason, "%s", eventMsg)
 		return r.Client.Status().Update(ctx, rr)
 	}
 	return nil

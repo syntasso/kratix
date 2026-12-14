@@ -110,7 +110,7 @@ func SetConditionWithTransitionTime(obj *unstructured.Unstructured, condition *m
 
 func HasReconcilePausedCondition(obj *unstructured.Unstructured) bool {
 	cond := GetCondition(obj, ReconciledCondition)
-	return cond != nil && cond.Status == metav1.ConditionUnknown && cond.Reason == pausedReconciliationReason
+	return cond != nil && cond.Status == metav1.ConditionUnknown && cond.Reason == PausedReconciliationReason
 }
 
 func hasSameStatusReasonAndMessage(existing, condition *metav1.Condition) bool {

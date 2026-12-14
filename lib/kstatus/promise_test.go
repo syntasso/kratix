@@ -1,8 +1,6 @@
 package kstatus_test
 
 import (
-	"time"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,209 +10,85 @@ import (
 
 func healthyPromiseConditions() []metav1.Condition {
 	return []metav1.Condition{
-		condition("ConfigureWorkflowCompleted", metav1.ConditionTrue, "PipelinesExecutedSuccessfully", ""),
-		condition("RequirementsFulfilled", metav1.ConditionTrue, "RequirementsInstalled", "Requirements fulfilled"),
-		condition("WorksSucceeded", metav1.ConditionTrue, "WorksSucceeded", "All works associated with this promise are ready"),
-		condition("Reconciled", metav1.ConditionTrue, "Reconciled", "Reconciled"),
-		condition("Available", metav1.ConditionTrue, "PromiseAvailable", "Ready to fulfil resource requests"),
+		condition("ConfigureWorkflowCompleted", True, "PipelinesExecutedSuccessfully", ""),
+		condition("RequirementsFulfilled", True, "RequirementsInstalled", "Requirements fulfilled"),
+		condition("WorksSucceeded", True, "WorksSucceeded", "All works associated with this promise are ready"),
+		condition("Reconciled", True, "Reconciled", "Reconciled"),
+		condition("Available", True, "PromiseAvailable", "Ready to fulfil resource requests"),
 	}
 }
 
-func promiseState(conditions []metav1.Condition) kstatus.PromiseState {
-	return kstatus.PromiseState{Generation: 2, ObservedGeneration: 2, Conditions: conditions}
+// promise is a healthy Promise at generation 2 with the given conditions changed.
+func promise(changes ...metav1.Condition) kstatus.PromiseState {
+	return kstatus.PromiseState{Generation: 2, ObservedGeneration: 2, Conditions: withConditions(healthyPromiseConditions(), changes...)}
+}
+
+func promiseAtNewGeneration(changes ...metav1.Condition) kstatus.PromiseState {
+	state := promise(changes...)
+	state.Generation = 3
+	return state
+}
+
+func promiseWithout(conditionTypes ...string) kstatus.PromiseState {
+	state := promise()
+	state.Conditions = withoutConditions(state.Conditions, conditionTypes...)
+	return state
 }
 
 var _ = Describe("ConditionsForPromise", func() {
-	When("everything is good", func() {
-		It("is Ready at the current generation and neither Reconciling nor Stalled", func() {
-			ready, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(healthyPromiseConditions()))
+	var (
+		paused             = condition("Reconciled", Unknown, "PausedReconciliation", "Paused")
+		workflowFailed     = condition("ConfigureWorkflowCompleted", False, "ConfigureWorkflowFailed", "A Configure Pipeline has failed: install-operator")
+		requirementMissing = condition("RequirementsFulfilled", False, "RequirementsNotInstalled", "Required Promise kafka not installed")
+		worksFailing       = condition("WorksSucceeded", False, "WorksFailing", "Some works associated with this promise failed: [operator]")
+	)
 
-			Expect(ready.Type).To(Equal("Ready"))
-			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-			Expect(ready.Reason).To(Equal("ReconciliationSucceeded"))
-			Expect(ready.ObservedGeneration).To(Equal(int64(2)))
-			Expect(reconciling.Type).To(Equal("Reconciling"))
-			Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
-			Expect(reconciling.Reason).To(Equal("ReconciliationSucceeded"))
-			Expect(reconciling.Message).To(Equal("Reconciliation succeeded"))
-			Expect(reconciling.ObservedGeneration).To(Equal(int64(2)))
-			Expect(stalled.Type).To(Equal("Stalled"))
-			Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
-			Expect(stalled.Reason).To(Equal("ReconciliationSucceeded"))
-			Expect(stalled.Message).To(Equal("Reconciliation succeeded"))
-			Expect(stalled.ObservedGeneration).To(Equal(int64(2)))
-		})
-	})
+	expectOutcomeFor := func(outcome string) func(kstatus.PromiseState, string) {
+		return func(state kstatus.PromiseState, reason string) {
+			ready, reconciling, stalled := kstatus.ConditionsForPromise(state)
+			expectOutcome(ready, reconciling, stalled, outcome, reason)
+		}
+	}
 
-	When("the spec has changed and Kratix has not started on it yet", func() {
-		It("keeps the old Ready exactly as it was and is Reconciling", func() {
-			oldReady := metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ReconciliationSucceeded",
-				Message:            "Ready",
-				ObservedGeneration: 1,
-				LastTransitionTime: metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-			}
-			conditions := withCondition(healthyPromiseConditions(), oldReady)
+	DescribeTable("is Ready",
+		expectOutcomeFor("Ready"),
+		Entry("when every condition is healthy", promise(), "ReconciliationSucceeded"),
+	)
 
-			ready, reconciling, stalled := kstatus.ConditionsForPromise(kstatus.PromiseState{
-				Generation:         2,
-				ObservedGeneration: 1,
-				Conditions:         conditions,
-			})
+	DescribeTable("is Reconciling",
+		expectOutcomeFor("Reconciling"),
+		Entry("when reconciliation is paused", promise(paused), "Paused"),
+		Entry("when reconciliation is paused, even if the spec changed", promiseAtNewGeneration(paused), "Paused"),
+		Entry("when the workflow is suspended",
+			promise(condition("Reconciled", Unknown, "WorkflowSuspended", "Suspended")), "WorkflowSuspended"),
+		Entry("when Kratix has not started on the latest generation", promiseAtNewGeneration(), "LatestGenerationNotObserved"),
+		Entry("when the configure workflow is running",
+			promise(condition("ConfigureWorkflowCompleted", False, "PipelinesInProgress", "In progress")), "WorkflowRunning"),
+		Entry("when a required Promise is installed but not available",
+			promise(condition("RequirementsFulfilled", False, "RequirementsNotAvailable", "Not available")), "RequirementsNotFulfilled"),
+		Entry("when the Works are pending",
+			promise(condition("WorksSucceeded", Unknown, "WorksPending", "Pending")), "WorksPending"),
+		Entry("when the Promise is not Available",
+			promise(condition("Available", False, "PromiseUnavailable", "Unavailable")), "PromiseUnavailable"),
+		Entry("when the Promise has no Available condition", promiseWithout("Available"), "PromiseUnavailable"),
+		Entry("when Reconciled is not True yet",
+			promise(condition("Reconciled", Unknown, "WorkflowPending", "Pending")), "WaitingForReconciliation"),
+	)
 
-			Expect(ready).To(Equal(oldReady))
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("LatestGenerationNotObserved"))
-			Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
-		})
-	})
+	DescribeTable("is Stalled",
+		expectOutcomeFor("Stalled"),
+		Entry("when the configure workflow failed", promise(workflowFailed), "ConfigureWorkflowFailed"),
+		Entry("when a required Promise is missing or at the wrong version", promise(requirementMissing), "RequirementsNotInstalled"),
+		Entry("when some Works are failing, using the WorksSucceeded reason", promise(worksFailing), "WorksFailing"),
+	)
 
-	When("reconciliation is paused", func() {
-		It("is Reconciling, not Stalled", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("Reconciled", metav1.ConditionUnknown, "PausedReconciliation", "Paused"))
-
-			_, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("Paused"))
-			Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
-		})
-	})
-
-	When("the workflow is suspended", func() {
-		It("is Reconciling", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("Reconciled", metav1.ConditionUnknown, "WorkflowSuspended", "Suspended"))
-
-			_, reconciling, _ := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("WorkflowSuspended"))
-		})
-	})
-
-	When("the configure workflow has failed", func() {
-		It("is Stalled with a message that names the pipeline", func() {
-			conditions := []metav1.Condition{
-				condition("ConfigureWorkflowCompleted", metav1.ConditionFalse, "ConfigureWorkflowFailed", "A Configure Pipeline has failed: install-operator"),
-				condition("Reconciled", metav1.ConditionFalse, "ConfigureWorkflowFailed", "Failing"),
-			}
-
-			ready, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
-			Expect(stalled.Reason).To(Equal("ConfigureWorkflowFailed"))
-			Expect(stalled.Message).To(ContainSubstring("install-operator"))
-			Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
-			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			Expect(ready.Reason).To(Equal("ConfigureWorkflowFailed"))
-		})
-	})
-
-	When("the configure workflow is still running", func() {
-		It("is Reconciling", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("ConfigureWorkflowCompleted", metav1.ConditionFalse, "PipelinesInProgress", "Pipelines are still in progress"))
-
-			_, reconciling, _ := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("WorkflowRunning"))
-		})
-	})
-
-	When("a required Promise is missing or at the wrong version", func() {
-		It("is Stalled and not Ready", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("RequirementsFulfilled", metav1.ConditionFalse, "RequirementsNotInstalled", "Requirements not fulfilled"))
-
-			ready, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
-			Expect(stalled.Reason).To(Equal("RequirementsNotInstalled"))
-			Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
-			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		})
-	})
-
-	When("a required Promise is installed but not yet available", func() {
-		It("is Reconciling", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("RequirementsFulfilled", metav1.ConditionFalse, "RequirementsNotAvailable", "Requirements not fulfilled"))
-
-			_, reconciling, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("RequirementsNotFulfilled"))
-			Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
-		})
-	})
-
-	When("some Works are failing", func() {
-		It("is Stalled with the WorksSucceeded reason", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("WorksSucceeded", metav1.ConditionFalse, "WorksFailing", "Some works associated with this promise failed: [operator]"))
-
-			_, _, stalled := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
-			Expect(stalled.Reason).To(Equal("WorksFailing"))
-			Expect(stalled.Message).To(Equal("Some works associated with this promise failed: [operator]"))
-		})
-	})
-
-	When("the Works are pending", func() {
-		It("is Reconciling", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("WorksSucceeded", metav1.ConditionUnknown, "WorksPending", "Some works associated with this promise are not ready: [operator]"))
-
-			_, reconciling, _ := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("WorksPending"))
-		})
-	})
-
-	When("the Promise is not Available", func() {
-		It("is Reconciling", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("Available", metav1.ConditionFalse, "PromiseUnavailable", "Cannot fulfil resource requests"))
-
-			_, reconciling, _ := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("PromiseUnavailable"))
-		})
-	})
-
-	When("Reconciled is not True yet", func() {
-		It("is Reconciling even when an old WorksSucceeded is True", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("Reconciled", metav1.ConditionUnknown, "WorkflowPending", "Pending"))
-
-			ready, reconciling, _ := kstatus.ConditionsForPromise(promiseState(conditions))
-
-			Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-			Expect(reconciling.Reason).To(Equal("WaitingForReconciliation"))
-			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		})
-	})
-
-	When("the spec changed while paused", func() {
-		It("says Paused", func() {
-			conditions := withCondition(healthyPromiseConditions(),
-				condition("Reconciled", metav1.ConditionUnknown, "PausedReconciliation", "Paused"))
-
-			_, reconciling, _ := kstatus.ConditionsForPromise(kstatus.PromiseState{
-				Generation:         4,
-				ObservedGeneration: 3,
-				Conditions:         conditions,
-			})
-
-			Expect(reconciling.Reason).To(Equal("Paused"))
-		})
-	})
+	DescribeTable("passes on the message of the condition that stalled it",
+		func(state kstatus.PromiseState, message string) {
+			_, _, stalled := kstatus.ConditionsForPromise(state)
+			Expect(stalled.Message).To(Equal(message))
+		},
+		Entry("the configure workflow", promise(workflowFailed), workflowFailed.Message),
+		Entry("the requirements", promise(requirementMissing), requirementMissing.Message),
+		Entry("the Works", promise(worksFailing), worksFailing.Message),
+	)
 })

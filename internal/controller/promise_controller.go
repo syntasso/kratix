@@ -108,8 +108,6 @@ const (
 	requirementStateNotAvailable                   = "Requirement not available"
 	requirementUnknownInstallationState            = "Requirement state unknown"
 	pauseReconciliationLabel                       = v1alpha1.KratixPrefix + "paused"
-	pausedReconciliationReason                     = "PausedReconciliation"
-	workflowSuspendedReason                        = "WorkflowSuspended"
 )
 
 var (
@@ -442,7 +440,7 @@ func (r *PromiseReconciler) setPausedReconciliationStatusConditions(ctx context.
 		promiseAvailablePausedStatusCondition(),
 		promiseReconciledPausedCondition(),
 		"Paused",
-		pausedReconciliationReason,
+		resourceutil.PausedReconciliationReason,
 		eventMsg,
 	)
 }
@@ -471,7 +469,7 @@ func (r *PromiseReconciler) setWorkflowSuspendedStatusCondition(ctx context.Cont
 		promiseAvailableSuspendedStatusCondition(),
 		promiseReconciledSuspendedCondition(),
 		"Suspended",
-		workflowSuspendedReason,
+		resourceutil.WorkflowSuspendedReason,
 		eventMsg,
 	)
 }
@@ -800,7 +798,7 @@ func promiseAvailablePausedStatusCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             resourceutil.PausedReconciliationReason,
 	}
 }
 
@@ -810,7 +808,7 @@ func promiseAvailableSuspendedStatusCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             resourceutil.WorkflowSuspendedReason,
 	}
 }
 
@@ -880,7 +878,7 @@ func promiseReconciledPausedCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             resourceutil.PausedReconciliationReason,
 	}
 }
 
@@ -890,7 +888,7 @@ func promiseReconciledSuspendedCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             resourceutil.WorkflowSuspendedReason,
 	}
 }
 
@@ -1057,12 +1055,12 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *v1
 	switch {
 	case apierrors.IsNotFound(err):
 		state = requirementStateNotInstalled
-		updateConditionNotFulfilled(condition, "RequirementsNotInstalled", "Requirements not fulfilled")
+		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Requirements not fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", req.Name)
 
 	case err != nil:
 		state = requirementUnknownInstallationState
-		updateConditionNotFulfilled(condition, "RequirementsNotInstalled", "Unable to determine if requirements are fulfilled")
+		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Unable to determine if requirements are fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", required.Name)
 
 	default:
@@ -1136,7 +1134,7 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 		return restarted, nil, err
 	}
 
-	resumedFromPause := reconciledCond != nil && reconciledCond.Status == metav1.ConditionUnknown && reconciledCond.Reason == pausedReconciliationReason
+	resumedFromPause := reconciledCond != nil && reconciledCond.Status == metav1.ConditionUnknown && reconciledCond.Reason == resourceutil.PausedReconciliationReason
 	if resumedFromPause {
 		logging.Info(o.logger, "Promise unpaused; forcing reconciliation")
 		promise.Labels[resourceutil.ReconcileResourcesLabel] = "true"
@@ -2275,7 +2273,7 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 				{
 					Name:     "Ready",
 					Type:     "string",
-					JSONPath: ".status.conditions[?(@.type==\"Ready\")].status",
+					JSONPath: fmt.Sprintf(".status.conditions[?(@.type==\"%s\")].status", resourceutil.ReadyCondition),
 				},
 			}
 		}
@@ -2507,10 +2505,10 @@ func (r *PromiseReconciler) evaluateRequirementAgainstRevisions(
 	case err != nil:
 		logging.Error(r.Log, err, "failed to look up PromiseRevision for requirement",
 			"requirement", req.Name, "version", req.Version)
-		return requirementUnknownInstallationState, "RequirementsNotInstalled"
+		return requirementUnknownInstallationState, v1alpha1.PromiseRequirementsNotInstalledReason
 
 	case !exists:
-		return requirementStateNotInstalledAtSpecifiedVersion, "RequirementsNotInstalled"
+		return requirementStateNotInstalledAtSpecifiedVersion, v1alpha1.PromiseRequirementsNotInstalledReason
 
 	// Availability is a property of the Promise, not of a version: an Unavailable Promise
 	// cannot serve a request at any version, pinned or not, because the dynamic controller

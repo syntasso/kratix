@@ -28,16 +28,20 @@ const (
 	ManualReconciliationLabel              = "kratix.io/manual-reconciliation"
 	WorkflowRunFromStartLabel              = "internal.workflows.kratix.io/run-from-start"
 	ReconcileResourcesLabel                = "kratix.io/reconcile-resources"
-	promiseAvailableCondition              = "PromiseAvailable"
+	PromiseAvailableCondition              = "PromiseAvailable"
 	promiseRequirementsNotMetReason        = "PromiseRequirementsNotInstalled"
 	promiseRequirementsNotMetMessage       = "Promise Requirements are not installed"
 	promiseRequirementsMetReason           = "PromiseAvailable"
 	promiseRequirementsMetMessage          = "Promise Requirements are met"
 	WorksSucceededCondition                = "WorksSucceeded"
 	ReconciledCondition                    = "Reconciled"
-	pausedReconciliationReason             = "PausedReconciliation"
-	workflowSuspendedReason                = "WorkflowSuspended"
+	PausedReconciliationReason             = "PausedReconciliation"
+	WorkflowSuspendedReason                = "WorkflowSuspended"
 	DryRunWorksSucceededReason             = "DryRunSucceeded"
+
+	ReadyCondition       = "Ready"
+	ReconcilingCondition = "Reconciling"
+	StalledCondition     = "Stalled"
 
 	HealthChecksSucceededCondition      = "HealthChecksSucceeded"
 	HealthChecksAllRecordsHealthyReason = "AllRecordsHealthy"
@@ -173,7 +177,7 @@ func MarkReconciledPaused(obj *unstructured.Unstructured) {
 		Type:               ReconciledCondition,
 		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             PausedReconciliationReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
@@ -183,7 +187,7 @@ func MarkReconciledSuspended(obj *unstructured.Unstructured) {
 		Type:               ReconciledCondition,
 		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             WorkflowSuspendedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
@@ -586,7 +590,7 @@ func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger l
 	SetStatus(obj, logger, "message", "Pending")
 
 	condition := &metav1.Condition{
-		Type:               promiseAvailableCondition,
+		Type:               PromiseAvailableCondition,
 		Status:             metav1.ConditionFalse,
 		Reason:             promiseRequirementsNotMetReason,
 		Message:            promiseRequirementsNotMetMessage,
@@ -598,7 +602,7 @@ func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger l
 
 func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr.Logger) {
 	condition := &metav1.Condition{
-		Type:               promiseAvailableCondition,
+		Type:               PromiseAvailableCondition,
 		Status:             metav1.ConditionTrue,
 		Reason:             promiseRequirementsMetReason,
 		Message:            promiseRequirementsMetMessage,
@@ -609,7 +613,7 @@ func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr
 }
 
 func IsPromiseMarkedAsUnavailable(obj *unstructured.Unstructured) bool {
-	condition := GetCondition(obj, promiseAvailableCondition)
+	condition := GetCondition(obj, PromiseAvailableCondition)
 	if condition == nil {
 		return false
 	}

@@ -93,7 +93,7 @@ func updateStatusOnce(ctx context.Context, baseDir string, params *helpers.Param
 			"remove it from the '/kratix/metadata/status.yaml' file", resourceutil.HealthChecksSucceededCondition)
 	}
 
-	for _, conditionType := range []string{"Ready", "Reconciling", "Stalled"} {
+	for _, conditionType := range []string{resourceutil.ReadyCondition, resourceutil.ReconcilingCondition, resourceutil.StalledCondition} {
 		if hasCondition(incomingStatus, conditionType) {
 			return fmt.Errorf("'%s' is a kratix managed condition that cannot be updated via workflows; "+
 				"remove it from the '/kratix/metadata/status.yaml' file", conditionType)

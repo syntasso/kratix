@@ -49,6 +49,7 @@ const (
 	PromiseWorksSucceededCondition        = "WorksSucceeded"
 	PromiseReconciledCondition            = "Reconciled"
 	PromiseRequirementsFulfilledCondition = "RequirementsFulfilled"
+	PromiseRequirementsNotInstalledReason = "RequirementsNotInstalled"
 	WorkflowSuspendedLabel                = KratixPrefix + "workflow-suspended"
 	// MaxResourceNameLength is the maximum length of a resource name
 	MaxResourceNameLength int64 = 63
