@@ -271,9 +271,19 @@ build-and-push-core-test-image: # for non-kind environment where images cannot b
 # kind apiserver on machines with many cores; override with GINKGO_PROCS=--procs=N.
 GINKGO_PROCS ?= -p
 
+RUN_SYSTEM_TESTS = PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} --coverprofile cover.out ${GINKGO_PROCS} --output-interceptor-mode=none
+
 .PHONY: run-system-test
-run-system-test: fmt vet
-	PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} -r --coverprofile cover.out ${GINKGO_PROCS} --output-interceptor-mode=none ./test/system/
+run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) -r ./test/system/
+
+.PHONY: run-system-test-v1
+run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/v1/
+
+.PHONY: run-system-test-v1alpha1
+run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/
 
 .PHONY: run-git-integration-test
 run-git-integration-test: fmt vet ## Runs the integration test suite for the Git client

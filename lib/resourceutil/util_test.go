@@ -11,7 +11,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/resourceutil"
@@ -566,7 +565,7 @@ var _ = Describe("Conditions", func() {
 
 			condition := resourceutil.GetCondition(obj, resourceutil.DeleteWorkflowCompletedCondition)
 			Expect(condition).NotTo(BeNil())
-			Expect(condition.Status).To(Equal(v1.ConditionFalse))
+			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(condition.Reason).To(Equal(resourceutil.DeleteWorkflowSuspendedReason))
 			Expect(condition.Message).NotTo(BeEmpty())
 		})
@@ -636,9 +635,9 @@ var _ = Describe("Conditions", func() {
 })
 
 func markWorkflowAsCompleted(obj *unstructured.Unstructured) {
-	resourceutil.SetCondition(obj, &clusterv1.Condition{
+	resourceutil.SetCondition(obj, &metav1.Condition{
 		Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Pipelines completed",
 		Reason:             "PipelinesExecutedSuccessfully",
 		LastTransitionTime: metav1.NewTime(time.Now()),

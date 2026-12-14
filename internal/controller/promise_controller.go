@@ -38,6 +38,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
+	"github.com/syntasso/kratix/lib/kstatus"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/workflow"
 	"go.opentelemetry.io/otel/attribute"
@@ -107,8 +108,6 @@ const (
 	requirementStateNotAvailable                   = "Requirement not available"
 	requirementUnknownInstallationState            = "Requirement state unknown"
 	pauseReconciliationLabel                       = v1alpha1.KratixPrefix + "paused"
-	pausedReconciliationReason                     = "PausedReconciliation"
-	workflowSuspendedReason                        = "WorkflowSuspended"
 )
 
 var (
@@ -177,6 +176,11 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return ctrl.Result{}, err
 	}
 
+	if statusChanged := setV1Status(promise); statusChanged {
+		logging.Debug(logger, "Ready, Reconciling, Stalled or resources last reconciled at generation changed; updating status")
+		return r.updatePromiseStatus(ctx, promise)
+	}
+
 	if v, ok := promise.Labels[pauseReconciliationLabel]; ok && v == "true" {
 		msg := fmt.Sprintf("'%s' label set to 'true' for promise; pausing reconciliation", pauseReconciliationLabel)
 		logging.Info(r.Log, msg)
@@ -199,7 +203,12 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 	// Gather Promise original information
 	originalStatus := promise.Status.Kratix.Status
-	originalAvailableCondition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType)
+	// Copied because GetCondition points into the conditions that are marked unavailable below.
+	var originalAvailableCondition *metav1.Condition
+	if condition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType); condition != nil {
+		conditionCopy := *condition
+		originalAvailableCondition = &conditionCopy
+	}
 
 	// Set status to unavailable, at the end of this function we set it to
 	// available. If at any time we return early, it persisted as unavailable
@@ -209,27 +218,8 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	// Mark the Promise.Status.Conditions to Unavailable
 	updateConditionOnPromise(promise, promiseUnavailableStatusCondition())
 
-	requirementsChanged := r.refreshRequirementsStatus(ctx, promise)
-	if requirementsChanged {
-		if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
-			// Mark the Promise.Status.Conditions to `Message: "Pending"`
-			updateConditionOnPromise(promise, promiseReconciledPendingCondition("RequirementsNotFulfilled"))
-		}
-
-		if result, statusUpdateErr := r.updatePromiseStatus(ctx, promise); statusUpdateErr != nil || !result.IsZero() {
-			return result, statusUpdateErr
-		}
-
-		// If the originalStatus was available, now we have transitioned to an Unavailable or Pending state
-		// therefore we need to produce an event to inform of this transition
-		if originalStatus == v1alpha1.PromiseStatusAvailable {
-			msg := "Promise no longer available: Requirements have changed"
-			r.EventRecorder.Eventf(promise, nil, "Warning", "Unavailable", "Unavailable", "%s", msg)
-			logging.Info(r.Log, msg)
-		}
-
-		logging.Warn(logger, "promise requirements changed; requeueing")
-		return ctrl.Result{}, nil
+	if r.refreshRequirementsStatus(ctx, promise) {
+		return r.updateStatusAfterRequirementsChanged(ctx, promise, originalStatus, logger)
 	}
 
 	var rrCRD *apiextensionsv1.CustomResourceDefinition
@@ -282,6 +272,10 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return *reconcileResult, nil
 	}
 
+	if promise.Status.ObservedGeneration != promise.GetGeneration() {
+		return r.markLatestGenerationAsObserved(ctx, promise, logger)
+	}
+
 	if promise.ContainsAPI() {
 		dynamicControllerCanCreateResources := true
 		for _, req := range promise.Status.RequiredPromises {
@@ -302,10 +296,15 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 		logging.Info(logger, "requirements fulfilled", "requirementsStatus", promise.Status.RequiredPromises)
 		if shouldReconcileResources(promise) {
-			return r.reconcileResources(ctx, logger, promise, rrGVK, originalStatus)
+			return r.reconcileResources(ctx, logger, promise, rrGVK, originalStatus, originalAvailableCondition)
 		}
 	} else {
 		logging.Debug(logger, "Promise only contains dependencies; skipping API and dynamic controller creation")
+
+		if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+			logging.Warn(logger, "requirements not fulfilled; Promise not available", "requirementsStatus", promise.Status.RequiredPromises)
+			return slowRequeue, nil
+		}
 	}
 
 	// If the originalStatus was not equal to `Available` then set the PromiseStatus to Available and exit reconciliation loop
@@ -441,7 +440,7 @@ func (r *PromiseReconciler) setPausedReconciliationStatusConditions(ctx context.
 		promiseAvailablePausedStatusCondition(),
 		promiseReconciledPausedCondition(),
 		"Paused",
-		pausedReconciliationReason,
+		resourceutil.PausedReconciliationReason,
 		eventMsg,
 	)
 }
@@ -470,7 +469,7 @@ func (r *PromiseReconciler) setWorkflowSuspendedStatusCondition(ctx context.Cont
 		promiseAvailableSuspendedStatusCondition(),
 		promiseReconciledSuspendedCondition(),
 		"Suspended",
-		workflowSuspendedReason,
+		resourceutil.WorkflowSuspendedReason,
 		eventMsg,
 	)
 }
@@ -659,7 +658,7 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 ) bool {
 	cond := promise.GetCondition(string(resourceutil.WorksSucceededCondition))
 	if len(failed) > 0 {
-		if cond == nil || cond.Status == metav1.ConditionTrue {
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "WorksFailing" {
 			updateConditionOnPromise(promise, promiseWorksSucceededFailedCondition(failed))
 			r.EventRecorder.Eventf(promise, nil, v1.EventTypeWarning, "WorksFailing", "WorksFailing", "Some works associated with this promise has failed: [%s]", strings.Join(failed, ","))
 			return true
@@ -689,8 +688,35 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 	return false
 }
 
+func (r *PromiseReconciler) updateStatusAfterRequirementsChanged(
+	ctx context.Context,
+	promise *v1alpha1.Promise,
+	originalStatus string,
+	logger logr.Logger,
+) (ctrl.Result, error) {
+	if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+		// Mark the Promise.Status.Conditions to `Message: "Pending"`
+		updateConditionOnPromise(promise, promiseReconciledPendingCondition("RequirementsNotFulfilled"))
+	}
+
+	if result, statusUpdateErr := r.updatePromiseStatus(ctx, promise); statusUpdateErr != nil || !result.IsZero() {
+		return result, statusUpdateErr
+	}
+
+	// If the originalStatus was available, now we have transitioned to an Unavailable or Pending state
+	// therefore we need to produce an event to inform of this transition
+	if originalStatus == v1alpha1.PromiseStatusAvailable {
+		msg := "Promise no longer available: Requirements have changed"
+		r.EventRecorder.Eventf(promise, nil, "Warning", "Unavailable", "Unavailable", "%s", msg)
+		logging.Info(r.Log, msg)
+	}
+
+	logging.Warn(logger, "promise requirements changed; requeueing")
+	return ctrl.Result{}, nil
+}
+
 func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise,
-	rrGVK *schema.GroupVersionKind, originalPromiseAvailability string) (ctrl.Result, error) {
+	rrGVK *schema.GroupVersionKind, originalPromiseAvailability string, originalAvailableCondition *metav1.Condition) (ctrl.Result, error) {
 	logging.Debug(logger, "reconciling resource requests", "promiseName", promise.Name)
 	if err := r.reconcileAllRRs(ctx, promise, rrGVK); err != nil {
 		return ctrl.Result{}, err
@@ -702,15 +728,21 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 		return ctrl.Result{}, r.removeReconcileResourcesLabel(ctx, promise)
 	}
 
-	logging.Debug(logger, "updating observed generation", "from", promise.Status.ObservedGeneration, "to", promise.GetGeneration())
-	promise.Status.ObservedGeneration = promise.GetGeneration()
+	logging.Debug(logger, "updating resources last reconciled at generation", "from", promise.Status.Kratix.ResourcesLastReconciledAtGeneration, "to", promise.GetGeneration())
+	promise.Status.Kratix.ResourcesLastReconciledAtGeneration = promise.GetGeneration()
 
 	// at the beginning of Promise reconciliation, we set promise availability to unavailable so
 	// if reconciliation exits at an earlier point, promise is marked as unavailable
 	// here we check if the previous promise.status.status is available
-	// and set it back to available before we update the promise status to avoid flickering promise availability
+	// and set it back to available before we update the promise status to avoid flickering promise availability.
+	// Resource requests back off while the PromiseAvailable condition is False, so a flicker
+	// here would delay the resource requests this function has just asked to re-run.
 	if originalPromiseAvailability == v1alpha1.PromiseStatusAvailable {
 		promise.Status.Status = v1alpha1.PromiseStatusAvailable
+		promise.Status.Kratix.Status = v1alpha1.PromiseStatusAvailable
+		if originalAvailableCondition != nil {
+			updateConditionOnPromise(promise, *originalAvailableCondition)
+		}
 	}
 
 	return r.updatePromiseStatus(ctx, promise)
@@ -766,7 +798,7 @@ func promiseAvailablePausedStatusCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             resourceutil.PausedReconciliationReason,
 	}
 }
 
@@ -776,7 +808,7 @@ func promiseAvailableSuspendedStatusCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             resourceutil.WorkflowSuspendedReason,
 	}
 }
 
@@ -846,7 +878,7 @@ func promiseReconciledPausedCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             resourceutil.PausedReconciliationReason,
 	}
 }
 
@@ -856,7 +888,7 @@ func promiseReconciledSuspendedCondition() metav1.Condition {
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             resourceutil.WorkflowSuspendedReason,
 	}
 }
 
@@ -893,10 +925,47 @@ func shouldReconcileResources(promise *v1alpha1.Promise) bool {
 		return true
 	}
 
-	if promise.GetGeneration() != promise.Status.ObservedGeneration && promise.GetGeneration() != 1 {
+	if promise.GetGeneration() != promise.Status.Kratix.ResourcesLastReconciledAtGeneration && promise.GetGeneration() != 1 {
 		return true
 	}
 	return false
+}
+
+func (r *PromiseReconciler) markLatestGenerationAsObserved(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
+	logging.Debug(logger, "updating observed generation", "from", promise.Status.ObservedGeneration, "to", promise.GetGeneration())
+	observedGenerationPatch := fmt.Sprintf(`{"status":{"observedGeneration":%d}}`, promise.GetGeneration())
+	return ctrl.Result{}, r.Client.Status().Patch(ctx, promise, client.RawPatch(types.MergePatchType, []byte(observedGenerationPatch)))
+}
+
+func setV1Status(promise *v1alpha1.Promise) bool {
+	if !promise.DeletionTimestamp.IsZero() {
+		return false
+	}
+
+	conditionsChanged := setV1Conditions(promise)
+	if promise.Status.Kratix.ResourcesLastReconciledAtGeneration == 0 && promise.GetGeneration() > 0 {
+		// Before this field existed, status.observedGeneration recorded when all resource
+		// requests were last reconciled, so Promises created before the upgrade start from it.
+		promise.Status.Kratix.ResourcesLastReconciledAtGeneration = max(promise.Status.ObservedGeneration, 1)
+		return true
+	}
+	return conditionsChanged
+}
+
+func setV1Conditions(promise *v1alpha1.Promise) bool {
+	ready, reconciling, stalled := kstatus.ConditionsForPromise(kstatus.PromiseState{
+		Generation:         promise.GetGeneration(),
+		ObservedGeneration: promise.Status.ObservedGeneration,
+		Conditions:         promise.Status.Conditions,
+	})
+
+	conditionsChanged := kstatus.ConditionsChanged(promise.Status.Conditions, ready, reconciling, stalled)
+	if conditionsChanged {
+		meta.SetStatusCondition(&promise.Status.Conditions, ready)
+		meta.SetStatusCondition(&promise.Status.Conditions, reconciling)
+		meta.SetStatusCondition(&promise.Status.Conditions, stalled)
+	}
+	return conditionsChanged
 }
 
 func (r *PromiseReconciler) removeReconcileResourcesLabel(ctx context.Context, promise *v1alpha1.Promise) error {
@@ -986,12 +1055,12 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *v1
 	switch {
 	case apierrors.IsNotFound(err):
 		state = requirementStateNotInstalled
-		updateConditionNotFulfilled(condition, "RequirementsNotInstalled", "Requirements not fulfilled")
+		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Requirements not fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", req.Name)
 
 	case err != nil:
 		state = requirementUnknownInstallationState
-		updateConditionNotFulfilled(condition, "RequirementsNotInstalled", "Unable to determine if requirements are fulfilled")
+		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Unable to determine if requirements are fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", required.Name)
 
 	default:
@@ -1065,7 +1134,7 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 		return restarted, nil, err
 	}
 
-	resumedFromPause := reconciledCond != nil && reconciledCond.Status == metav1.ConditionUnknown && reconciledCond.Reason == pausedReconciliationReason
+	resumedFromPause := reconciledCond != nil && reconciledCond.Status == metav1.ConditionUnknown && reconciledCond.Reason == resourceutil.PausedReconciliationReason
 	if resumedFromPause {
 		logging.Info(o.logger, "Promise unpaused; forcing reconciliation")
 		promise.Labels[resourceutil.ReconcileResourcesLabel] = "true"
@@ -2202,9 +2271,9 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 					JSONPath: ".status.message",
 				},
 				{
-					Name:     "status",
+					Name:     "Ready",
 					Type:     "string",
-					JSONPath: ".status.conditions[?(@.type==\"Reconciled\")].message",
+					JSONPath: fmt.Sprintf(".status.conditions[?(@.type==\"%s\")].status", resourceutil.ReadyCondition),
 				},
 			}
 		}
@@ -2232,6 +2301,10 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 								},
 								"message": {
 									Type: "string",
+								},
+								"observedGeneration": {
+									Type:   "integer",
+									Format: "int64",
 								},
 								"reason": {
 									Type: "string",
@@ -2432,10 +2505,10 @@ func (r *PromiseReconciler) evaluateRequirementAgainstRevisions(
 	case err != nil:
 		logging.Error(r.Log, err, "failed to look up PromiseRevision for requirement",
 			"requirement", req.Name, "version", req.Version)
-		return requirementUnknownInstallationState, "RequirementsNotInstalled"
+		return requirementUnknownInstallationState, v1alpha1.PromiseRequirementsNotInstalledReason
 
 	case !exists:
-		return requirementStateNotInstalledAtSpecifiedVersion, "RequirementsNotInstalled"
+		return requirementStateNotInstalledAtSpecifiedVersion, v1alpha1.PromiseRequirementsNotInstalledReason
 
 	// Availability is a property of the Promise, not of a version: an Unavailable Promise
 	// cannot serve a request at any version, pinned or not, because the dynamic controller

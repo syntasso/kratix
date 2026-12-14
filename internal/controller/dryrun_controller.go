@@ -17,7 +17,6 @@ import (
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -123,13 +121,13 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// condition that is never coming. ConfigureWorkflowCompleted is where Kratix
 	// actually reports the failure.
 	configureCompleted := resourceutil.GetCondition(rrObj, resourceutil.ConfigureWorkflowCompletedCondition)
-	if configureCompleted != nil && configureCompleted.Status == corev1.ConditionFalse &&
+	if configureCompleted != nil && configureCompleted.Status == metav1.ConditionFalse &&
 		configureCompleted.Reason == resourceutil.ConfigureWorkflowCompletedFailedReason {
 		return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, configureCompleted.Message)
 	}
 
 	worksSucceeded := resourceutil.GetCondition(rrObj, resourceutil.WorksSucceededCondition)
-	if worksSucceeded == nil || worksSucceeded.Status != corev1.ConditionTrue {
+	if worksSucceeded == nil || worksSucceeded.Status != metav1.ConditionTrue {
 		if reason := worksFailure(configureCompleted, worksSucceeded, time.Now()); reason != "" {
 			return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, reason)
 		}
@@ -1225,8 +1223,8 @@ func componentsSucceededCondition(components []v1alpha1.DryRunComponentStatus) m
 
 // worksFailure returns why the dry run's Works failed, or "" while they may still
 // become ready.
-func worksFailure(configureCompleted, worksSucceeded *clusterv1.Condition, now time.Time) string {
-	if configureCompleted == nil || configureCompleted.Status != corev1.ConditionTrue {
+func worksFailure(configureCompleted, worksSucceeded *metav1.Condition, now time.Time) string {
+	if configureCompleted == nil || configureCompleted.Status != metav1.ConditionTrue {
 		return ""
 	}
 	if now.Sub(configureCompleted.LastTransitionTime.Time) < dryRunWorksTimeout {

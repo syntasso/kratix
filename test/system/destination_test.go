@@ -304,8 +304,8 @@ var _ = Describe("Destination filepath modes", Label("destination"), func() {
 			It("can write and delete from statestore", func() {
 				rrName := "modenone-request-1"
 				Eventually(func() string {
-					return platform.Kubectl("get", "modenone", rrName)
-				}).Should(ContainSubstring("Reconciled"))
+					return platform.Kubectl("get", "modenone", rrName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+				}).Should(Equal("True"))
 
 				// Scope to this destination: an unscoped listing matches any
 				// concurrent spec's Ready workplacement, letting the delete below
