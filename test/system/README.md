@@ -2,8 +2,8 @@
 
 These specs run against a real Kratix on kind clusters. There are two suites:
 
-- `test/system/` tests Kratix with v1 Promises.
-- `test/system/v1alpha1/` tests Kratix with v1alpha1 Promises.
+- `test/system/` tests Kratix with v1alpha1 Promises.
+- `test/system/v1/` tests Kratix with v1 Promises.
 
 ```sh
 make system-test                         # recreate the clusters, then run both suites

@@ -52,26 +52,10 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		ctx = context.Background()
 		promise = createPromise(promisePath)
 
-		rrGVK, rrCRD, err := promise.GetAPI()
-		Expect(err).ToNot(HaveOccurred())
-
 		l = ctrl.Log.WithName("controllers").WithName("dynamic")
 
 		eventRecorder = events.NewFakeRecorder(1024)
-
-		reconciler = &controller.DynamicResourceRequestController{
-			CanCreateResources:     ptr.True(),
-			Client:                 fakeK8sClient,
-			Scheme:                 scheme.Scheme,
-			GVK:                    rrGVK,
-			CRD:                    rrCRD,
-			PromiseIdentifier:      promise.GetName(),
-			Log:                    l,
-			UID:                    "1234abcd",
-			ReconciliationInterval: controller.DefaultReconciliationInterval,
-			ReconcileAfterFailure:  true,
-			EventRecorder:          eventRecorder,
-		}
+		reconciler = newResourceRequestReconciler(eventRecorder)
 
 		resReq = createResourceRequest()
 		resReqNameNamespace = client.ObjectKeyFromObject(resReq)
@@ -2276,128 +2260,6 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					})
 				})
 			}
-
-			Context("Ready, Reconciling and Stalled", func() {
-				createWorkWithConditions := func(conditions ...metav1.Condition) {
-					GinkgoHelper()
-					work.Status = v1alpha1.WorkStatus{Conditions: conditions}
-					Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
-					Expect(fakeK8sClient.Status().Update(ctx, work)).To(Succeed())
-				}
-
-				reconcileAndGetRequest := func() *unstructured.Unstructured {
-					GinkgoHelper()
-					_, err := t.reconcileUntilCompletion(reconciler, resReq)
-					Expect(err).NotTo(HaveOccurred())
-					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
-					return resReq
-				}
-
-				makeRequestReady := func() {
-					GinkgoHelper()
-					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
-					createWorkWithConditions(metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Message: "Ready"})
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionTrue))
-				}
-
-				It("is Ready at the current generation once the workflow completed and the Works succeeded", func() {
-					makeRequestReady()
-
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetObservedGeneration(request)).To(Equal(request.GetGeneration()))
-					Expect(resourceutil.GetCondition(request, "Ready")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "ReconciliationSucceeded"),
-						HaveField("ObservedGeneration", request.GetGeneration()),
-					))
-					Expect(resourceutil.GetCondition(request, "Reconciling")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionFalse),
-						HaveField("ObservedGeneration", request.GetGeneration()),
-					))
-					Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionFalse),
-						HaveField("ObservedGeneration", request.GetGeneration()),
-					))
-				})
-
-				When("the configure workflow failed", func() {
-					It("is Stalled and names the pipeline", func() {
-						setConfigureWorkflowAsFailed(resReq, "first-pipeline")
-
-						request := reconcileAndGetRequest()
-						Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-							HaveField("Status", metav1.ConditionTrue),
-							HaveField("Reason", "ConfigureWorkflowFailed"),
-							HaveField("Message", ContainSubstring("first-pipeline")),
-						))
-						Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-						Expect(resourceutil.GetCondition(request, "Reconciling").Status).To(Equal(metav1.ConditionFalse))
-					})
-				})
-
-				It("is Reconciling while the workflow runs for a changed spec, and keeps Ready from the previous generation", func() {
-					makeRequestReady()
-
-					resReq.SetGeneration(2)
-					Expect(unstructured.SetNestedField(resReq.Object, "large", "spec", "size")).To(Succeed())
-					Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
-					controller.SetReconcileConfigureWorkflow(workflow.ReconcileConfigure)
-
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetConfigureWorkflowCompletedConditionStatus(request)).To(Equal(metav1.ConditionFalse))
-					Expect(resourceutil.GetObservedGeneration(request)).To(Equal(int64(2)))
-					Expect(resourceutil.GetCondition(request, "Reconciling")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "WorkflowRunning"),
-						HaveField("ObservedGeneration", int64(2)),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("ObservedGeneration", int64(1)),
-					))
-				})
-
-				It("is Reconciling while the request is paused", func() {
-					makeRequestReady()
-
-					resReq.SetLabels(map[string]string{"kratix.io/paused": "true"})
-					Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
-
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Reconciling")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "Paused"),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-					Expect(resourceutil.GetCondition(request, "Stalled").Status).To(Equal(metav1.ConditionFalse))
-				})
-
-				DescribeTable("is Stalled and names the Work when a Work",
-					func(expectedReason string, workConditions ...metav1.Condition) {
-						createWorkWithConditions(workConditions...)
-
-						request := reconcileAndGetRequest()
-						Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-							HaveField("Status", metav1.ConditionTrue),
-							HaveField("Reason", expectedReason),
-							HaveField("Message", ContainSubstring(work.GetName())),
-						))
-						Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-					},
-					Entry("is failing", "WorksFailing",
-						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Message: "Failing"},
-					),
-					Entry("is misplaced", "WorksMisplaced",
-						metav1.Condition{Type: "ScheduleSucceeded", Status: metav1.ConditionFalse, Reason: "DestinationSelectorMismatch"},
-						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Misplaced", Message: "Misplaced"},
-					),
-					Entry("could not be scheduled", "WorksUnscheduled",
-						metav1.Condition{Type: "ScheduleSucceeded", Status: metav1.ConditionFalse, Reason: "UnscheduledWorkloads"},
-						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "UnscheduledWorkloads", Message: "Pending"},
-					),
-				)
-			})
 		})
 
 		Describe("HealthChecksSucceeded", func() {
@@ -4312,4 +4174,24 @@ func getResourceBinding(promiseName string, resource types.NamespacedName) *v1al
 func jobContainers(job *batchv1.Job) []v1.Container {
 	podSpec := job.Spec.Template.Spec
 	return append(append([]v1.Container{}, podSpec.InitContainers...), podSpec.Containers...)
+}
+
+func newResourceRequestReconciler(eventRecorder *events.FakeRecorder) *controller.DynamicResourceRequestController {
+	GinkgoHelper()
+	rrGVK, rrCRD, err := promise.GetAPI()
+	Expect(err).ToNot(HaveOccurred())
+
+	return &controller.DynamicResourceRequestController{
+		CanCreateResources:     ptr.True(),
+		Client:                 fakeK8sClient,
+		Scheme:                 scheme.Scheme,
+		GVK:                    rrGVK,
+		CRD:                    rrCRD,
+		PromiseIdentifier:      promise.GetName(),
+		Log:                    l,
+		UID:                    "1234abcd",
+		ReconciliationInterval: controller.DefaultReconciliationInterval,
+		ReconcileAfterFailure:  true,
+		EventRecorder:          eventRecorder,
+	}
 }

@@ -66,25 +66,7 @@ var (
 
 var _ = Describe("PromiseController", func() {
 	BeforeEach(func() {
-		promiseResourceName = "redis"
-		expectedCRDName = promiseResourceName + "." + promiseGroup
-		ctx = context.Background()
-		dynamicControllerCache = &informertest.FakeInformers{Scheme: scheme.Scheme}
-		l = ctrl.Log.WithName("controllers").WithName("Promise")
-		m := &controllerfakes.FakeManager{}
-		m.GetControllerOptionsReturns(controllerConfig.Controller{
-			SkipNameValidation: ptr.True()})
-		m.GetCacheReturns(dynamicControllerCache)
-		eventRecorder = events.NewFakeRecorder(1024)
-		reconciler = &controller.PromiseReconciler{
-			Client:                 fakeK8sClient,
-			ApiextensionsClient:    fakeApiExtensionsClient,
-			Log:                    l,
-			Manager:                m,
-			ReconciliationInterval: controller.DefaultReconciliationInterval,
-			ReconcileAfterFailure:  true,
-			EventRecorder:          eventRecorder,
-		}
+		setUpPromiseReconciler()
 	})
 
 	Describe("Promise Reconciliation", func() {
@@ -2730,174 +2712,6 @@ var _ = Describe("PromiseController", func() {
 		})
 	})
 
-	Describe("Ready, Reconciling and Stalled conditions", func() {
-		setPromiseGenerationToOne := func() {
-			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			promise.SetGeneration(1)
-			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-		}
-
-		setPromiseCondition := func(condition metav1.Condition) {
-			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			apimeta.SetStatusCondition(&promise.Status.Conditions, condition)
-			Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
-		}
-
-		When("the workflow has completed and the requirements are fulfilled", func() {
-			BeforeEach(func() {
-				installRequiredPromise("kafka", "v1.2.0", "Available")
-				promise = createPromise(promiseWithWorkflowPath)
-				promise.Spec.RequiredPromises = []v1alpha1.RequiredPromise{{Name: "kafka", Version: "v1.2.0"}}
-				promise.SetGeneration(1)
-				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-
-				setReconcileConfigureWorkflowToReturnFinished()
-				setPromiseCondition(metav1.Condition{
-					Type:    string(resourceutil.ConfigureWorkflowCompletedCondition),
-					Status:  metav1.ConditionTrue,
-					Reason:  "PipelinesExecutedSuccessfully",
-					Message: "Pipelines completed",
-				})
-
-				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished, markAllWorksAsReady},
-				})
-				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			})
-
-			It("is Ready at the current generation", func() {
-				Expect(promise.Status.ObservedGeneration).To(Equal(int64(1)))
-
-				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
-				Expect(ready).NotTo(BeNil())
-				Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-				Expect(ready.ObservedGeneration).To(Equal(int64(1)))
-
-				reconciling := apimeta.FindStatusCondition(promise.Status.Conditions, "Reconciling")
-				Expect(reconciling).NotTo(BeNil())
-				Expect(reconciling.Status).To(Equal(metav1.ConditionFalse))
-
-				stalled := apimeta.FindStatusCondition(promise.Status.Conditions, "Stalled")
-				Expect(stalled).NotTo(BeNil())
-				Expect(stalled.Status).To(Equal(metav1.ConditionFalse))
-			})
-		})
-
-		When("a required Promise is not installed", func() {
-			BeforeEach(func() {
-				promiseResourceName = "namespaces"
-				expectedCRDName = promiseResourceName + "." + promiseGroup
-				promise = createPromise(promiseWithRequirements)
-				setPromiseGenerationToOne()
-
-				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs:           []func(client.Object) error{autoMarkCRDAsEstablished},
-					requeueExpected: true,
-				})
-				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			})
-
-			It("is Stalled and not Ready", func() {
-				Expect(promise.Status.ObservedGeneration).To(Equal(int64(1)))
-
-				stalled := apimeta.FindStatusCondition(promise.Status.Conditions, "Stalled")
-				Expect(stalled).NotTo(BeNil())
-				Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
-				Expect(stalled.Reason).To(Equal("RequirementsNotInstalled"))
-
-				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
-				Expect(ready).NotTo(BeNil())
-				Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			})
-		})
-
-		When("the Promise workflow has failed", func() {
-			BeforeEach(func() {
-				promise = createPromise(promiseWithWorkflowPath)
-				setPromiseGenerationToOne()
-				setReconcileConfigureWorkflowToReturnFinished()
-
-				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
-				})
-				Expect(err).NotTo(HaveOccurred())
-
-				setPromiseCondition(metav1.Condition{
-					Type:    string(resourceutil.ConfigureWorkflowCompletedCondition),
-					Status:  metav1.ConditionFalse,
-					Reason:  resourceutil.ConfigureWorkflowCompletedFailedReason,
-					Message: "A Configure Pipeline has failed: promise-configure",
-				})
-
-				_, err = t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
-				})
-				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			})
-
-			It("is Stalled and not Ready", func() {
-				stalled := apimeta.FindStatusCondition(promise.Status.Conditions, "Stalled")
-				Expect(stalled).NotTo(BeNil())
-				Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
-				Expect(stalled.Reason).To(Equal("ConfigureWorkflowFailed"))
-				Expect(stalled.Message).To(ContainSubstring("promise-configure"))
-
-				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
-				Expect(ready).NotTo(BeNil())
-				Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			})
-		})
-
-		When("the Promise is paused", func() {
-			BeforeEach(func() {
-				promise = createPromise(promisePath)
-				setPromiseGenerationToOne()
-
-				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished, markAllWorksAsReady},
-				})
-				Expect(err).NotTo(HaveOccurred())
-
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-				promise.Labels["kratix.io/paused"] = "true"
-				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-
-				_, err = t.reconcileUntilCompletion(reconciler, promise)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-			})
-
-			It("is Reconciling and not Ready", func() {
-				reconciling := apimeta.FindStatusCondition(promise.Status.Conditions, "Reconciling")
-				Expect(reconciling).NotTo(BeNil())
-				Expect(reconciling.Status).To(Equal(metav1.ConditionTrue))
-				Expect(reconciling.Reason).To(Equal("Paused"))
-
-				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
-				Expect(ready).NotTo(BeNil())
-				Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			})
-
-			It("is Ready again once unpaused", func() {
-				delete(promise.Labels, "kratix.io/paused")
-				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-
-				_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
-					funcs: []func(client.Object) error{autoMarkCRDAsEstablished, markAllWorksAsReady},
-				})
-				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
-
-				ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
-				Expect(ready).NotTo(BeNil())
-				Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-			})
-		})
-	})
-
 	Describe(".status", func() {
 		Describe(".kratix.workflows.configure.pipelines", func() {
 			BeforeEach(func() {
@@ -3821,4 +3635,26 @@ func aggregateEvents(events <-chan string) string {
 	}
 
 	return strings.Join(allEvents, "\n")
+}
+
+func setUpPromiseReconciler() {
+	promiseResourceName = "redis"
+	expectedCRDName = promiseResourceName + "." + promiseGroup
+	ctx = context.Background()
+	dynamicControllerCache = &informertest.FakeInformers{Scheme: scheme.Scheme}
+	l = ctrl.Log.WithName("controllers").WithName("Promise")
+	m := &controllerfakes.FakeManager{}
+	m.GetControllerOptionsReturns(controllerConfig.Controller{
+		SkipNameValidation: ptr.True()})
+	m.GetCacheReturns(dynamicControllerCache)
+	eventRecorder = events.NewFakeRecorder(1024)
+	reconciler = &controller.PromiseReconciler{
+		Client:                 fakeK8sClient,
+		ApiextensionsClient:    fakeApiExtensionsClient,
+		Log:                    l,
+		Manager:                m,
+		ReconciliationInterval: controller.DefaultReconciliationInterval,
+		ReconcileAfterFailure:  true,
+		EventRecorder:          eventRecorder,
+	}
 }

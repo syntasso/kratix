@@ -279,11 +279,11 @@ run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against cluster
 
 .PHONY: run-system-test-v1
 run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
-	$(RUN_SYSTEM_TESTS) ./test/system/
+	$(RUN_SYSTEM_TESTS) ./test/system/v1/
 
 .PHONY: run-system-test-v1alpha1
 run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
-	$(RUN_SYSTEM_TESTS) ./test/system/v1alpha1/
+	$(RUN_SYSTEM_TESTS) ./test/system/
 
 .PHONY: run-git-integration-test
 run-git-integration-test: fmt vet ## Runs the integration test suite for the Git client
