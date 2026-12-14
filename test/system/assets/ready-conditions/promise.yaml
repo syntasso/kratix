@@ -40,6 +40,8 @@ spec:
           metadata:
             name: configure
           spec:
+            # With the default OnFailure, the Job deletes the failed pod and its logs with it.
+            restartPolicy: Never
             jobOptions:
               backoffLimit: 0
             containers:
