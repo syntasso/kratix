@@ -38,7 +38,7 @@ spec:
         - apiVersion: platform.kratix.io/v1alpha1
           kind: Pipeline
           metadata:
-            name: ready-conditions-configure
+            name: configure
           spec:
             jobOptions:
               backoffLimit: 0

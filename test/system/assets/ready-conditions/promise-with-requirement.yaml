@@ -1,7 +1,7 @@
 apiVersion: platform.kratix.io/v1alpha1
 kind: Promise
 metadata:
-  name: ready-conditions-with-requirement
+  name: ready-conditions-dependent
 spec:
   requiredPromises:
     - name: ready-conditions-required
@@ -34,7 +34,7 @@ spec:
         - apiVersion: platform.kratix.io/v1alpha1
           kind: Pipeline
           metadata:
-            name: promise-configure
+            name: configure
           spec:
             jobOptions:
               backoffLimit: 0
@@ -49,7 +49,7 @@ spec:
                     apiVersion: v1
                     kind: ConfigMap
                     metadata:
-                      name: ready-conditions-with-requirement
+                      name: ready-conditions-dependent
                       namespace: default
                     data:
                       key: value

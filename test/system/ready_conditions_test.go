@@ -16,8 +16,8 @@ const (
 	readyConditionsAssetsPath             = "assets/ready-conditions"
 	readyConditionsPromiseName            = "ready-conditions"
 	readyConditionsRequestKind            = "readychecks"
-	readyConditionsPipelineName           = "ready-conditions-configure"
-	readyConditionsPromiseWithRequirement = "ready-conditions-with-requirement"
+	readyConditionsPipelineName           = "configure"
+	readyConditionsPromiseWithRequirement = "ready-conditions-dependent"
 	readyConditionsRequiredPromiseName    = "ready-conditions-required"
 )
 
