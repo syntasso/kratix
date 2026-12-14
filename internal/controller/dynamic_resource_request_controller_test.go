@@ -2321,20 +2321,22 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					))
 				})
 
-				It("is Stalled, naming the pipeline, when the configure workflow failed", func() {
-					setConfigureWorkflowAsFailed(resReq, "first-pipeline")
+				When("the configure workflow failed", func() {
+					It("is Stalled and names the pipeline", func() {
+						setConfigureWorkflowAsFailed(resReq, "first-pipeline")
 
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "ConfigureWorkflowFailed"),
-						HaveField("Message", ContainSubstring("first-pipeline")),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-					Expect(resourceutil.GetCondition(request, "Reconciling").Status).To(Equal(metav1.ConditionFalse))
+						request := reconcileAndGetRequest()
+						Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
+							HaveField("Status", metav1.ConditionTrue),
+							HaveField("Reason", "ConfigureWorkflowFailed"),
+							HaveField("Message", ContainSubstring("first-pipeline")),
+						))
+						Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
+						Expect(resourceutil.GetCondition(request, "Reconciling").Status).To(Equal(metav1.ConditionFalse))
+					})
 				})
 
-				It("is Reconciling at the new generation while the workflow runs after a spec change, and keeps the old Ready", func() {
+				It("is Reconciling while the workflow runs for a changed spec, and keeps Ready from the previous generation", func() {
 					makeRequestReady()
 
 					resReq.SetGeneration(2)
@@ -2371,45 +2373,30 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					Expect(resourceutil.GetCondition(request, "Stalled").Status).To(Equal(metav1.ConditionFalse))
 				})
 
-				It("is Stalled when a Work is failing", func() {
-					createWorkWithConditions(metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Message: "Failing"})
+				DescribeTable("is Stalled and names the Work when a Work",
+					func(expectedReason string, workConditions ...metav1.Condition) {
+						createWorkWithConditions(workConditions...)
 
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "WorksFailing"),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-				})
-
-				It("is Stalled when a Work is misplaced", func() {
-					createWorkWithConditions(
+						request := reconcileAndGetRequest()
+						Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
+							HaveField("Status", metav1.ConditionTrue),
+							HaveField("Reason", expectedReason),
+							HaveField("Message", ContainSubstring(work.GetName())),
+						))
+						Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
+					},
+					Entry("is failing", "WorksFailing",
+						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Message: "Failing"},
+					),
+					Entry("is misplaced", "WorksMisplaced",
 						metav1.Condition{Type: "ScheduleSucceeded", Status: metav1.ConditionFalse, Reason: "DestinationSelectorMismatch"},
 						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Misplaced", Message: "Misplaced"},
-					)
-
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "WorksMisplaced"),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-				})
-
-				It("is Stalled, naming the Work, when a Work could not be scheduled", func() {
-					createWorkWithConditions(
+					),
+					Entry("could not be scheduled", "WorksUnscheduled",
 						metav1.Condition{Type: "ScheduleSucceeded", Status: metav1.ConditionFalse, Reason: "UnscheduledWorkloads"},
 						metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "UnscheduledWorkloads", Message: "Pending"},
-					)
-
-					request := reconcileAndGetRequest()
-					Expect(resourceutil.GetCondition(request, "Stalled")).To(SatisfyAll(
-						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "WorksUnscheduled"),
-						HaveField("Message", ContainSubstring("test")),
-					))
-					Expect(resourceutil.GetCondition(request, "Ready").Status).To(Equal(metav1.ConditionFalse))
-				})
+					),
+				)
 			})
 		})
 

@@ -2093,7 +2093,7 @@ var _ = Describe("PromiseController", func() {
 					LastTransitionTime: metav1.NewTime(time.Now().Add(-reconciler.ReconciliationInterval).Add(-time.Minute)),
 				})
 				Expect(fakeK8sClient.Status().Update(ctx, uPromise)).To(Succeed())
-				reconcileOnceToUpdateReadinessConditions(reconciler)
+				reconcileOnceToSetV1Status(reconciler)
 			})
 
 			When("reconcileAfterFailure is true (default)", func() {
@@ -2527,7 +2527,7 @@ var _ = Describe("PromiseController", func() {
 				promise.Status.Kratix.Workflows["configure"] = configure
 				promise.Status.Kratix.ResourcesLastReconciledAtGeneration = 1
 				Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
-				reconcileOnceToUpdateReadinessConditions(reconciler)
+				reconcileOnceToSetV1Status(reconciler)
 
 				result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: promiseName})
 				Expect(err).NotTo(HaveOccurred())
@@ -2551,7 +2551,7 @@ var _ = Describe("PromiseController", func() {
 						LastTransitionTime: metav1.Now(),
 					})
 					Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
-					reconcileOnceToUpdateReadinessConditions(reconciler)
+					reconcileOnceToSetV1Status(reconciler)
 				})
 
 				It("clears the suspended label, sets workflow restart and reconcile all resources label, and updates condition to pending", func() {
@@ -2583,7 +2583,7 @@ var _ = Describe("PromiseController", func() {
 					By("setting the 'retryAt' in a workflow")
 					_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: promise.GetName(), Namespace: promise.GetNamespace()}})
 					Expect(err).NotTo(HaveOccurred())
-					reconcileOnceToUpdateReadinessConditions(reconciler)
+					reconcileOnceToSetV1Status(reconciler)
 
 					retryAtTime := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 
@@ -3698,7 +3698,7 @@ func markPromiseWorkflowAsFailed(client client.Client, p *v1alpha1.Promise) {
 	Expect(client.Status().Update(ctx, p)).To(Succeed())
 }
 
-func reconcileOnceToUpdateReadinessConditions(reconciler *controller.PromiseReconciler) {
+func reconcileOnceToSetV1Status(reconciler *controller.PromiseReconciler) {
 	GinkgoHelper()
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: promiseName})
 	Expect(err).NotTo(HaveOccurred())

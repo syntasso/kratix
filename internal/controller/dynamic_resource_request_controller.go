@@ -151,7 +151,7 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
-	if updated, err := r.updateReadyReconcilingAndStalledConditions(ctx, logger, promise, rr); updated || err != nil {
+	if updated, err := r.updateV1Conditions(ctx, logger, promise, rr); updated || err != nil {
 		if apierrors.IsConflict(err) {
 			return fastRequeue, nil
 		}
@@ -429,7 +429,7 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 	return ctrl.Result{}, nil
 }
 
-func (r *DynamicResourceRequestController) updateReadyReconcilingAndStalledConditions(
+func (r *DynamicResourceRequestController) updateV1Conditions(
 	ctx context.Context,
 	logger logr.Logger,
 	promise *v1alpha1.Promise,
