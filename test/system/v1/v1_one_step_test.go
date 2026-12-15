@@ -34,7 +34,7 @@ func oneStepWorkNames() []string {
 		"-o=jsonpath={.items[*].metadata.name}"))
 }
 
-var _ = Describe("A request for a v1 Promise with one step", Label("config-mutating"), Serial, Ordered, func() {
+var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, func() {
 	BeforeAll(func() {
 		SetDefaultEventuallyTimeout(3 * time.Minute)
 		SetDefaultEventuallyPollingInterval(2 * time.Second)

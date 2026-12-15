@@ -13,7 +13,7 @@ const (
 	promiseConversionV1alpha1Name  = "conversion-v1alpha1"
 )
 
-var _ = Describe("Promise conversion between v1 and v1alpha1", Label("config-mutating"), Serial, Ordered, func() {
+var _ = Describe("Promise conversion between v1 and v1alpha1", Serial, Ordered, func() {
 	BeforeAll(func() {
 		setPromiseV1Served(true)
 		DeferCleanup(func() {
