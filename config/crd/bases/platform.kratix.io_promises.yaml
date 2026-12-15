@@ -16,6 +16,86 @@ spec:
     singular: promise
   scope: Cluster
   versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        description: Promise is the Schema for the promises API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PromiseSpec defines the desired state of Promise
+            properties:
+              api:
+                description: The CRD that defines what a request for this Promise
+                  looks like
+                type: object
+                x-kubernetes-embedded-resource: true
+                x-kubernetes-preserve-unknown-fields: true
+              resource:
+                description: What runs for each request
+                properties:
+                  steps:
+                    description: The work done for each request
+                    items:
+                      description: Step is one piece of work a Promise does
+                      properties:
+                        id:
+                          description: The step's name in this Promise
+                          type: string
+                        pipeline:
+                          description: Runs containers in a Kubernetes Job
+                          properties:
+                            configure:
+                              description: Runs when the request is created or updated
+                              properties:
+                                containers:
+                                  description: Containers to run, in order
+                                  items:
+                                    description: Container defines a single pipeline
+                                      container
+                                    properties:
+                                      image:
+                                        description: OCI image reference for this
+                                          container
+                                        type: string
+                                      name:
+                                        description: Name of the container; must be
+                                          unique within the pipeline
+                                        type: string
+                                    type: object
+                                  type: array
+                              type: object
+                          type: object
+                      required:
+                      - id
+                      type: object
+                    type: array
+                type: object
+            type: object
+          status:
+            description: PromiseStatus defines the observed state of Promise
+            type: object
+        type: object
+    served: false
+    storage: false
+    subresources:
+      status: {}
   - additionalPrinterColumns:
     - jsonPath: .status.status
       name: Status
