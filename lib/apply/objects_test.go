@@ -1,0 +1,81 @@
+package apply_test
+
+import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/rand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/syntasso/kratix/lib/apply"
+)
+
+var _ = Describe("Objects", func() {
+	var (
+		ctx       context.Context
+		namespace string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		namespace = "apply-" + rand.String(6)
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+	})
+
+	configMap := func(name string, data map[string]string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Data:       data,
+		}
+	}
+
+	get := func(name string) (*corev1.ConfigMap, error) {
+		cm := &corev1.ConfigMap{}
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cm)
+		return cm, err
+	}
+
+	It("creates the objects that don't exist", func() {
+		Expect(apply.Objects(ctx, k8sClient, []client.Object{
+			configMap("first", map[string]string{"a": "1"}),
+			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: namespace}},
+		})).To(Succeed())
+
+		cm, err := get("first")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cm.Data).To(Equal(map[string]string{"a": "1"}))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "second"}, &corev1.ServiceAccount{})).To(Succeed())
+	})
+
+	It("leaves an object that already exists as it was", func() {
+		Expect(k8sClient.Create(ctx, configMap("existing", map[string]string{"kept": "yes"}))).To(Succeed())
+		before, err := get("existing")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(apply.Objects(ctx, k8sClient, []client.Object{
+			configMap("existing", map[string]string{"kept": "no"}),
+			configMap("new", nil),
+		})).To(Succeed())
+
+		after, err := get("existing")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after.Data).To(Equal(map[string]string{"kept": "yes"}))
+		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+		_, err = get("new")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("stops at the first failed create and names the object", func() {
+		err := apply.Objects(ctx, k8sClient, []client.Object{
+			configMap("Not_A_Valid_Name", nil),
+			configMap("after", nil),
+		})
+
+		Expect(err).To(MatchError(ContainSubstring("ConfigMap " + namespace + "/Not_A_Valid_Name")))
+		_, getErr := get("after")
+		Expect(getErr).To(MatchError(ContainSubstring("not found")))
+	})
+})

@@ -244,6 +244,10 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
 	}
 
+	if isWrittenAsV1(promise) {
+		return r.reconcileWithEngine(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
+	}
+
 	pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, r.isDryRun(rr), logger)
 	if err != nil {
 		return ctrl.Result{}, err

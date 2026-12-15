@@ -69,6 +69,23 @@ var _ = Describe("Promise conversion", func() {
 		})
 	})
 
+	Describe("V1SpecFromAnnotation", func() {
+		It("gives back the v1 spec kept in the annotation", func() {
+			original := v1PromiseWithOnePipelineStep()
+			v1alpha1Promise := &platformv1alpha1.Promise{}
+			Expect(v1alpha1Promise.ConvertFrom(original)).To(Succeed())
+
+			spec, err := v1alpha1Promise.V1SpecFromAnnotation()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(spec).To(Equal(original.Spec))
+		})
+
+		It("errors when the Promise has no annotation", func() {
+			_, err := (&platformv1alpha1.Promise{}).V1SpecFromAnnotation()
+			Expect(err).To(MatchError(ContainSubstring(platformv1alpha1.V1SpecAnnotation)))
+		})
+	})
+
 	Describe("from v1alpha1 to v1", func() {
 		It("gives back the v1 Promise it was converted from, without the annotation", func() {
 			original := v1PromiseWithOnePipelineStep()
