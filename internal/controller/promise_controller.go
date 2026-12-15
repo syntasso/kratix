@@ -2253,6 +2253,9 @@ func generateCRDAndGVK(promise *v1alpha1.Promise, logger logr.Logger) (*apiexten
 	rrCRD.Labels = labels.Merge(rrCRD.Labels, promise.GenerateSharedLabels())
 
 	setStatusFieldsOnCRD(rrCRD)
+	if _, ok := promise.GetAnnotations()[v1alpha1.V1SpecAnnotation]; ok {
+		addStepsStatusToCRD(rrCRD)
+	}
 
 	return rrCRD, rrGVK, nil
 }
@@ -2370,6 +2373,31 @@ func setStatusFieldsOnCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 				},
 			},
 		}
+	}
+}
+
+func addStepsStatusToCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
+	steps := apiextensionsv1.JSONSchemaProps{
+		Type: "array",
+		Items: &apiextensionsv1.JSONSchemaPropsOrArray{
+			Schema: &apiextensionsv1.JSONSchemaProps{
+				Type: "object",
+				Properties: map[string]apiextensionsv1.JSONSchemaProps{
+					"id":      {Type: "string"},
+					"hash":    {Type: "string"},
+					"job":     {Type: "string"},
+					"phase":   {Type: "string"},
+					"message": {Type: "string"},
+					"lastTransitionTime": {
+						Type:   "string",
+						Format: "datetime",
+					},
+				},
+			},
+		},
+	}
+	for i := range rrCRD.Spec.Versions {
+		rrCRD.Spec.Versions[i].Schema.OpenAPIV3Schema.Properties["status"].Properties["kratix"].Properties["steps"] = steps
 	}
 }
 

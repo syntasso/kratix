@@ -15,7 +15,9 @@ const (
 )
 
 func inputHash(request *unstructured.Unstructured, step Step) (string, error) {
-	input, err := json.Marshal(map[string]any{"spec": request.Object["spec"], "step": step})
+	input, err := json.Marshal(map[string]any{
+		"spec": request.Object["spec"], "generation": request.GetGeneration(), "step": step,
+	})
 	if err != nil {
 		return "", err
 	}

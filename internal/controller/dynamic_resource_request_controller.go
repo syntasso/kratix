@@ -227,7 +227,9 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	logging.Info(logger, "resource contains configure workflow(s); reconciling workflows")
 	completedCond := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 	reconciliationInterval, _ := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
-	forcePipelineRun := shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
+	// The engine reruns a step only when its input changes, and never reads or clears these labels.
+	forcePipelineRun := !isWrittenAsV1(promise) &&
+		shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
 		rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel] != "true"
 
 	if restarted, err := r.restartOnReconciliationInterval(opts.ctx, logger, rr,
@@ -237,15 +239,17 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 
 	if resourceutil.HasReconcilePausedCondition(rr) {
 		logging.Info(logger, "Resource request unpaused; forcing reconciliation")
-		if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
-			return ctrl.Result{}, err
+		if !isWrittenAsV1(promise) {
+			if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		resourceutil.MarkReconciledPending(rr, "Unpaused")
 		return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
 	}
 
 	if isWrittenAsV1(promise) {
-		return r.reconcileWithEngine(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
+		return r.reconcileWithEngine(ctx, logger, opts, promise, rr, bindingVersion, promiseRevisionUsed)
 	}
 
 	pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, r.isDryRun(rr), logger)

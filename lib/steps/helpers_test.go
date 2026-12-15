@@ -4,6 +4,7 @@ import (
 	. "github.com/onsi/gomega"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,4 +49,8 @@ func request(name string, spec map[string]any) *unstructured.Unstructured {
 		"metadata":   map[string]any{"name": name, "namespace": "default", "uid": "request-uid"},
 		"spec":       spec,
 	}}
+}
+
+func jobNamed(name string) *batchv1.Job {
+	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 }

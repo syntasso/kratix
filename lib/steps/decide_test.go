@@ -1,6 +1,7 @@
 package steps_test
 
 import (
+	"encoding/json"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -9,6 +10,7 @@ import (
 	"github.com/syntasso/kratix/lib/steps"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -111,6 +113,24 @@ var _ = Describe("Decide", func() {
 			Expect(jobNameFor(graph, rr)).NotTo(Equal(jobNameFor(changed, rr)))
 		})
 
+		It("changes when the request's generation goes up", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			rr.SetGeneration(1)
+			before := jobNameFor(graph, rr)
+			rr.SetGeneration(2)
+			Expect(jobNameFor(graph, rr)).NotTo(Equal(before))
+		})
+
+		It("stays the same when only the status or labels change", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			rr.SetGeneration(1)
+			before := jobNameFor(graph, rr)
+
+			rr.SetLabels(map[string]string{"team": "a"})
+			rr.Object["status"] = map[string]any{"message": "hello"}
+			Expect(jobNameFor(graph, rr)).To(Equal(before))
+		})
+
 		It("fits in 63 characters and keeps the whole hash for a long request name", func() {
 			spec := map[string]any{"size": "small"}
 			short := jobNameFor(graph, request("my-db", spec))
@@ -124,13 +144,161 @@ var _ = Describe("Decide", func() {
 		})
 	})
 
-	It("does not depend on the time", func() {
-		rr := request("my-db", map[string]any{"size": "small"})
-		first, err := steps.Decide(graph, rr, steps.Seen{}, time.Now())
-		Expect(err).NotTo(HaveOccurred())
-		second, err := steps.Decide(graph, rr, steps.Seen{}, time.Now().Add(time.Hour))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(jobOf(second.Objects).Name).To(Equal(jobOf(first.Objects).Name))
+	Describe("step status", func() {
+		var now time.Time
+
+		BeforeEach(func() {
+			now = time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+		})
+
+		decideAt := func(rr *unstructured.Unstructured, at time.Time, jobs ...batchv1.Job) steps.Decision {
+			decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs}, at)
+			Expect(err).NotTo(HaveOccurred())
+			return decision
+		}
+
+		withCondition := func(job *batchv1.Job, condition batchv1.JobConditionType, message string) batchv1.Job {
+			job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{
+				Type: condition, Status: corev1.ConditionTrue, Message: message,
+			})
+			return *job
+		}
+
+		withSteps := func(rr *unstructured.Unstructured, entries ...steps.StepStatus) *unstructured.Unstructured {
+			var list []any
+			for _, entry := range entries {
+				raw, err := json.Marshal(entry)
+				Expect(err).NotTo(HaveOccurred())
+				var m map[string]any
+				Expect(json.Unmarshal(raw, &m)).To(Succeed())
+				list = append(list, m)
+			}
+			Expect(unstructured.SetNestedSlice(rr.Object, list, "status", "kratix", "steps")).To(Succeed())
+			return rr
+		}
+
+		spec := map[string]any{"size": "small"}
+
+		type statusCase struct {
+			job             func(name string) *batchv1.Job
+			previous        func(hash, name string) *steps.StepStatus
+			wantObjects     bool
+			wantPhase       steps.Phase
+			wantMessage     string
+			wantTransitions bool
+		}
+
+		DescribeTable("the step's entry",
+			func(c statusCase) {
+				first := decideAt(request("my-db", spec), now.Add(-time.Hour))
+				Expect(first.Steps).To(HaveLen(1))
+				name, hash := first.Steps[0].Job, first.Steps[0].Hash
+
+				rr := request("my-db", spec)
+				if c.previous != nil {
+					rr = withSteps(rr, *c.previous(hash, name))
+				}
+				var jobs []batchv1.Job
+				if c.job != nil {
+					jobs = append(jobs, *c.job(name))
+				}
+
+				decision := decideAt(rr, now, jobs...)
+
+				if c.wantObjects {
+					Expect(jobOf(decision.Objects).Name).To(Equal(name))
+				} else {
+					Expect(decision.Objects).To(BeEmpty())
+				}
+				Expect(decision.Steps).To(HaveLen(1))
+				entry := decision.Steps[0]
+				Expect(entry.ID).To(Equal("db"))
+				Expect(entry.Hash).To(Equal(hash))
+				Expect(entry.Job).To(Equal(name))
+				Expect(entry.Phase).To(Equal(c.wantPhase))
+				Expect(entry.Message).To(Equal(c.wantMessage))
+				if c.wantTransitions {
+					Expect(entry.LastTransitionTime.Time).To(BeTemporally("==", now))
+				} else {
+					Expect(entry.LastTransitionTime.Time).To(BeTemporally("==", now.Add(-time.Hour)))
+				}
+			},
+			Entry("no status and no Job: objects, Running", statusCase{
+				wantObjects: true, wantPhase: steps.PhaseRunning, wantTransitions: true,
+			}),
+			Entry("Job running: no objects, Running", statusCase{
+				job:       func(name string) *batchv1.Job { return jobNamed(name) },
+				wantPhase: steps.PhaseRunning, wantTransitions: true,
+			}),
+			Entry("Job complete: Succeeded", statusCase{
+				job: func(name string) *batchv1.Job {
+					job := withCondition(jobNamed(name), batchv1.JobComplete, "")
+					return &job
+				},
+				wantPhase: steps.PhaseSucceeded, wantTransitions: true,
+			}),
+			Entry("Job failed: Failed with the Job's message", statusCase{
+				job: func(name string) *batchv1.Job {
+					job := withCondition(jobNamed(name), batchv1.JobFailed, "BackoffLimitExceeded")
+					return &job
+				},
+				wantPhase: steps.PhaseFailed, wantMessage: "BackoffLimitExceeded", wantTransitions: true,
+			}),
+			Entry("status has the current hash and Succeeded, no Job: no objects, entry kept", statusCase{
+				previous: func(hash, name string) *steps.StepStatus {
+					return &steps.StepStatus{ID: "db", Hash: hash, Job: name, Phase: steps.PhaseSucceeded,
+						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
+				},
+				wantPhase: steps.PhaseSucceeded,
+			}),
+			Entry("phase unchanged: LastTransitionTime kept", statusCase{
+				job: func(name string) *batchv1.Job { return jobNamed(name) },
+				previous: func(hash, name string) *steps.StepStatus {
+					return &steps.StepStatus{ID: "db", Hash: hash, Job: name, Phase: steps.PhaseRunning,
+						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
+				},
+				wantPhase: steps.PhaseRunning,
+			}),
+			Entry("phase changed: LastTransitionTime is now", statusCase{
+				job: func(name string) *batchv1.Job {
+					job := withCondition(jobNamed(name), batchv1.JobComplete, "")
+					return &job
+				},
+				previous: func(hash, name string) *steps.StepStatus {
+					return &steps.StepStatus{ID: "db", Hash: hash, Job: name, Phase: steps.PhaseRunning,
+						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
+				},
+				wantPhase: steps.PhaseSucceeded, wantTransitions: true,
+			}),
+		)
+
+		It("runs again with a new Job when an older hash Succeeded", func() {
+			rr := withSteps(request("my-db", map[string]any{"size": "large"}), steps.StepStatus{
+				ID: "db", Hash: "0000000000", Job: "my-db-db-0000000000", Phase: steps.PhaseSucceeded,
+				LastTransitionTime: metav1.NewTime(now.Add(-time.Hour)),
+			})
+
+			decision := decideAt(rr, now)
+
+			Expect(jobOf(decision.Objects).Name).NotTo(Equal("my-db-db-0000000000"))
+			Expect(decision.Steps[0].Phase).To(Equal(steps.PhaseRunning))
+			Expect(decision.Steps[0].LastTransitionTime.Time).To(BeTemporally("==", now))
+		})
+	})
+
+	Describe("ReadStatus", func() {
+		It("returns nothing when the request has no step status", func() {
+			entries, err := steps.ReadStatus(request("my-db", nil))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entries).To(BeEmpty())
+		})
+
+		It("errors when the step status can't be read", func() {
+			rr := request("my-db", nil)
+			rr.Object["status"] = map[string]any{"kratix": map[string]any{"steps": "not-a-list"}}
+			_, err := steps.ReadStatus(rr)
+			Expect(err).To(HaveOccurred())
+		})
 	})
 
 })
