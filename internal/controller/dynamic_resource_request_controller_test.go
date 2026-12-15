@@ -1068,6 +1068,22 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
 		})
 
+		It("does not warn on the default path, where resource workflows run in the request namespace", func() {
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(aggregateEvents(eventRecorder.Events)).NotTo(ContainSubstring("PipelineNamespaceMissing"))
+		})
+
+		It("does not warn when the configured resource pipeline namespace exists", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+			Expect(fakeK8sClient.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kratix-workflows"}})).To(Succeed())
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(aggregateEvents(eventRecorder.Events)).NotTo(ContainSubstring("PipelineNamespaceMissing"))
+		})
+
 		It("labels a resource's Works with their request namespace when the platform-wide namespace is set, so same-named requests do not cross-count", func() {
 			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
 			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
