@@ -1067,6 +1067,15 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
 		})
+
+		It("labels a resource's Works with their request namespace when the platform-wide namespace is set, so same-named requests do not cross-count", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+
+			namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resReq, false)
+			Expect(namespace).To(Equal("kratix-workflows"))
+			Expect(workLabels).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, resReq.GetNamespace()))
+		})
 	})
 
 	Describe("stale dry-run Works", func() {
