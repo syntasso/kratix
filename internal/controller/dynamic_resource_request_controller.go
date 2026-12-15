@@ -94,6 +94,7 @@ type DynamicResourceRequestController struct {
 }
 
 //+kubebuilder:rbac:groups="batch",resources=jobs,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 
 // Reconcile reconciles a Dynamically Generated Resource object.
 func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
@@ -261,6 +262,14 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	r.removeUnversionedPipelineResources(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
 
 	namespace := promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.isDryRun(rr))
+	if promise.ResourceWorkflowNamespaceSetFor(r.isDryRun(rr)) {
+		// Uncached read: a cached Get would start a cluster-wide Namespace informer
+		// the controller has no RBAC to list or watch, which would stall reconciliation.
+		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: namespace}, &v1.Namespace{}); apierrors.IsNotFound(err) {
+			r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, "PipelineNamespaceMissing", "PipelineNamespaceMissing",
+				"resource pipeline namespace %q does not exist; create it so resource workflows can run", namespace)
+		}
+	}
 	jobOpts := workflow.NewOpts(
 		ctx,
 		r.Client,

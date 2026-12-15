@@ -1058,6 +1058,15 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
 			Expect(configureJobNamespace()).To(Equal("resource-ns"))
 		})
+
+		It("warns when the configured resource pipeline namespace does not exist", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
+		})
 	})
 
 	Describe("stale dry-run Works", func() {
