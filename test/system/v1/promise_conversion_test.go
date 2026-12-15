@@ -1,31 +1,17 @@
 package system_test
 
 import (
-	"fmt"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 const (
-	promiseConversionAssetsPath     = "assets/promise-conversion"
-	promiseConversionV1PromiseName  = "conversion-v1"
-	promiseConversionV1alpha1Name   = "conversion-v1alpha1"
-	promiseConversionPromiseCRDName = "promises.platform.kratix.io"
+	promiseConversionAssetsPath    = "assets/promise-conversion"
+	promiseConversionV1PromiseName = "conversion-v1"
+	promiseConversionV1alpha1Name  = "conversion-v1alpha1"
 )
-
-func setPromiseV1Served(served bool) {
-	GinkgoHelper()
-	versionNames := strings.Fields(platform.Kubectl("get", "crd", promiseConversionPromiseCRDName, "-o=jsonpath={.spec.versions[*].name}"))
-	v1Index := slices.Index(versionNames, "v1")
-	Expect(v1Index).NotTo(Equal(-1))
-
-	patch := fmt.Sprintf(`[{"op":"replace","path":"/spec/versions/%d/served","value":%t}]`, v1Index, served)
-	platform.Kubectl("patch", "crd", promiseConversionPromiseCRDName, "--type=json", "-p", patch)
-}
 
 var _ = Describe("Promise conversion between v1 and v1alpha1", Label("config-mutating"), Serial, Ordered, func() {
 	BeforeAll(func() {

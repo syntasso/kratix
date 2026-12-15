@@ -1,7 +1,10 @@
 package system_test
 
 import (
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+const promiseCRDName = "promises.platform.kratix.io"
 
 var platform *kubeutils.Cluster
 
@@ -32,4 +37,14 @@ func getEnvOrDefault(envVar, defaultValue string) string {
 		return defaultValue
 	}
 	return value
+}
+
+func setPromiseV1Served(served bool) {
+	GinkgoHelper()
+	versionNames := strings.Fields(platform.Kubectl("get", "crd", promiseCRDName, "-o=jsonpath={.spec.versions[*].name}"))
+	v1Index := slices.Index(versionNames, "v1")
+	Expect(v1Index).NotTo(Equal(-1))
+
+	patch := fmt.Sprintf(`[{"op":"replace","path":"/spec/versions/%d/served","value":%t}]`, v1Index, served)
+	platform.Kubectl("patch", "crd", promiseCRDName, "--type=json", "-p", patch)
 }

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 
 	"github.com/go-logr/logr"
@@ -51,6 +52,19 @@ func (p *Promise) v1Spec() platformv1.PromiseSpec {
 		}
 	}
 	return v1SpecFromV1alpha1Fields(p.Spec)
+}
+
+// V1SpecFromAnnotation returns the v1 spec of a Promise written as v1.
+func (p *Promise) V1SpecFromAnnotation() (platformv1.PromiseSpec, error) {
+	encodedV1Spec, ok := p.Annotations[V1SpecAnnotation]
+	if !ok {
+		return platformv1.PromiseSpec{}, fmt.Errorf("promise has no %s annotation", V1SpecAnnotation)
+	}
+	spec, err := decodeV1Spec(encodedV1Spec)
+	if err != nil {
+		return platformv1.PromiseSpec{}, fmt.Errorf("decoding %s annotation: %w", V1SpecAnnotation, err)
+	}
+	return spec, nil
 }
 
 func v1SpecFromV1alpha1Fields(spec PromiseSpec) platformv1.PromiseSpec {
