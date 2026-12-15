@@ -20,7 +20,8 @@ var platform *kubeutils.Cluster
 
 func TestSystem(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "System Suite v1")
+	// Labelled at suite level so a new v1 spec can't miss the promise-v1 CI shard.
+	RunSpecs(t, "System Suite v1", Label("promise-v1"))
 }
 
 var _ = BeforeSuite(func() {

@@ -34,6 +34,7 @@ following guidance for adding new specs:
 | replaces the `kratix` ConfigMap, or restarts the controller                              | `Label("config-mutating"), Serial` |
 | mutates shared state store infrastructure — Destination secrets, the Gitea repo, buckets | `Label("destination"), Serial`     |
 | is Serial for some other reason (fixed names, global assertions)                         | `Serial`, no label                 |
+| is in the v1 suite (`test/system/v1/`)                                                   | nothing: the suite labels every spec `promise-v1` |
 
 Labels group specs so CI can split the suite across runners, so put them on the
 top-level Describe and keep a feature's specs together.
@@ -46,14 +47,19 @@ depends on the default config, apply `assets/kratix-config.yaml` yourself.
 
 ## CI shards
 
-In CI the suite is split into three shards via `--label-filter`, each on its
+In CI the suites are split into four shards via `--label-filter`, each on its
 own runner with its own kind clusters:
 
 | Shard          | Filter                                                       | Contains                                            |
 | -------------- | ------------------------------------------------------------ | --------------------------------------------------- |
-| `config`       | `config-mutating`                                            | tests that change platform-wide config              |
-| `destinations` | `destination \|\| git-recovery \|\| compound-promise`        | tests that mutate shared state-store infrastructure |
-| `rest`         | `!config-mutating && !destination && !git-recovery && !compound-promise` | everything else                          |
+| `config`       | `config-mutating && !promise-v1`                             | tests that change platform-wide config              |
+| `destinations` | `(destination \|\| git-recovery \|\| compound-promise) && !promise-v1` | tests that mutate shared state-store infrastructure |
+| `promise-v1`   | `promise-v1`                                                 | the v1 suite, against one state store only          |
+| `rest`         | `!config-mutating && !destination && !git-recovery && !compound-promise && !promise-v1` | everything else           |
+
+The other shards run against both the bucket and the git state store. The v1
+suite runs against one, because the v1 engine doesn't change the scheduler,
+Destinations or state store writers.
 
 The `rest` filter is a pure negation, so a Describe with no label always runs
 there — a forgotten label can never drop a test from CI.

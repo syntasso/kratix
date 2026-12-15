@@ -41,7 +41,10 @@ type ResourceSpec struct {
 
 // Step is one piece of work a Promise does
 type Step struct {
-	// The step's name in this Promise
+	// The step's name in this Promise: lowercase letters, digits and '-', up to 63 characters. It names and labels the step's Kubernetes objects.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	ID string `json:"id"`
 
 	// Runs containers in a Kubernetes Job
