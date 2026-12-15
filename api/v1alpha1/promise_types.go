@@ -337,6 +337,7 @@ type RequiredPromiseStatus struct {
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:scope=Cluster,path=promises,categories=kratix
+//+kubebuilder:storageversion
 //+kubebuilder:printcolumn:JSONPath=".status.status",name="Status",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.conditions[?(@.type==\"Ready\")].status",name="Ready",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.kind",name=Kind,type=string
