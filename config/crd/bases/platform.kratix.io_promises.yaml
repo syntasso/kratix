@@ -56,7 +56,12 @@ spec:
                       description: Step is one piece of work a Promise does
                       properties:
                         id:
-                          description: The step's name in this Promise
+                          description: 'The step''s name in this Promise: lowercase
+                            letters, digits and ''-'', up to 63 characters. It names
+                            and labels the step''s Kubernetes objects.'
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         pipeline:
                           description: Runs containers in a Kubernetes Job
