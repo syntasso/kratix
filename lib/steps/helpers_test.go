@@ -45,6 +45,27 @@ func storedPromise(steps ...platformv1.Step) *platformv1alpha1.Promise {
 	return promise
 }
 
+func storedPromiseWithPromiseSteps(steps ...platformv1.Step) *platformv1alpha1.Promise {
+	v1 := v1Promise()
+	v1.Spec.Promise.Steps = steps
+	promise := &platformv1alpha1.Promise{}
+	Expect(convertPromiseFromV1(v1, promise)).To(Succeed())
+	promise.SetUID("promise-uid")
+	return promise
+}
+
+func manifestsStep() platformv1.Step {
+	return platformv1.Step{ID: "dependencies", Manifests: []runtime.RawExtension{{
+		Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"databases"}}`),
+	}}}
+}
+
+func promiseObject(promise *platformv1alpha1.Promise) *unstructured.Unstructured {
+	obj, err := promise.ToUnstructured()
+	Expect(err).NotTo(HaveOccurred())
+	return obj
+}
+
 func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
 	promiseScheme := runtime.NewScheme()
 	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {

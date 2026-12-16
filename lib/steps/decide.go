@@ -3,6 +3,7 @@ package steps
 import (
 	"time"
 
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,39 +19,48 @@ type Seen struct {
 // Decision is what should exist. Objects are created if missing, in order.
 type Decision struct {
 	Objects []client.Object
-	Steps   []StepStatus
+	Steps   []platformv1alpha1.StepStatus
 }
 
-// Decide depends only on its arguments. A step runs again only when the request's spec or generation, or the
-// step, changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
+// Decide runs the configure pipeline of each step for obj, which is the Promise itself or one of its requests.
+// It depends only on its arguments. A step runs again only when obj's spec or generation, or the step,
+// changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
 // finished for the current input is not run again, even if its Job is gone.
-func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
-	lastObservedStepStatuses, err := ReadStatus(request)
+func Decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
+	return decide(graph, obj, seen, now, platformv1alpha1.WorkflowActionConfigure)
+}
+
+func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time, action platformv1alpha1.Action) (Decision, error) {
+	lastObservedStepStatuses, err := ReadStatus(obj)
 	if err != nil {
 		return Decision{}, err
 	}
 
 	var decision Decision
 	for _, step := range graph.Steps {
-		hash, err := inputHash(request, step)
+		if pipelineSpec(step, action) == nil {
+			continue
+		}
+
+		hash, err := inputHash(obj, step)
 		if err != nil {
 			return Decision{}, err
 		}
-		name := jobName(request.GetName(), step.ID, hash)
+		name := jobName(obj.GetName(), step.ID, hash)
 
 		lastObservedStepStatus := findStepStatusWithHash(lastObservedStepStatuses, step.ID, hash)
-		if lastObservedStepStatus != nil && lastObservedStepStatus.hasFinished() {
+		if lastObservedStepStatus != nil && hasFinished(*lastObservedStepStatus) {
 			decision.Steps = append(decision.Steps, *lastObservedStepStatus)
 			continue
 		}
 
-		stepStatus := StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: PhaseRunning}
+		stepStatus := platformv1alpha1.StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: platformv1alpha1.StepPhaseRunning}
 		if job := findJobNamed(seen, name); job != nil {
 			stepStatus.Phase, stepStatus.Message = jobPhase(*job)
-		} else if olderJobOfStepIsRunning(seen, step.ID) {
-			stepStatus.Phase = PhasePending
+		} else if otherJobOfStepIsRunning(seen, step.ID, name) {
+			stepStatus.Phase = platformv1alpha1.StepPhasePending
 		} else {
-			resources, err := pipelineResources(graph, step, request)
+			resources, err := pipelineResources(graph, step, obj, action)
 			if err != nil {
 				return Decision{}, err
 			}
@@ -70,7 +80,11 @@ func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time
 	return decision, nil
 }
 
-func findStepStatusWithHash(stepStatuses []StepStatus, stepID, hash string) *StepStatus {
+func hasFinished(s platformv1alpha1.StepStatus) bool {
+	return s.Phase == platformv1alpha1.StepPhaseSucceeded || s.Phase == platformv1alpha1.StepPhaseFailed
+}
+
+func findStepStatusWithHash(stepStatuses []platformv1alpha1.StepStatus, stepID, hash string) *platformv1alpha1.StepStatus {
 	for i := range stepStatuses {
 		if stepStatuses[i].ID == stepID && stepStatuses[i].Hash == hash {
 			return &stepStatuses[i]
@@ -88,31 +102,31 @@ func findJobNamed(seen Seen, name string) *batchv1.Job {
 	return nil
 }
 
-func olderJobOfStepIsRunning(seen Seen, stepID string) bool {
+func otherJobOfStepIsRunning(seen Seen, stepID, name string) bool {
 	for _, job := range seen.Jobs {
-		if job.Labels[StepLabel] != stepID {
+		if job.Labels[StepLabel] != stepID || job.Name == name {
 			continue
 		}
-		if phase, _ := jobPhase(job); phase == PhaseRunning {
+		if phase, _ := jobPhase(job); phase == platformv1alpha1.StepPhaseRunning {
 			return true
 		}
 	}
 	return false
 }
 
-func jobPhase(job batchv1.Job) (Phase, string) {
+func jobPhase(job batchv1.Job) (platformv1alpha1.StepPhase, string) {
 	for _, condition := range job.Status.Conditions {
 		if condition.Status != corev1.ConditionTrue {
 			continue
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			return PhaseSucceeded, ""
+			return platformv1alpha1.StepPhaseSucceeded, ""
 		case batchv1.JobFailed:
-			return PhaseFailed, condition.Message
+			return platformv1alpha1.StepPhaseFailed, condition.Message
 		case batchv1.JobSuspended, batchv1.JobFailureTarget, batchv1.JobSuccessCriteriaMet:
 			// The Job is still running until Complete or Failed is set.
 		}
 	}
-	return PhaseRunning, ""
+	return platformv1alpha1.StepPhaseRunning, ""
 }

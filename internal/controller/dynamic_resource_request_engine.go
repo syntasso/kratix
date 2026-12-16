@@ -15,24 +15,24 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/lib/apply"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 )
 
-func isWrittenAsV1(promise *v1alpha1.Promise) bool {
-	_, ok := promise.GetAnnotations()[v1alpha1.V1SpecAnnotation]
+func isWrittenAsV1(promise *platformv1alpha1.Promise) bool {
+	_, ok := promise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]
 	return ok
 }
 
 // reconcileV1 never asks for a requeue: the controller watches the Jobs it owns, and a status write
 // brings the request back through its own watch.
 func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logger logr.Logger, opts opts,
-	promise *v1alpha1.Promise, rr *unstructured.Unstructured, bindingVersion string, promiseRevisionUsed *v1alpha1.PromiseRevision,
+	promise *platformv1alpha1.Promise, rr *unstructured.Unstructured, bindingVersion string, promiseRevisionUsed *platformv1alpha1.PromiseRevision,
 ) (ctrl.Result, error) {
-	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version)
+	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")
 		return ctrl.Result{}, err
@@ -42,8 +42,8 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	if err := r.Client.List(ctx, jobs,
 		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
 		client.MatchingLabels{
-			v1alpha1.PromiseNameLabel:  promise.GetName(),
-			v1alpha1.ResourceNameLabel: rr.GetName(),
+			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+			platformv1alpha1.ResourceNameLabel: rr.GetName(),
 		},
 		client.HasLabels{steps.StepLabel},
 	); err != nil {
@@ -96,7 +96,7 @@ func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, decision 
 	return changed, nil
 }
 
-func setStepEntries(rr *unstructured.Unstructured, stepStatuses []steps.StepStatus) (bool, error) {
+func setStepEntries(rr *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) (bool, error) {
 	raw, err := json.Marshal(stepStatuses)
 	if err != nil {
 		return false, err
@@ -116,7 +116,12 @@ func setStepEntries(rr *unstructured.Unstructured, stepStatuses []steps.StepStat
 	return true, unstructured.SetNestedSlice(rr.Object, desired, "status", "kratix", "steps")
 }
 
-func setConfigureWorkflowCompleted(rr *unstructured.Unstructured, stepStatuses []steps.StepStatus) bool {
+func setConfigureWorkflowCompleted(rr *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) bool {
+	condition := configureWorkflowCompletedCondition(stepStatuses)
+	return resourceutil.SetConditionWithTransitionTime(rr, &condition)
+}
+
+func configureWorkflowCompletedCondition(stepStatuses []platformv1alpha1.StepStatus) metav1.Condition {
 	condition := metav1.Condition{
 		Type:    resourceutil.ConfigureWorkflowCompletedCondition,
 		Status:  metav1.ConditionTrue,
@@ -132,12 +137,12 @@ func setConfigureWorkflowCompleted(rr *unstructured.Unstructured, stepStatuses [
 		condition.Reason = resourceutil.PipelinesInProgressReason
 		condition.Message = "Pipelines are still in progress"
 	}
-	return resourceutil.SetConditionWithTransitionTime(rr, &condition)
+	return condition
 }
 
-func firstFailedStep(stepStatuses []steps.StepStatus) (string, bool) {
+func firstFailedStep(stepStatuses []platformv1alpha1.StepStatus) (string, bool) {
 	for _, step := range stepStatuses {
-		if step.Phase != steps.PhaseFailed {
+		if step.Phase != platformv1alpha1.StepPhaseFailed {
 			continue
 		}
 		if step.Message == "" {
@@ -148,9 +153,9 @@ func firstFailedStep(stepStatuses []steps.StepStatus) (string, bool) {
 	return "", false
 }
 
-func allStepsSucceeded(stepStatuses []steps.StepStatus) bool {
+func allStepsSucceeded(stepStatuses []platformv1alpha1.StepStatus) bool {
 	for _, step := range stepStatuses {
-		if step.Phase != steps.PhaseSucceeded {
+		if step.Phase != platformv1alpha1.StepPhaseSucceeded {
 			return false
 		}
 	}

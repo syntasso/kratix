@@ -148,7 +148,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
 				HaveKeyWithValue("id", stepID),
 				HaveKeyWithValue("job", job.Name),
-				HaveKeyWithValue("phase", string(steps.PhaseRunning)),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseRunning)),
 				HaveKeyWithValue("hash", Not(BeEmpty())),
 			)))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
@@ -163,7 +163,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			finishJob(batchv1.JobComplete, "")
 			reconcile()
 
-			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", string(steps.PhaseSucceeded))))
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseSucceeded))))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
 				HaveField("Status", metav1.ConditionTrue),
 				HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
@@ -178,7 +178,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 
 			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
-				HaveKeyWithValue("phase", string(steps.PhaseFailed)),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseFailed)),
 				HaveKeyWithValue("message", ContainSubstring("BackoffLimitExceeded")),
 			)))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
