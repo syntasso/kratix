@@ -58,17 +58,16 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	changed, err := setStepsStatus(logger, rr, decision)
+	written, err := apply.Status(ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
+		return setStepsStatus(logger, latest, decision)
+	})
 	if err != nil {
+		if apierrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
 		return ctrl.Result{}, err
 	}
-	if changed {
-		if err := r.Client.Status().Update(ctx, rr); err != nil {
-			if apierrors.IsConflict(err) {
-				return fastRequeue, nil
-			}
-			return ctrl.Result{}, err
-		}
+	if written {
 		return ctrl.Result{}, nil
 	}
 
