@@ -6,6 +6,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/steps"
 	batchv1 "k8s.io/api/batch/v1"
@@ -68,6 +69,31 @@ var _ = Describe("Decide", func() {
 				Expect(obj).NotTo(BeAssignableToTypeOf(&batchv1.Job{}))
 			}
 		})
+	})
+
+	It("runs the step's whole pipeline spec, with the step's labels and annotations", func() {
+		step := dbStep("acme/provision:1.0")
+		step.Pipeline.Metadata = &platformv1.PipelineMetadata{
+			Labels:      map[string]string{"cost-centre": "platform"},
+			Annotations: map[string]string{"owner": "team-db"},
+		}
+		step.Pipeline.Configure.NodeSelector = map[string]string{"pool": "pipelines"}
+		step.Pipeline.Configure.Containers[0].Env = []corev1.EnvVar{{Name: "REGION", Value: "eu"}}
+		g, err := steps.Build(storedPromise(step), "v1.2.0")
+		Expect(err).NotTo(HaveOccurred())
+
+		job := jobOf(decide(g, request("my-db", map[string]any{"size": "small"})))
+
+		Expect(job.Labels).To(HaveKeyWithValue("cost-centre", "platform"))
+		Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue("owner", "team-db"))
+		Expect(job.Spec.Template.Spec.NodeSelector).To(HaveKeyWithValue("pool", "pipelines"))
+		var provision corev1.Container
+		for _, c := range job.Spec.Template.Spec.InitContainers {
+			if c.Name == "provision" {
+				provision = c
+			}
+		}
+		Expect(provision.Env).To(ContainElement(corev1.EnvVar{Name: "REGION", Value: "eu"}))
 	})
 
 	DescribeTable("what to create for the step, given the Jobs seen",

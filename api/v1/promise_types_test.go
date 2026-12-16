@@ -2,6 +2,7 @@ package v1_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -62,6 +63,38 @@ var _ = Describe("Promise", func() {
 		Expect(versions["v1alpha1"].Storage).To(BeTrue())
 		Expect(versions["v1"].Served).To(BeFalse())
 		Expect(versions["v1"].Storage).To(BeFalse())
+	})
+
+	It("keeps the Promise CRD small enough for kubectl apply's last-applied annotation", func() {
+		crd := promiseCRD()
+		crdJSON, err := json.Marshal(crd)
+		Expect(err).NotTo(HaveOccurred())
+
+		// kubectl apply stores the whole object in an annotation, and all annotations together must fit in 256 KiB.
+		Expect(len(crdJSON)).To(BeNumerically("<", 128*1024))
+	})
+
+	It("accepts the pipeline fields the CRD leaves unchecked", func() {
+		var promise unstructured.Unstructured
+		Expect(yaml.Unmarshal([]byte(promiseWithOnePipelineStep), &promise.Object)).To(Succeed())
+		promise.SetGenerateName("postgres-")
+		promise.SetName("")
+		configure := map[string]any{
+			"containers": []any{map[string]any{
+				"name": "provision", "image": "ghcr.io/acme/pg-provision:1.4",
+				"env":             []any{map[string]any{"name": "REGION", "value": "eu"}},
+				"volumeMounts":    []any{map[string]any{"name": "cache", "mountPath": "/cache"}},
+				"securityContext": map[string]any{"runAsNonRoot": true},
+				"resources":       map[string]any{"limits": map[string]any{"cpu": "100m"}},
+			}},
+			"volumes":     []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+			"tolerations": []any{map[string]any{"key": "pipelines", "operator": "Exists"}},
+		}
+		steps, _, _ := unstructured.NestedSlice(promise.Object, "spec", "resource", "steps")
+		steps[0].(map[string]any)["pipeline"] = map[string]any{"configure": configure}
+		Expect(unstructured.SetNestedSlice(promise.Object, steps, "spec", "resource", "steps")).To(Succeed())
+
+		Expect(k8sClient.Create(context.Background(), &promise, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed())
 	})
 
 	Describe("step id", func() {
