@@ -91,8 +91,58 @@ var _ = Describe("Decide", func() {
 		},
 		Entry("no Jobs: shared objects and the Job", nil, true),
 		Entry("the Job for this input: nothing", map[string]any{"size": "large"}, false),
-		Entry("only an older Job of the step: the new Job, older one kept", map[string]any{"size": "small"}, true),
 	)
+
+	Describe("when an older Job of the step is seen", func() {
+		var olderJob *batchv1.Job
+		var largeRequest *unstructured.Unstructured
+
+		BeforeEach(func() {
+			olderJob = jobOf(decide(graph, request("my-db", map[string]any{"size": "small"})))
+			largeRequest = request("my-db", map[string]any{"size": "large"})
+		})
+
+		It("waits while the older Job is still running, and marks the step Pending", func() {
+			decision, err := steps.Decide(graph, largeRequest, steps.Seen{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(decision.Objects).To(BeEmpty())
+			Expect(decision.Steps).To(HaveLen(1))
+			Expect(decision.Steps[0].Phase).To(Equal(steps.PhasePending))
+			Expect(decision.Steps[0].Job).To(Equal(jobNameFor(graph, largeRequest)))
+		})
+
+		It("creates the new Job once the older Job has completed, and keeps the older Job", func() {
+			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+
+			decision, err := steps.Decide(graph, largeRequest, steps.Seen{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(jobOf(decision.Objects).Name).To(Equal(jobNameFor(graph, largeRequest)))
+			Expect(decision.Objects).NotTo(ContainElement(HaveField("ObjectMeta.Name", olderJob.Name)))
+			Expect(decision.Steps[0].Phase).To(Equal(steps.PhaseRunning))
+		})
+
+		It("creates the new Job once the older Job has failed", func() {
+			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+
+			decision, err := steps.Decide(graph, largeRequest, steps.Seen{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(jobOf(decision.Objects).Name).To(Equal(jobNameFor(graph, largeRequest)))
+			Expect(decision.Steps[0].Phase).To(Equal(steps.PhaseRunning))
+		})
+
+		It("does not wait for a running Job of another step", func() {
+			olderJob.Labels[steps.StepLabel] = "cache"
+
+			decision, err := steps.Decide(graph, largeRequest, steps.Seen{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(jobOf(decision.Objects).Name).To(Equal(jobNameFor(graph, largeRequest)))
+			Expect(decision.Steps[0].Phase).To(Equal(steps.PhaseRunning))
+		})
+	})
 
 	Describe("Job name", func() {
 		It("is the same for the same request spec and step", func() {

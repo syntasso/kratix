@@ -22,8 +22,8 @@ type Decision struct {
 }
 
 // Decide depends only on its arguments. A step runs again only when the request's spec or generation, or the
-// step, changes; older Jobs of the step are left in place. A step that finished for the current input is not
-// run again, even if its Job is gone.
+// step, changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
+// finished for the current input is not run again, even if its Job is gone.
 func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
 	lastObservedStepStatuses, err := ReadStatus(request)
 	if err != nil {
@@ -47,6 +47,8 @@ func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time
 		stepStatus := StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: PhaseRunning}
 		if job := findJobNamed(seen, name); job != nil {
 			stepStatus.Phase, stepStatus.Message = jobPhase(*job)
+		} else if olderJobOfStepIsRunning(seen, step.ID) {
+			stepStatus.Phase = PhasePending
 		} else {
 			resources, err := pipelineResources(graph, step, request)
 			if err != nil {
@@ -84,6 +86,18 @@ func findJobNamed(seen Seen, name string) *batchv1.Job {
 		}
 	}
 	return nil
+}
+
+func olderJobOfStepIsRunning(seen Seen, stepID string) bool {
+	for _, job := range seen.Jobs {
+		if job.Labels[StepLabel] != stepID {
+			continue
+		}
+		if phase, _ := jobPhase(job); phase == PhaseRunning {
+			return true
+		}
+	}
+	return false
 }
 
 func jobPhase(job batchv1.Job) (Phase, string) {

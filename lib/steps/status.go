@@ -11,6 +11,7 @@ import (
 type Phase string
 
 const (
+	PhasePending   Phase = "Pending"
 	PhaseRunning   Phase = "Running"
 	PhaseSucceeded Phase = "Succeeded"
 	PhaseFailed    Phase = "Failed"
