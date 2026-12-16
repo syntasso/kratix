@@ -6,15 +6,16 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 )
 
 const StepLabel = "kratix.io/step"
 
 // Graph is one Promise's steps, in the order they run.
 type Graph struct {
-	Promise        *v1alpha1.Promise
+	Promise        *platformv1alpha1.Promise
 	PromiseVersion string
 	Steps          []Step
 }
@@ -24,8 +25,8 @@ type Step struct {
 	Pipeline *platformv1.PipelineStep
 }
 
-func Build(promise *v1alpha1.Promise, promiseVersion string) (Graph, error) {
-	spec, err := promise.V1SpecFromAnnotation()
+func Build(promise *platformv1alpha1.Promise, promiseVersion string) (Graph, error) {
+	spec, err := conversion.V1SpecFromAnnotation(promise)
 	if err != nil {
 		return Graph{}, err
 	}

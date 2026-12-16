@@ -12,13 +12,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
@@ -43,15 +45,15 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			ObjectMeta: promise.ObjectMeta,
 			Spec: platformv1.PromiseSpec{
 				API: promise.Spec.API,
-				Resource: platformv1.ResourceSpec{Steps: []platformv1.Step{{
+				Resource: platformv1.StepsSpec{Steps: []platformv1.Step{{
 					ID: stepID,
-					Pipeline: &platformv1.PipelineStep{Configure: &platformv1.PipelineSpec{
-						Containers: []platformv1.Container{{Name: "main", Image: stepImage}},
+					Pipeline: &platformv1.PipelineStep{Configure: &platformv1alpha1.PipelineSpec{
+						Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
 					}},
 				}}},
 			},
 		}
-		Expect(promise.ConvertFrom(v1Promise)).To(Succeed())
+		Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 		Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
 	}
@@ -217,8 +219,8 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			jobs := stepJobs()
 			Expect(jobs).To(HaveLen(2))
 			Expect(jobs).To(ContainElements(
-				HaveField("Labels", HaveKeyWithValue(v1alpha1.ResourceNameLabel, resReq.GetName())),
-				HaveField("Labels", HaveKeyWithValue(v1alpha1.ResourceNameLabel, other.GetName())),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNameLabel, resReq.GetName())),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNameLabel, other.GetName())),
 			))
 		})
 
@@ -240,13 +242,13 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 			Expect(stepJobs()).To(HaveLen(1))
 
-			work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+			work := &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
 				Name:      "example-work",
 				Namespace: resReq.GetNamespace(),
 				Labels: map[string]string{
-					v1alpha1.PromiseNameLabel:  promise.GetName(),
-					v1alpha1.ResourceNameLabel: resReq.GetName(),
-					v1alpha1.WorkTypeLabel:     v1alpha1.WorkTypeResource,
+					platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+					platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+					platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
 				},
 			}}
 			Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
@@ -259,7 +261,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 
 			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
 			Expect(stepJobs()).To(BeEmpty())
-			works := &v1alpha1.WorkList{}
+			works := &platformv1alpha1.WorkList{}
 			Expect(fakeK8sClient.List(ctx, works)).To(Succeed())
 			Expect(works.Items).To(BeEmpty())
 		})
@@ -280,3 +282,21 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 	})
 })
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
+}

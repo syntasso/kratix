@@ -1,0 +1,170 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: database
+  labels:
+    kratix.io/promise-version: v1.0.0
+  annotations:
+    owner: team-platform
+spec:
+  api:
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: databases.acme.org
+    spec:
+      group: acme.org
+      scope: Namespaced
+      names:
+        kind: Database
+        plural: databases
+        singular: database
+      versions:
+        - name: v1
+          served: true
+          storage: true
+          schema:
+            openAPIV3Schema:
+              type: object
+  destinationSelectors:
+    - matchLabels:
+        environment: dev
+  requiredPromises:
+    - name: postgres
+      version: v1.2.0+build
+    - name: redis
+  dependencies:
+    - apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: databases
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: defaults
+        namespace: databases
+      data:
+        size: small
+  workflows:
+    config:
+      promise:
+        pipelineNamespace: promise-pipelines
+      resource:
+        pipelineNamespace: resource-pipelines
+      reconciliationInterval: 1h
+      dryRun:
+        supported: true
+        pipelineNamespace: dry-runs
+    promise:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: install
+          spec:
+            containers:
+              - name: install
+                image: ghcr.io/acme/install:1.0
+    resource:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: provision
+            labels:
+              cost-centre: platform
+            annotations:
+              owner: team-db
+          spec:
+            containers:
+              - name: provision
+                image: ghcr.io/acme/provision:1.0
+                args: ["--size", "small"]
+                command: ["sh", "-c"]
+                env:
+                  - name: LOG_LEVEL
+                    value: debug
+                envFrom:
+                  - secretRef:
+                      name: db-credentials
+                volumeMounts:
+                  - name: scratch
+                    mountPath: /scratch
+                imagePullPolicy: Always
+                securityContext:
+                  runAsNonRoot: true
+                resources:
+                  limits:
+                    cpu: 100m
+            imagePullSecrets:
+              - name: registry
+            jobOptions:
+              backoffLimit: 2
+              ttlSecondsAfterFinished: 60
+            nodeSelector:
+              pool: pipelines
+            rbac:
+              serviceAccount: provisioner
+              permissions:
+                - resourceNamespace: "*"
+                  apiGroups: [""]
+                  resources: ["secrets"]
+                  verbs: ["get"]
+            restartPolicy: Never
+            tolerations:
+              - key: dedicated
+                operator: Exists
+            volumes:
+              - name: scratch
+                emptyDir: {}
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: backup
+          spec:
+            containers:
+              - name: backup
+                image: ghcr.io/acme/backup:1.0
+      delete:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: provision
+            labels:
+              cost-centre: platform
+            annotations:
+              owner: team-db
+          spec:
+            containers:
+              - name: deprovision
+                image: ghcr.io/acme/deprovision:1.0
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: cleanup
+          spec:
+            containers:
+              - name: cleanup
+                image: ghcr.io/acme/cleanup:1.0
+status:
+  status: Available
+  message: ready
+  version: v1.0.0
+  observedGeneration: 3
+  kind: Database
+  apiVersion: acme.org/v1
+  conditions:
+    - type: Available
+      status: "True"
+      reason: PromiseAvailable
+      message: ready
+      lastTransitionTime: "2026-01-02T03:04:05Z"
+  kratix:
+    kind: Database
+    resourcesLastReconciledAtGeneration: 2
+  requiredPromises:
+    - name: postgres
+      version: v1.2.0+build
+      state: Available
+  lastAvailableTime: "2026-01-02T03:04:05Z"
+  endpoint: db.acme.org

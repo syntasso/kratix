@@ -17,6 +17,7 @@ limitations under the License.
 package v1
 
 import (
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -29,14 +30,74 @@ type PromiseSpec struct {
 	// +kubebuilder:validation:Optional
 	API *runtime.RawExtension `json:"api,omitempty"`
 
+	// Which Destinations the Promise's workloads go to
+	DestinationSelectors []DestinationSelector `json:"destinationSelectors,omitempty"`
+
+	// The other Promises this one depends on
+	RequiredPromises []RequiredPromise `json:"requiredPromises,omitempty"`
+
+	// What runs when the Promise is installed or updated
+	Promise StepsSpec `json:"promise,omitempty"`
+
 	// What runs for each request
-	Resource ResourceSpec `json:"resource,omitempty"`
+	Resource StepsSpec `json:"resource,omitempty"`
 }
 
-// ResourceSpec defines what runs for each request
-type ResourceSpec struct {
-	// The work done for each request
+// DestinationSelector picks the Destinations workloads go to
+type DestinationSelector struct {
+	// Labels a Destination must have
+	MatchLabels map[string]string `json:"matchLabels,omitempty"`
+}
+
+// RequiredPromise is another Promise this one depends on
+type RequiredPromise struct {
+	// Name of the required Promise
+	Name string `json:"name,omitempty"`
+	// Which versions of the required Promise are accepted; any version when empty
+	Version *VersionRule `json:"version,omitempty"`
+}
+
+// VersionRule says which versions of a Promise are accepted
+type VersionRule struct {
+	// Semver ranges, such as ^1.2 or >=1.2 <2
+	Ranges []string `json:"ranges,omitempty"`
+	// Regular expressions a version must match, for Promises not versioned with semver
+	Matches []string `json:"matches,omitempty"`
+}
+
+// StepsSpec defines the steps that run, and their settings, for the Promise itself or for each request
+type StepsSpec struct {
+	// Values every step starts from
+	StepDefaults *StepDefaults `json:"stepDefaults,omitempty"`
+
+	// Whether these steps support dry runs, and where dry-run pipelines run
+	DryRun *DryRunConfig `json:"dryRun,omitempty"`
+
+	// The work done
 	Steps []Step `json:"steps,omitempty"`
+}
+
+// StepDefaults holds the values every step starts from
+type StepDefaults struct {
+	// Values every pipeline step starts from
+	Pipeline *PipelineDefaults `json:"pipeline,omitempty"`
+}
+
+// PipelineDefaults holds the values every pipeline step starts from
+type PipelineDefaults struct {
+	// Namespace the pipelines run in; needs to be an existing namespace
+	Namespace string `json:"namespace,omitempty"`
+	// How often configure pipelines run again; if not set, the platform-wide interval applies
+	ReconciliationInterval *metav1.Duration `json:"reconciliationInterval,omitempty"`
+}
+
+// DryRunConfig says whether steps support dry runs
+type DryRunConfig struct {
+	// Every pipeline step avoids external side effects in a dry run while still producing its normal output
+	// +kubebuilder:default=false
+	Supported bool `json:"supported,omitempty"`
+	// Namespace every dry-run pipeline runs in; when unset they run in the request's namespace
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // Step is one piece of work a Promise does
@@ -49,30 +110,26 @@ type Step struct {
 
 	// Runs containers in a Kubernetes Job
 	Pipeline *PipelineStep `json:"pipeline,omitempty"`
+
+	// Objects sent to Destinations without running a container
+	Manifests []runtime.RawExtension `json:"manifests,omitempty"`
 }
 
 // PipelineStep defines the pipelines a step runs
 type PipelineStep struct {
+	// Labels and annotations Kratix adds to the pipeline's Job
+	Metadata *PipelineMetadata `json:"metadata,omitempty"`
 	// Runs when the request is created or updated
-	Configure *PipelineSpec `json:"configure,omitempty"`
+	Configure *platformv1alpha1.PipelineSpec `json:"configure,omitempty"`
+	// Runs when the request is deleted
+	Delete *platformv1alpha1.PipelineSpec `json:"delete,omitempty"`
 }
 
-// PipelineSpec defines how a pipeline runs
-type PipelineSpec struct {
-	// Containers to run, in order
-	Containers []Container `json:"containers,omitempty"`
+// PipelineMetadata holds the labels and annotations Kratix adds to a pipeline's Job
+type PipelineMetadata struct {
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
-
-// Container defines a single pipeline container
-type Container struct {
-	// Name of the container; must be unique within the pipeline
-	Name string `json:"name,omitempty"`
-	// OCI image reference for this container
-	Image string `json:"image,omitempty"`
-}
-
-// PromiseStatus defines the observed state of Promise
-type PromiseStatus struct{}
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -84,8 +141,8 @@ type Promise struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   PromiseSpec   `json:"spec,omitempty"`
-	Status PromiseStatus `json:"status,omitempty"`
+	Spec   PromiseSpec                    `json:"spec,omitempty"`
+	Status platformv1alpha1.PromiseStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

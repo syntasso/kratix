@@ -1,9 +1,12 @@
 package steps_test
 
 import (
+	"context"
+
 	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -19,8 +22,8 @@ func dbStep(image string) platformv1.Step {
 	return platformv1.Step{
 		ID: "db",
 		Pipeline: &platformv1.PipelineStep{
-			Configure: &platformv1.PipelineSpec{
-				Containers: []platformv1.Container{{Name: "provision", Image: image}},
+			Configure: &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "provision", Image: image}},
 			},
 		},
 	}
@@ -31,15 +34,33 @@ func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 		ObjectMeta: metav1.ObjectMeta{Name: "database"},
 		Spec: platformv1.PromiseSpec{
 			API:      &runtime.RawExtension{Raw: []byte(promiseCRD)},
-			Resource: platformv1.ResourceSpec{Steps: steps},
+			Resource: platformv1.StepsSpec{Steps: steps},
 		},
 	}
 }
 
-func storedPromise(steps ...platformv1.Step) *v1alpha1.Promise {
-	promise := &v1alpha1.Promise{}
-	Expect(promise.ConvertFrom(v1Promise(steps...))).To(Succeed())
+func storedPromise(steps ...platformv1.Step) *platformv1alpha1.Promise {
+	promise := &platformv1alpha1.Promise{}
+	Expect(convertPromiseFromV1(v1Promise(steps...), promise)).To(Succeed())
 	return promise
+}
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
 }
 
 func request(name string, spec map[string]any) *unstructured.Unstructured {

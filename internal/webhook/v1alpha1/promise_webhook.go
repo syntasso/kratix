@@ -18,18 +18,21 @@ package v1alpha1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/api/conversion"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -47,9 +50,10 @@ var (
 func SetupPromiseWebhookWithManager(mgr ctrl.Manager, cs *clientset.Clientset, c client.Client) error {
 	k8sClient = c
 	k8sClientSet = cs
-	return ctrl.NewWebhookManagedBy(mgr, &v1alpha1.Promise{}).
+	return ctrl.NewWebhookManagedBy(mgr, &platformv1alpha1.Promise{}).
 		WithValidator(&PromiseCustomValidator{}).
 		WithDefaulter(&PromiseCustomDefaulter{}).
+		WithConverter(conversion.NewPromiseConverter()).
 		Complete()
 }
 
@@ -58,9 +62,9 @@ func SetupPromiseWebhookWithManager(mgr ctrl.Manager, cs *clientset.Clientset, c
 
 type PromiseCustomDefaulter struct{}
 
-var _ admission.Defaulter[*v1alpha1.Promise] = &PromiseCustomDefaulter{}
+var _ admission.Defaulter[*platformv1alpha1.Promise] = &PromiseCustomDefaulter{}
 
-func (p PromiseCustomDefaulter) Default(ctx context.Context, obj *v1alpha1.Promise) error {
+func (p PromiseCustomDefaulter) Default(ctx context.Context, obj *platformv1alpha1.Promise) error {
 	promiselog.Info("default")
 	return nil
 }
@@ -69,9 +73,9 @@ func (p PromiseCustomDefaulter) Default(ctx context.Context, obj *v1alpha1.Promi
 
 type PromiseCustomValidator struct{}
 
-var _ admission.Validator[*v1alpha1.Promise] = &PromiseCustomValidator{}
+var _ admission.Validator[*platformv1alpha1.Promise] = &PromiseCustomValidator{}
 
-func (v PromiseCustomValidator) ValidateCreate(ctx context.Context, promise *v1alpha1.Promise) (warnings admission.Warnings, err error) {
+func (v PromiseCustomValidator) ValidateCreate(ctx context.Context, promise *platformv1alpha1.Promise) (warnings admission.Warnings, err error) {
 	promiselog.Info("validating promise create", "name", promise.Name)
 
 	if err := validateReconciliationIntervalAnnotation(promise.GetAnnotations()); err != nil {
@@ -85,12 +89,12 @@ func (v PromiseCustomValidator) ValidateCreate(ctx context.Context, promise *v1a
 // grandfathering an existing out-of-policy value instead of rejecting every future update to a
 // Promise that carried one before this check existed - including the Kratix controllers' own
 // status writes, which would otherwise wedge the Promise's reconciliation permanently.
-func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *v1alpha1.Promise) (warnings admission.Warnings, err error) {
+func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *platformv1alpha1.Promise) (warnings admission.Warnings, err error) {
 	promise := newObj
 	oldPromise := oldObj
 
-	oldValue := oldPromise.GetAnnotations()[v1alpha1.ReconciliationIntervalAnnotation]
-	newValue := promise.GetAnnotations()[v1alpha1.ReconciliationIntervalAnnotation]
+	oldValue := oldPromise.GetAnnotations()[platformv1alpha1.ReconciliationIntervalAnnotation]
+	newValue := promise.GetAnnotations()[platformv1alpha1.ReconciliationIntervalAnnotation]
 	if oldValue != newValue {
 		if err := validateReconciliationIntervalAnnotation(promise.GetAnnotations()); err != nil {
 			return nil, err
@@ -101,7 +105,7 @@ func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	// way an update can claim a new CRD. Otherwise a duplicate Promise created before the check
 	// existed would have its own updates (including finalizer removal on delete) rejected.
 	_, _, oldAPIErr := oldPromise.GetAPI()
-	claimsNewCRD := errors.Is(oldAPIErr, v1alpha1.ErrNoAPI)
+	claimsNewCRD := errors.Is(oldAPIErr, platformv1alpha1.ErrNoAPI)
 	warnings, err = validatePromise(promise, claimsNewCRD)
 	if err != nil {
 		return nil, err
@@ -114,7 +118,7 @@ func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	return warnings, nil
 }
 
-func (v PromiseCustomValidator) ValidateDelete(ctx context.Context, obj *v1alpha1.Promise) (warnings admission.Warnings, err error) {
+func (v PromiseCustomValidator) ValidateDelete(ctx context.Context, obj *platformv1alpha1.Promise) (warnings admission.Warnings, err error) {
 	return nil, nil
 }
 
@@ -122,7 +126,15 @@ func (v PromiseCustomValidator) ValidateDelete(ctx context.Context, obj *v1alpha
 // reconciliation-interval annotation is not among them: it is validated unconditionally by
 // ValidateCreate and conditionally by ValidateUpdate, since only the latter needs to grandfather
 // an existing out-of-policy value.
-func validatePromise(p *v1alpha1.Promise, checkCRDOwner bool) ([]string, error) {
+func validatePromise(p *platformv1alpha1.Promise, checkCRDOwner bool) ([]string, error) {
+	if err := validateAnnotationsSize(p); err != nil {
+		return nil, err
+	}
+
+	if err := validateV1WrittenPromise(p); err != nil {
+		return nil, err
+	}
+
 	if err := validateCRD(p, checkCRDOwner); err != nil {
 		return nil, err
 	}
@@ -138,20 +150,107 @@ func validatePromise(p *v1alpha1.Promise, checkCRDOwner bool) ([]string, error) 
 	return validateRequiredPromisesAreAvailable(p), nil
 }
 
-func validateReconciliationInterval(p *v1alpha1.Promise) error {
-	interval := p.Spec.Workflows.Config.ReconciliationInterval
-	if interval == nil {
+// validateAnnotationsSize applies the API server's limit to the Promise as stored. A Promise
+// written as v1 is stored with a copy of its v1 spec in an annotation, which the API server
+// never sees on the v1 request.
+func validateAnnotationsSize(p *platformv1alpha1.Promise) error {
+	size := 0
+	for key, value := range p.GetAnnotations() {
+		size += len(key) + len(value)
+	}
+	if size <= apivalidation.TotalAnnotationSizeLimitB {
 		return nil
 	}
-	if interval.Duration < v1alpha1.MinReconciliationInterval {
-		return fmt.Errorf("spec.workflows.config.reconciliationInterval: Invalid value: %q: must be at least %s",
-			interval.Duration, v1alpha1.MinReconciliationInterval)
+	return fmt.Errorf("metadata.annotations: Too long: the annotations are %d bytes, more than the %d allowed "+
+		"(a Promise written as platform.kratix.io/v1 keeps a compressed copy of its spec in the %s annotation)",
+		size, apivalidation.TotalAnnotationSizeLimitB, platformv1alpha1.V1SpecAnnotation)
+}
+
+// validateV1WrittenPromise keeps a Promise written as v1 editable only as v1: reads return the v1
+// spec from the annotation, so a change made to the v1alpha1 fields alone would be lost.
+func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
+	if _, ok := p.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; !ok {
+		return nil
+	}
+
+	v1Spec, err := conversion.V1SpecFromAnnotation(p)
+	if err != nil {
+		return err
+	}
+	expectedSpec, err := conversion.V1alpha1SpecFromV1(v1Spec)
+	if err != nil {
+		return fmt.Errorf("converting the spec in the %s annotation: %w", platformv1alpha1.V1SpecAnnotation, err)
+	}
+	same, err := sameJSON(expectedSpec, p.Spec)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return errors.New("this Promise is written as platform.kratix.io/v1; edit it as v1")
+	}
+
+	return refuseRBACPermissions(p)
+}
+
+// refuseRBACPermissions reads the v1alpha1 pipelines, which match the v1 steps once the spec
+// check has passed: each pipeline's name is its step's id.
+func refuseRBACPermissions(p *platformv1alpha1.Promise) error {
+	pipelinesMap, err := platformv1alpha1.NewPipelinesMap(p, promiselog)
+	if err != nil {
+		return err
+	}
+	for _, workflowType := range []platformv1alpha1.Type{platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowTypeResource} {
+		for _, workflowAction := range []platformv1alpha1.Action{platformv1alpha1.WorkflowActionConfigure, platformv1alpha1.WorkflowActionDelete} {
+			for _, pipeline := range pipelinesMap[workflowType][workflowAction] {
+				if len(pipeline.Spec.RBAC.Permissions) > 0 {
+					return fmt.Errorf("step %q in spec.%s.steps sets pipeline.%s.rbac.permissions, which a platform.kratix.io/v1 Promise cannot use; "+
+						"use rbac.serviceAccount with a ServiceAccount whose RBAC you manage",
+						pipeline.GetName(), workflowType, workflowAction)
+				}
+			}
+		}
 	}
 	return nil
 }
 
-func validatePipelines(p *v1alpha1.Promise) error {
-	promisePipelines, err := v1alpha1.NewPipelinesMap(p, promiselog)
+// sameJSON compares by JSON value, so that formatting differences in raw fields such as the
+// API do not count as changes.
+func sameJSON(a, b any) (bool, error) {
+	jsonA, err := jsonValue(a)
+	if err != nil {
+		return false, err
+	}
+	jsonB, err := jsonValue(b)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(jsonA, jsonB), nil
+}
+
+func jsonValue(in any) (any, error) {
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	err = json.Unmarshal(encoded, &out)
+	return out, err
+}
+
+func validateReconciliationInterval(p *platformv1alpha1.Promise) error {
+	interval := p.Spec.Workflows.Config.ReconciliationInterval
+	if interval == nil {
+		return nil
+	}
+	if interval.Duration < platformv1alpha1.MinReconciliationInterval {
+		return fmt.Errorf("spec.workflows.config.reconciliationInterval: Invalid value: %q: must be at least %s",
+			interval.Duration, platformv1alpha1.MinReconciliationInterval)
+	}
+	return nil
+}
+
+func validatePipelines(p *platformv1alpha1.Promise) error {
+	promisePipelines, err := platformv1alpha1.NewPipelinesMap(p, promiselog)
 	if err != nil {
 		return err
 	}
@@ -176,12 +275,12 @@ func validatePipelines(p *v1alpha1.Promise) error {
 				}
 				pipelineNamesMap[pipeline.GetName()] = true
 
-				var factory *v1alpha1.PipelineFactory
+				var factory *platformv1alpha1.PipelineFactory
 
 				switch workflowType {
-				case v1alpha1.WorkflowTypeResource:
-					factory = pipeline.ForResource(p, p.GetLabels()[v1alpha1.PromiseVersionLabel], workflowAction, unstructuredResourceRequest, false)
-				case v1alpha1.WorkflowTypePromise:
+				case platformv1alpha1.WorkflowTypeResource:
+					factory = pipeline.ForResource(p, p.GetLabels()[platformv1alpha1.PromiseVersionLabel], workflowAction, unstructuredResourceRequest, false)
+				case platformv1alpha1.WorkflowTypePromise:
 					factory = pipeline.ForPromise(p, workflowAction)
 				}
 
@@ -195,8 +294,8 @@ func validatePipelines(p *v1alpha1.Promise) error {
 					return err
 				}
 
-				if workflowType == v1alpha1.WorkflowTypeResource && dryRunResourceRequest != nil {
-					dryRunFactory := pipeline.ForResource(p, p.GetLabels()[v1alpha1.PromiseVersionLabel], workflowAction, dryRunResourceRequest, true)
+				if workflowType == platformv1alpha1.WorkflowTypeResource && dryRunResourceRequest != nil {
+					dryRunFactory := pipeline.ForResource(p, p.GetLabels()[platformv1alpha1.PromiseVersionLabel], workflowAction, dryRunResourceRequest, true)
 					if err = dryRunCreateJob(dryRunFactory, "dry-run Job"); err != nil {
 						return err
 					}
@@ -207,7 +306,7 @@ func validatePipelines(p *v1alpha1.Promise) error {
 	return nil
 }
 
-func dryRunCreateJob(factory *v1alpha1.PipelineFactory, jobDescription string) error {
+func dryRunCreateJob(factory *platformv1alpha1.PipelineFactory, jobDescription string) error {
 	jobResources, err := factory.Resources(nil)
 	if err != nil {
 		return fmt.Errorf("failed to generate pipeline resources %w", err)
@@ -225,18 +324,18 @@ func dryRunCreateJob(factory *v1alpha1.PipelineFactory, jobDescription string) e
 
 // exampleDryRunResourceRequest returns an example dry-run request, or nil when the Promise sets no
 // dry-run pipeline namespace. Dry runs then run in each request's own namespace, which is not known here.
-func exampleDryRunResourceRequest(p *v1alpha1.Promise) *unstructured.Unstructured {
+func exampleDryRunResourceRequest(p *platformv1alpha1.Promise) *unstructured.Unstructured {
 	if !p.ResourceWorkflowNamespaceSetFor(true) {
 		return nil
 	}
 	request := exampleResourceRequest(p)
-	request.SetLabels(map[string]string{v1alpha1.DryRunLabel: "true"})
+	request.SetLabels(map[string]string{platformv1alpha1.DryRunLabel: "true"})
 	return request
 }
 
 // exampleResourceRequest returns an unstructured resource request with name, namespace, gvk, and a fake UID.
 // This is necessary to build a valid pipeline factory that can be used to do dry run for validation.
-func exampleResourceRequest(p *v1alpha1.Promise) *unstructured.Unstructured {
+func exampleResourceRequest(p *platformv1alpha1.Promise) *unstructured.Unstructured {
 	unstructuredResourceRequest := unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"metadata": map[string]interface{}{
@@ -250,10 +349,10 @@ func exampleResourceRequest(p *v1alpha1.Promise) *unstructured.Unstructured {
 	return &unstructuredResourceRequest
 }
 
-func validateCRD(p *v1alpha1.Promise, checkOwner bool) error {
+func validateCRD(p *platformv1alpha1.Promise, checkOwner bool) error {
 	_, newCrd, err := p.GetAPI()
 	if err != nil {
-		if errors.Is(err, v1alpha1.ErrNoAPI) {
+		if errors.Is(err, platformv1alpha1.ErrNoAPI) {
 			return nil
 		}
 		return err
@@ -266,7 +365,7 @@ func validateCRD(p *v1alpha1.Promise, checkOwner bool) error {
 				return err
 			}
 
-			if owner := existingCrd.Labels[v1alpha1.PromiseNameLabel]; checkOwner && owner != "" && owner != p.GetName() {
+			if owner := existingCrd.Labels[platformv1alpha1.PromiseNameLabel]; checkOwner && owner != "" && owner != p.GetName() {
 				return fmt.Errorf("CRD %s is already provided by Promise %q", newCrd.Name, owner)
 			}
 
@@ -286,11 +385,11 @@ func validateCRD(p *v1alpha1.Promise, checkOwner bool) error {
 	return nil
 }
 
-func validateRequiredPromisesAreAvailable(p *v1alpha1.Promise) admission.Warnings {
+func validateRequiredPromisesAreAvailable(p *platformv1alpha1.Promise) admission.Warnings {
 	warnings := []string{}
 	for _, requirement := range p.Spec.RequiredPromises {
 		promiselog.Info("validating requirement", "name", p.Name, "requirement", requirement.Name, "version", requirement.Version)
-		promise := &v1alpha1.Promise{}
+		promise := &platformv1alpha1.Promise{}
 		err := k8sClient.Get(context.TODO(), client.ObjectKey{
 			Namespace: p.Namespace,
 			Name:      requirement.Name,
@@ -328,14 +427,14 @@ func validateRequiredPromisesAreAvailable(p *v1alpha1.Promise) admission.Warning
 // requiredRevisionExists reports whether the required Promise has a PromiseRevision
 // satisfying the requirement. Mirrors the controller's rule so an admission warning cannot
 // contradict the status the controller will write moments later.
-func requiredRevisionExists(requirement v1alpha1.RequiredPromise, required *v1alpha1.Promise) (bool, error) {
+func requiredRevisionExists(requirement platformv1alpha1.RequiredPromise, required *platformv1alpha1.Promise) (bool, error) {
 	// No version pinned means any version will do, and the caller has already established
 	// the Promise is installed.
 	if requirement.Version == "" {
 		return true, nil
 	}
 
-	revisions := &v1alpha1.PromiseRevisionList{}
+	revisions := &platformv1alpha1.PromiseRevisionList{}
 	if err := k8sClient.List(context.TODO(), revisions,
 		client.MatchingLabels(required.GenerateSharedLabels())); err != nil {
 		return false, err
@@ -349,13 +448,13 @@ func requiredRevisionExists(requirement v1alpha1.RequiredPromise, required *v1al
 	return false, nil
 }
 
-func validateCRDChanges(p, oldPromise *v1alpha1.Promise) error {
+func validateCRDChanges(p, oldPromise *platformv1alpha1.Promise) error {
 	_, oldCrd, errOldCrd := oldPromise.GetAPI()
 	_, newCrd, errNewCrd := p.GetAPI()
-	if errors.Is(errOldCrd, v1alpha1.ErrNoAPI) {
+	if errors.Is(errOldCrd, platformv1alpha1.ErrNoAPI) {
 		return nil
 	}
-	if errors.Is(errNewCrd, v1alpha1.ErrNoAPI) {
+	if errors.Is(errNewCrd, platformv1alpha1.ErrNoAPI) {
 		return errors.New("cannot remove API from existing promise")
 	}
 
@@ -390,20 +489,20 @@ func validateCRDChanges(p, oldPromise *v1alpha1.Promise) error {
 
 // validateJobTTLSecondsAfterFinished rejects a pipeline TTL below the minimum, so a finished
 // pipeline Job is not deleted before Kratix has had a chance to read it.
-func validateJobTTLSecondsAfterFinished(pipeline v1alpha1.Pipeline, workflowType, workflowAction string) error {
+func validateJobTTLSecondsAfterFinished(pipeline platformv1alpha1.Pipeline, workflowType, workflowAction string) error {
 	ttlSecondsAfterFinished := pipeline.Spec.JobOptions.TTLSecondsAfterFinished
 	if ttlSecondsAfterFinished == nil {
 		return nil
 	}
-	if *ttlSecondsAfterFinished >= v1alpha1.MinimumJobTTLSecondsAfterFinished {
+	if *ttlSecondsAfterFinished >= platformv1alpha1.MinimumJobTTLSecondsAfterFinished {
 		return nil
 	}
 	return fmt.Errorf("spec.jobOptions.ttlSecondsAfterFinished: Invalid value: %d: must be at least %d, in pipeline %q in workflow %q action %q",
-		*ttlSecondsAfterFinished, v1alpha1.MinimumJobTTLSecondsAfterFinished,
+		*ttlSecondsAfterFinished, platformv1alpha1.MinimumJobTTLSecondsAfterFinished,
 		pipeline.GetName(), workflowType, workflowAction)
 }
 
-func validatePipelineLabels(pipeline v1alpha1.Pipeline, workflowType, workflowAction string) error {
+func validatePipelineLabels(pipeline platformv1alpha1.Pipeline, workflowType, workflowAction string) error {
 	for key, value := range pipeline.GetLabels() {
 		errors := validation.IsValidLabelValue(value)
 		if len(errors) > 0 {
