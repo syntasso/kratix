@@ -27,9 +27,9 @@ func isWrittenAsV1(promise *v1alpha1.Promise) bool {
 	return ok
 }
 
-// reconcileWithEngine never asks for a requeue: the controller watches the Jobs it owns, and a status write
+// reconcileV1 never asks for a requeue: the controller watches the Jobs it owns, and a status write
 // brings the request back through its own watch.
-func (r *DynamicResourceRequestController) reconcileWithEngine(ctx context.Context, logger logr.Logger, opts opts,
+func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logger logr.Logger, opts opts,
 	promise *v1alpha1.Promise, rr *unstructured.Unstructured, bindingVersion string, promiseRevisionUsed *v1alpha1.PromiseRevision,
 ) (ctrl.Result, error) {
 	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version)
