@@ -1,7 +1,12 @@
 package conversion_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -10,469 +15,494 @@ import (
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	webhookconversion "sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
+	"sigs.k8s.io/randfill"
+	"sigs.k8s.io/yaml"
 )
 
+const randomRoundTrips = 300
+
 var _ = Describe("Promise conversion", func() {
-	var promiseAPI *runtime.RawExtension
+	var converter webhookconversion.Converter
 
 	BeforeEach(func() {
-		promiseAPI = &runtime.RawExtension{Raw: []byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"postgreses.acme.org"}}`)}
+		converter = newConverter()
 	})
 
-	v1PromiseWithOnePipelineStep := func() *platformv1.Promise {
-		return &platformv1.Promise{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "postgres",
-				Labels:      map[string]string{"team": "platform"},
-				Annotations: map[string]string{"owner": "team-platform"},
-			},
-			Spec: platformv1.PromiseSpec{
-				API: promiseAPI,
-				Resource: platformv1.ResourceSpec{
-					Steps: []platformv1.Step{{
-						ID: "db",
-						Pipeline: &platformv1.PipelineStep{
-							Configure: &platformv1alpha1.PipelineSpec{
-								Containers: []platformv1alpha1.Container{{Name: "provision", Image: "ghcr.io/acme/pg-provision:1.4"}},
-							},
-						},
-					}},
-				},
-			},
-		}
+	toV1 := func(promise *platformv1alpha1.Promise) (*platformv1.Promise, error) {
+		promise = promise.DeepCopy()
+		promise.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
+		v1Promise := &platformv1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}}
+		return v1Promise, converter.ConvertObject(context.Background(), promise, v1Promise)
 	}
 
-	Describe("from v1 to v1alpha1", func() {
-		It("turns each resource configure step into a configure pipeline named after the step", func() {
-			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
+	toV1alpha1 := func(promise *platformv1.Promise) (*platformv1alpha1.Promise, error) {
+		promise = promise.DeepCopy()
+		promise.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+		stored := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+		return stored, converter.ConvertObject(context.Background(), promise, stored)
+	}
 
-			Expect(v1alpha1Promise.Name).To(Equal("postgres"))
-			Expect(v1alpha1Promise.Labels).To(Equal(map[string]string{"team": "platform"}))
-			Expect(v1alpha1Promise.Annotations).To(HaveKeyWithValue("owner", "team-platform"))
-			Expect(v1alpha1Promise.Spec.API).To(Equal(promiseAPI))
-
-			pipelines, err := platformv1alpha1.PipelinesFromUnstructured(v1alpha1Promise.Spec.Workflows.Resource.Configure, logr.Discard())
-			Expect(err).NotTo(HaveOccurred())
-			Expect(pipelines).To(HaveLen(1))
-			Expect(pipelines[0].Name).To(Equal("db"))
-			Expect(pipelines[0].Spec.Containers).To(ConsistOf(platformv1alpha1.Container{
-				Name:  "provision",
-				Image: "ghcr.io/acme/pg-provision:1.4",
-			}))
-		})
-
-		It("keeps the whole v1 spec in an annotation", func() {
-			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
-
-			Expect(v1alpha1Promise.Annotations).To(HaveKeyWithValue(platformv1alpha1.V1SpecAnnotation, Not(BeEmpty())))
-		})
+	It("converts a v1alpha1 Promise using every field to v1", func() {
+		v1Promise, err := toV1(readExample[platformv1alpha1.Promise]("promise-v1alpha1.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(v1Promise).To(Equal(readExample[platformv1.Promise]("promise-v1.yaml")))
 	})
 
-	Describe("V1SpecFromAnnotation", func() {
-		It("gives back the v1 spec kept in the annotation", func() {
-			original := v1PromiseWithOnePipelineStep()
-			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(original, v1alpha1Promise)).To(Succeed())
+	It("stores a v1 Promise as v1alpha1, with the whole v1 spec kept in an annotation", func() {
+		stored, err := toV1alpha1(readExample[platformv1.Promise]("promise-v1.yaml"))
+		Expect(err).NotTo(HaveOccurred())
 
-			spec, err := conversion.V1SpecFromAnnotation(v1alpha1Promise)
+		Expect(stored.Annotations).To(HaveKeyWithValue(platformv1alpha1.V1SpecAnnotation, Not(BeEmpty())))
+		delete(stored.Annotations, platformv1alpha1.V1SpecAnnotation)
+		Expect(stored).To(Equal(readExample[platformv1alpha1.Promise]("promise-v1alpha1.yaml")))
+	})
+
+	DescribeTable("converts what v1 can't hold exactly to the closest v1",
+		func(example string) {
+			v1Promise, err := toV1(readExample[platformv1alpha1.Promise](example + "-v1alpha1.yaml"))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(spec).To(Equal(original.Spec))
+			Expect(v1Promise).To(Equal(readExample[platformv1.Promise](example + "-v1.yaml")))
+		},
+		Entry("delete pipelines in a different order from configure: v1 has one order", "delete-order"),
+		Entry("one step's configure and delete pipelines with different labels: v1 keeps configure's", "step-metadata"),
+		Entry("a top-level pipelineNamespace with a per-side override: v1 keeps where each side runs", "pipeline-namespace"),
+	)
+
+	It("refuses a v1 version rule v1alpha1 can't hold", func() {
+		_, err := toV1alpha1(readExample[platformv1.Promise]("version-range-v1.yaml"))
+		Expect(err).To(MatchError(ContainSubstring("requiredPromises[0] (postgres)")))
+	})
+
+	Describe("a Promise written as v1", func() {
+		// v1alpha1 lists every configure pipeline before any delete-only one, so read
+		// back from the v1alpha1 fields these steps would come back in another order.
+		var written *platformv1.Promise
+
+		BeforeEach(func() {
+			written = &platformv1.Promise{
+				ObjectMeta: metav1.ObjectMeta{Name: "database"},
+				Spec: platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: []platformv1.Step{
+					{ID: "cleanup", Pipeline: &platformv1.PipelineStep{Delete: pipelineSpec("cleanup")}},
+					{ID: "provision", Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("provision")}},
+				}}},
+			}
 		})
 
-		It("errors when the Promise has no annotation", func() {
-			_, err := conversion.V1SpecFromAnnotation(&platformv1alpha1.Promise{})
+		It("reads back as written", func() {
+			stored, err := toV1alpha1(written)
+			Expect(err).NotTo(HaveOccurred())
+			readBack, err := toV1(stored)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(readBack.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
+			Expect(readBack.Spec).To(Equal(written.Spec))
+		})
+
+		It("reads back from the v1alpha1 fields when the annotation can't be read", func() {
+			stored, err := toV1alpha1(written)
+			Expect(err).NotTo(HaveOccurred())
+			stored.Annotations[platformv1alpha1.V1SpecAnnotation] = "edited by hand"
+			readBack, err := toV1(stored)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(readBack.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
+			Expect(readBack.Spec.Resource.Steps).To(Equal([]platformv1.Step{written.Spec.Resource.Steps[1], written.Spec.Resource.Steps[0]}))
+		})
+
+		It("gives back its v1 spec from V1SpecFromAnnotation", func() {
+			stored, err := toV1alpha1(written)
+			Expect(err).NotTo(HaveOccurred())
+
+			spec, err := conversion.V1SpecFromAnnotation(stored)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(spec).To(Equal(written.Spec))
+
+			_, err = conversion.V1SpecFromAnnotation(&platformv1alpha1.Promise{})
 			Expect(err).To(MatchError(ContainSubstring(platformv1alpha1.V1SpecAnnotation)))
 		})
 	})
 
-	Describe("from v1alpha1 to v1", func() {
-		It("gives back the v1 Promise it was converted from, without the annotation", func() {
-			original := v1PromiseWithOnePipelineStep()
-			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(original, v1alpha1Promise)).To(Succeed())
-
-			roundTripped := &platformv1.Promise{}
-			Expect(convertToV1(v1alpha1Promise, roundTripped)).To(Succeed())
-
-			Expect(roundTripped.ObjectMeta).To(Equal(original.ObjectMeta))
-			Expect(roundTripped.Spec).To(Equal(original.Spec))
-		})
-
-		It("shows the configure pipelines of a v1alpha1 Promise as steps", func() {
-			pipeline := unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "platform.kratix.io/v1alpha1",
-				"kind":       "Pipeline",
-				"metadata":   map[string]any{"name": "instance-configure"},
-				"spec": map[string]any{"containers": []any{
-					map[string]any{"name": "create-deployment", "image": "ghcr.io/syntasso/kratix-pipeline-utility:v0.0.1"},
-				}},
-			}}
-			v1alpha1Promise := &platformv1alpha1.Promise{
-				ObjectMeta: metav1.ObjectMeta{Name: "app"},
-				Spec: platformv1alpha1.PromiseSpec{
-					API: promiseAPI,
-					Workflows: platformv1alpha1.Workflows{
-						Resource: platformv1alpha1.WorkflowTriggers{Configure: []unstructured.Unstructured{pipeline}},
-					},
-				},
-			}
-
-			v1Promise := &platformv1.Promise{}
-			Expect(convertToV1(v1alpha1Promise, v1Promise)).To(Succeed())
-
-			Expect(v1Promise.Name).To(Equal("app"))
-			Expect(v1Promise.Spec.API).To(Equal(promiseAPI))
-			Expect(v1Promise.Spec.Resource.Steps).To(ConsistOf(platformv1.Step{
-				ID: "instance-configure",
-				Pipeline: &platformv1.PipelineStep{
-					Configure: &platformv1alpha1.PipelineSpec{
-						Containers: []platformv1alpha1.Container{{Name: "create-deployment", Image: "ghcr.io/syntasso/kratix-pipeline-utility:v0.0.1"}},
-					},
-				},
-			}))
-		})
-
-		It("falls back to the v1alpha1 fields when the annotation can't be read", func() {
-			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
-			v1alpha1Promise.Annotations[platformv1alpha1.V1SpecAnnotation] = "edited by hand"
-
-			v1Promise := &platformv1.Promise{}
-			Expect(convertToV1(v1alpha1Promise, v1Promise)).To(Succeed())
-
-			Expect(v1Promise.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
-			Expect(v1Promise.Spec).To(Equal(v1PromiseWithOnePipelineStep().Spec))
-		})
-	})
-
-	Describe("each v1alpha1 field", func() {
-		pipeline := func(name string, labels map[string]string, containerName string) unstructured.Unstructured {
-			object := map[string]any{
-				"apiVersion": "platform.kratix.io/v1alpha1",
-				"kind":       "Pipeline",
-				"metadata":   map[string]any{"name": name},
-				"spec": map[string]any{"containers": []any{
-					map[string]any{"name": containerName, "image": "ghcr.io/acme/" + containerName + ":1.0"},
-				}},
-			}
-			if labels != nil {
-				labelsAny := map[string]any{}
-				for k, v := range labels {
-					labelsAny[k] = v
-				}
-				object["metadata"].(map[string]any)["labels"] = labelsAny
-			}
-			return unstructured.Unstructured{Object: object}
-		}
-
-		pipelineStep := func(containerName string) *platformv1alpha1.PipelineSpec {
-			return &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: containerName, Image: "ghcr.io/acme/" + containerName + ":1.0"}}}
-		}
-
-		toV1 := func(spec platformv1alpha1.PromiseSpec) platformv1.PromiseSpec {
-			GinkgoHelper()
-			v1Promise := &platformv1.Promise{}
-			Expect(convertToV1(&platformv1alpha1.Promise{Spec: spec}, v1Promise)).To(Succeed())
-			return v1Promise.Spec
-		}
-
-		fromV1 := func(spec platformv1.PromiseSpec) platformv1alpha1.PromiseSpec {
-			GinkgoHelper()
-			v1alpha1Spec, err := conversion.V1alpha1SpecFromV1(spec)
+	It("gives back the same random Promises after a round trip each way", func() {
+		filler := pipelineFiller(GinkgoRandomSeed())
+		for i := range randomRoundTrips {
+			original := randomV1alpha1Spec(filler)
+			v1Promise, err := toV1(&platformv1alpha1.Promise{Spec: original})
 			Expect(err).NotTo(HaveOccurred())
-			return v1alpha1Spec
+			roundTripped, err := toV1alpha1(v1Promise)
+			Expect(err).NotTo(HaveOccurred())
+			expectSameV1alpha1Behaviour(original, roundTripped.Spec, fmt.Sprintf("v1alpha1 round trip %d", i))
 		}
 
-		It("keeps destinationSelectors", func() {
-			selectors := []platformv1alpha1.PromiseScheduling{{MatchLabels: map[string]string{"env": "dev"}}, {MatchLabels: map[string]string{"tier": "db"}}}
-
-			v1Spec := toV1(platformv1alpha1.PromiseSpec{DestinationSelectors: selectors})
-			Expect(v1Spec.DestinationSelectors).To(Equal([]platformv1.DestinationSelector{
-				{MatchLabels: map[string]string{"env": "dev"}}, {MatchLabels: map[string]string{"tier": "db"}},
-			}))
-			Expect(fromV1(v1Spec).DestinationSelectors).To(Equal(selectors))
-		})
-
-		Describe("requiredPromises", func() {
-			It("turns a version into a rule that matches only that version, and back", func() {
-				required := []platformv1alpha1.RequiredPromise{{Name: "postgres", Version: "v1.2.0+build"}, {Name: "redis"}}
-
-				v1Spec := toV1(platformv1alpha1.PromiseSpec{RequiredPromises: required})
-				Expect(v1Spec.RequiredPromises).To(Equal([]platformv1.RequiredPromise{
-					{Name: "postgres", Version: &platformv1.VersionRule{Matches: []string{`^v1\.2\.0\+build$`}}},
-					{Name: "redis"},
-				}))
-				Expect(fromV1(v1Spec).RequiredPromises).To(Equal(required))
-			})
-
-			DescribeTable("refuses a version rule v1alpha1 can't hold",
-				func(rule platformv1.VersionRule) {
-					_, err := conversion.V1alpha1SpecFromV1(platformv1.PromiseSpec{
-						RequiredPromises: []platformv1.RequiredPromise{{Name: "postgres", Version: &rule}},
-					})
-					Expect(err).To(MatchError(ContainSubstring("requiredPromises[0] (postgres)")))
-				},
-				Entry("a semver range", platformv1.VersionRule{Ranges: []string{"^1.2"}}),
-				Entry("a pattern that matches more than one version", platformv1.VersionRule{Matches: []string{"v1.*"}}),
-				Entry("two patterns", platformv1.VersionRule{Matches: []string{"^v1$", "^v2$"}}),
-				Entry("an unquoted pattern", platformv1.VersionRule{Matches: []string{"^v1.2$"}}),
-			)
-		})
-
-		It("turns dependencies into the first promise step, and every manifests step back into dependencies", func() {
-			configMap := platformv1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "a"}, "data": map[string]any{"replicas": int64(3)},
-			}}}
-			namespace := platformv1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "b"},
-			}}}
-
-			v1Spec := toV1(platformv1alpha1.PromiseSpec{
-				Dependencies: platformv1alpha1.Dependencies{configMap, namespace},
-				Workflows: platformv1alpha1.Workflows{Promise: platformv1alpha1.WorkflowTriggers{
-					Configure: []unstructured.Unstructured{pipeline("install", nil, "install")},
-				}},
-			})
-			Expect(v1Spec.Promise.Steps).To(HaveLen(2))
-			Expect(v1Spec.Promise.Steps[0].ID).To(Equal("dependencies"))
-			Expect(v1Spec.Promise.Steps[0].Manifests).To(HaveLen(2))
-			Expect(v1Spec.Promise.Steps[0].Manifests[0].Raw).To(MatchJSON(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"data":{"replicas":3}}`))
-			Expect(v1Spec.Promise.Steps[1].ID).To(Equal("install"))
-
-			v1Spec.Promise.Steps = append(v1Spec.Promise.Steps, platformv1.Step{
-				ID:        "more",
-				Manifests: []runtime.RawExtension{{Raw: []byte(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"c"}}`)}},
-			})
-			dependencies := fromV1(v1Spec).Dependencies
-			Expect(dependencies).To(HaveLen(3))
-			Expect(dependencies[0]).To(Equal(configMap))
-			Expect(dependencies[1]).To(Equal(namespace))
-			Expect(dependencies[2].GetKind()).To(Equal("Secret"))
-		})
-
-		Describe("pipelines", func() {
-			It("joins a configure and a delete pipeline of the same name into one step, configure steps first", func() {
-				workflows := platformv1alpha1.WorkflowTriggers{
-					Configure: []unstructured.Unstructured{pipeline("a", nil, "a-configure"), pipeline("b", nil, "b-configure")},
-					Delete:    []unstructured.Unstructured{pipeline("b", nil, "b-delete"), pipeline("c", nil, "c-delete")},
-				}
-
-				v1Spec := toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Resource: workflows, Promise: workflows}})
-				for _, side := range []platformv1.ResourceSpec{v1Spec.Promise, v1Spec.Resource} {
-					Expect(side.Steps).To(Equal([]platformv1.Step{
-						{ID: "a", Pipeline: &platformv1.PipelineStep{Configure: pipelineStep("a-configure")}},
-						{ID: "b", Pipeline: &platformv1.PipelineStep{Configure: pipelineStep("b-configure"), Delete: pipelineStep("b-delete")}},
-						{ID: "c", Pipeline: &platformv1.PipelineStep{Delete: pipelineStep("c-delete")}},
-					}))
-				}
-
-				back := fromV1(v1Spec)
-				Expect(back.Workflows.Resource).To(Equal(workflows))
-				Expect(back.Workflows.Promise).To(Equal(workflows))
-			})
-
-			It("gives back delete pipelines in step order, which can differ from the order they were written in", func() {
-				v1Spec := toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Resource: platformv1alpha1.WorkflowTriggers{
-					Configure: []unstructured.Unstructured{pipeline("a", nil, "a"), pipeline("b", nil, "b")},
-					Delete:    []unstructured.Unstructured{pipeline("c", nil, "c"), pipeline("b", nil, "b"), pipeline("a", nil, "a")},
-				}}})
-
-				var deleteNames []string
-				for _, p := range fromV1(v1Spec).Workflows.Resource.Delete {
-					deleteNames = append(deleteNames, p.GetName())
-				}
-				Expect(deleteNames).To(Equal([]string{"a", "b", "c"}))
-			})
-
-			It("keeps every pipeline spec field, and the pipeline's labels and annotations on the step", func() {
-				object := map[string]any{
-					"apiVersion": "platform.kratix.io/v1alpha1",
-					"kind":       "Pipeline",
-					"metadata": map[string]any{
-						"name":        "full",
-						"labels":      map[string]any{"cost-centre": "platform"},
-						"annotations": map[string]any{"owner": "team-db"},
-					},
-					"spec": map[string]any{
-						"containers": []any{map[string]any{
-							"name": "c", "image": "i", "args": []any{"a"}, "command": []any{"sh"},
-							"env":             []any{map[string]any{"name": "E", "value": "v"}},
-							"envFrom":         []any{map[string]any{"secretRef": map[string]any{"name": "s"}}},
-							"volumeMounts":    []any{map[string]any{"name": "v", "mountPath": "/v"}},
-							"imagePullPolicy": "Always",
-							"securityContext": map[string]any{"runAsNonRoot": true},
-							"resources":       map[string]any{"limits": map[string]any{"cpu": "100m"}},
-						}},
-						"imagePullSecrets": []any{map[string]any{"name": "pull"}},
-						"jobOptions":       map[string]any{"backoffLimit": int64(2), "ttlSecondsAfterFinished": int64(60)},
-						"nodeSelector":     map[string]any{"pool": "pipelines"},
-						"rbac": map[string]any{
-							"serviceAccount": "sa",
-							"permissions": []any{map[string]any{
-								"resourceNamespace": "*", "apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"},
-							}},
-						},
-						"restartPolicy": "Never",
-						"tolerations":   []any{map[string]any{"key": "k", "operator": "Exists"}},
-						"volumes":       []any{map[string]any{"name": "v", "emptyDir": map[string]any{}}},
-					},
-				}
-				full := unstructured.Unstructured{Object: object}
-
-				v1Spec := toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Resource: platformv1alpha1.WorkflowTriggers{
-					Configure: []unstructured.Unstructured{full},
-				}}})
-				step := v1Spec.Resource.Steps[0]
-				Expect(step.Pipeline.Metadata).To(Equal(&platformv1.PipelineMetadata{
-					Labels:      map[string]string{"cost-centre": "platform"},
-					Annotations: map[string]string{"owner": "team-db"},
-				}))
-				Expect(step.Pipeline.Configure.RBAC.Permissions[0].ResourceNamespace).To(Equal("*"))
-				Expect(step.Pipeline.Configure.Volumes[0].EmptyDir).NotTo(BeNil())
-
-				Expect(fromV1(v1Spec).Workflows.Resource.Configure).To(Equal([]unstructured.Unstructured{full}))
-			})
-
-			It("gives a step's delete pipeline the configure pipeline's labels and annotations", func() {
-				v1Spec := toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Resource: platformv1alpha1.WorkflowTriggers{
-					Configure: []unstructured.Unstructured{pipeline("a", map[string]string{"from": "configure"}, "a")},
-					Delete:    []unstructured.Unstructured{pipeline("a", map[string]string{"from": "delete"}, "a")},
-				}}})
-
-				Expect(fromV1(v1Spec).Workflows.Resource.Delete[0].GetLabels()).To(Equal(map[string]string{"from": "configure"}))
-			})
-
-			It("refuses a pipeline the controllers could not read", func() {
-				bad := pipeline("a", nil, "a")
-				bad.Object["spec"].(map[string]any)["unknownField"] = true
-
-				err := convertToV1(&platformv1alpha1.Promise{Spec: platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{
-					Resource: platformv1alpha1.WorkflowTriggers{Configure: []unstructured.Unstructured{bad}},
-				}}}, &platformv1.Promise{})
-				Expect(err).To(MatchError(ContainSubstring("unknownField")))
-			})
-		})
-
-		Describe("workflows.config", func() {
-			hour := &metav1.Duration{Duration: time.Hour}
-			minute := &metav1.Duration{Duration: time.Minute}
-
-			defaults := func(namespace string, interval *metav1.Duration) *platformv1.StepDefaults {
-				return &platformv1.StepDefaults{Pipeline: &platformv1.PipelineDefaults{Namespace: namespace, ReconciliationInterval: interval}}
-			}
-
-			DescribeTable("becomes stepDefaults and dryRun under promise and resource, and comes back the same",
-				func(config platformv1alpha1.WorkflowConfig, promise, resource platformv1.ResourceSpec) {
-					v1Spec := toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Config: config}})
-					Expect(v1Spec.Promise).To(Equal(promise))
-					Expect(v1Spec.Resource).To(Equal(resource))
-					Expect(fromV1(v1Spec).Workflows.Config).To(Equal(config))
-				},
-				Entry("nothing set", platformv1alpha1.WorkflowConfig{}, platformv1.ResourceSpec{}, platformv1.ResourceSpec{}),
-				Entry("one namespace and interval for every pipeline",
-					platformv1alpha1.WorkflowConfig{PipelineNamespace: "pipelines", ReconciliationInterval: hour},
-					platformv1.ResourceSpec{StepDefaults: defaults("pipelines", hour)},
-					platformv1.ResourceSpec{StepDefaults: defaults("pipelines", hour)}),
-				Entry("a namespace per side",
-					platformv1alpha1.WorkflowConfig{
-						Promise:  &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"},
-						Resource: &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"},
-					},
-					platformv1.ResourceSpec{StepDefaults: defaults("promise-ns", nil)},
-					platformv1.ResourceSpec{StepDefaults: defaults("resource-ns", nil)}),
-				Entry("a namespace for promise pipelines only",
-					platformv1alpha1.WorkflowConfig{Promise: &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}},
-					platformv1.ResourceSpec{StepDefaults: defaults("promise-ns", nil)},
-					platformv1.ResourceSpec{}),
-				Entry("dry run",
-					platformv1alpha1.WorkflowConfig{DryRun: &platformv1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-runs"}},
-					platformv1.ResourceSpec{DryRun: &platformv1.DryRunConfig{Supported: true, Namespace: "dry-runs"}},
-					platformv1.ResourceSpec{DryRun: &platformv1.DryRunConfig{Supported: true, Namespace: "dry-runs"}}),
-			)
-
-			It("may come back written differently, with each side running in the same namespace", func() {
-				config := platformv1alpha1.WorkflowConfig{
-					PipelineNamespace: "shared",
-					Resource:          &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"},
-				}
-
-				back := fromV1(toV1(platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{Config: config}})).Workflows.Config
-				Expect(back).To(Equal(platformv1alpha1.WorkflowConfig{
-					Promise:  &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "shared"},
-					Resource: &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"},
-				}))
-			})
-
-			It("takes resource's interval and dry run when the sides differ, as v1alpha1 has one of each", func() {
-				back := fromV1(platformv1.PromiseSpec{
-					Promise: platformv1.ResourceSpec{
-						StepDefaults: defaults("", hour),
-						DryRun:       &platformv1.DryRunConfig{Supported: false},
-					},
-					Resource: platformv1.ResourceSpec{
-						StepDefaults: defaults("", minute),
-						DryRun:       &platformv1.DryRunConfig{Supported: true},
-					},
-				}).Workflows.Config
-				Expect(back.ReconciliationInterval).To(Equal(minute))
-				Expect(back.DryRun).To(Equal(&platformv1alpha1.DryRunWorkflowConfig{Supported: true}))
-			})
-		})
-
-		It("copies the status both ways, including fields written by workflows", func() {
-			now := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
-			status := platformv1alpha1.PromiseStatus{
-				Conditions:         []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue, Reason: "PromiseAvailable", LastTransitionTime: now}},
-				Version:            "v1.0.0",
-				ObservedGeneration: 3,
-				Kind:               "Database",
-				APIVersion:         "acme.org/v1",
-				Status:             "Available",
-				Message:            "ready",
-				Kratix: platformv1alpha1.KratixPromiseStatus{
-					Kind: "Database", Workflows: platformv1alpha1.WorkflowStatuses{"configure": {Pipelines: []platformv1alpha1.WorkflowPipelineStatus{{Name: "install", Attempts: 1, LastTransitionTime: now}}}},
-					ResourcesLastReconciledAtGeneration: 2,
-				},
-				RequiredPromises:  []platformv1alpha1.RequiredPromiseStatus{{Name: "redis", Version: "v1", State: "Available"}},
-				RequiredBy:        []platformv1alpha1.RequiredBy{{Promise: platformv1alpha1.PromiseSummary{Name: "app", Version: "v2"}, RequiredVersion: "v1"}},
-				LastAvailableTime: &now,
-				Custom:            map[string]apiextensionsv1.JSON{"endpoint": {Raw: []byte(`"db.acme.org"`)}},
-			}
-
-			v1Promise := &platformv1.Promise{}
-			Expect(convertToV1(&platformv1alpha1.Promise{Status: status}, v1Promise)).To(Succeed())
-			Expect(v1Promise.Status.Kratix.Workflows["configure"].Pipelines[0].Name).To(Equal("install"))
-			Expect(v1Promise.Status.Custom).To(HaveKeyWithValue("endpoint", apiextensionsv1.JSON{Raw: []byte(`"db.acme.org"`)}))
-
-			back := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(v1Promise, back)).To(Succeed())
-			wantJSON, err := json.Marshal(&status)
+		for i := range randomRoundTrips {
+			original := randomV1Spec(filler)
+			stored, err := toV1alpha1(&platformv1.Promise{Spec: original})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(json.Marshal(&back.Status)).To(MatchJSON(wantJSON))
-		})
-
-		It("stores a Promise written as v1 with the v1alpha1 spec worked out from it", func() {
-			v1Promise := &platformv1.Promise{Spec: platformv1.PromiseSpec{
-				DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}},
-				Resource: platformv1.ResourceSpec{Steps: []platformv1.Step{
-					{ID: "db", Pipeline: &platformv1.PipelineStep{Configure: pipelineStep("db"), Delete: pipelineStep("db-delete")}},
-				}},
-			}}
-
-			stored := &platformv1alpha1.Promise{}
-			Expect(convertFromV1(v1Promise, stored)).To(Succeed())
-			Expect(stored.Spec).To(Equal(fromV1(v1Promise.Spec)))
-			Expect(stored.Spec.Workflows.Resource.Delete).To(HaveLen(1))
-
-			readBack := &platformv1.Promise{}
-			Expect(convertToV1(stored, readBack)).To(Succeed())
-			Expect(readBack.Spec).To(Equal(v1Promise.Spec))
-		})
+			// Without the annotation, so v1 is worked out from the v1alpha1 fields.
+			delete(stored.Annotations, platformv1alpha1.V1SpecAnnotation)
+			roundTripped, err := toV1(stored)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mustJSON(roundTripped.Spec)).To(MatchJSON(mustJSON(original)), "v1 round trip %d", i)
+		}
 	})
 })
+
+var _ = Describe("NewPromiseConverter", func() {
+	It("converts Promises both ways through v1, as the conversion webhook does", func() {
+		converter := newConverter()
+
+		v1Promise := &platformv1.Promise{
+			TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"},
+			ObjectMeta: metav1.ObjectMeta{Name: "postgres"},
+			Spec: platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: []platformv1.Step{{
+				ID:       "db",
+				Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("provision")},
+			}}}},
+		}
+		stored := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+		Expect(converter.ConvertObject(context.Background(), v1Promise, stored)).To(Succeed())
+		Expect(stored.Spec.Workflows.Resource.Configure).To(HaveLen(1))
+
+		readBack := &platformv1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}}
+		Expect(converter.ConvertObject(context.Background(), stored, readBack)).To(Succeed())
+		Expect(readBack.Spec).To(Equal(v1Promise.Spec))
+	})
+})
+
+func newConverter() webhookconversion.Converter {
+	GinkgoHelper()
+	scheme := runtime.NewScheme()
+	Expect(platformv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(platformv1.AddToScheme(scheme)).To(Succeed())
+	converter, err := conversion.NewPromiseConverter()(scheme)
+	Expect(err).NotTo(HaveOccurred())
+	return converter
+}
+
+func readExample[T any](name string) *T {
+	GinkgoHelper()
+	content, err := os.ReadFile(filepath.Join("testdata", name))
+	Expect(err).NotTo(HaveOccurred())
+	object := new(T)
+	Expect(yaml.UnmarshalStrict(content, object)).To(Succeed())
+	return object
+}
+
+func pipelineSpec(containerName string) *platformv1alpha1.PipelineSpec {
+	return &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: containerName, Image: "ghcr.io/acme/" + containerName + ":1.0"}}}
+}
+
+// pipelineFiller fills pipeline specs with values that survive JSON, which
+// is how the API server hands them over.
+func pipelineFiller(seed int64) *randfill.Filler {
+	return randfill.NewWithSeed(seed).NilChance(0.3).NumElements(1, 2).Funcs(
+		func(q *resource.Quantity, c randfill.Continue) {
+			*q = resource.MustParse([]string{"100m", "1", "128Mi", "2Gi"}[c.Intn(4)])
+		},
+		func(d *metav1.Duration, c randfill.Continue) {
+			d.Duration = time.Duration(c.Intn(1000)+1) * time.Second
+		},
+		func(v *corev1.Volume, c randfill.Continue) {
+			v.Name = c.String(8)
+			if c.Bool() {
+				v.EmptyDir = &corev1.EmptyDirVolumeSource{}
+			} else {
+				v.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.String(8)}}
+			}
+		},
+		func(e *corev1.EnvVar, c randfill.Continue) {
+			e.Name = c.String(8)
+			if c.Bool() {
+				e.Value = c.String(8)
+			} else {
+				e.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: c.String(8)}, Key: c.String(8),
+				}}
+			}
+		},
+		func(s *corev1.SecurityContext, c randfill.Continue) {
+			runAsNonRoot := c.Bool()
+			s.RunAsNonRoot = &runAsNonRoot
+			if c.Bool() {
+				s.Capabilities = &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+			}
+		},
+		func(m *map[string]string, c randfill.Continue) {
+			if c.Bool() {
+				*m = nil
+				return
+			}
+			*m = map[string]string{c.String(8): c.String(8)}
+		},
+		func(s *[]string, c randfill.Continue) {
+			if c.Bool() {
+				*s = nil
+				return
+			}
+			*s = []string{c.String(8)}
+		},
+	)
+}
+
+func randomPipelineSpec(filler *randfill.Filler) *platformv1alpha1.PipelineSpec {
+	spec := &platformv1alpha1.PipelineSpec{}
+	filler.Fill(spec)
+	return spec
+}
+
+func randomNames(prefix string, n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", prefix, i)
+	}
+	return names
+}
+
+func randomMetadata(filler *randfill.Filler) *platformv1.PipelineMetadata {
+	var labels, annotations map[string]string
+	filler.Fill(&labels)
+	filler.Fill(&annotations)
+	if labels == nil && annotations == nil {
+		return nil
+	}
+	return &platformv1.PipelineMetadata{Labels: labels, Annotations: annotations}
+}
+
+// randomSteps keeps to what v1alpha1 can hold: configure steps first, then
+// delete-only steps, with unique ids.
+func randomSteps(filler *randfill.Filler, prefix string) []platformv1.Step {
+	var count int
+	filler.Fill(&count)
+	count = abs(count) % 4
+
+	var steps []platformv1.Step
+	for i, id := range randomNames(prefix, count) {
+		pipeline := &platformv1.PipelineStep{Metadata: randomMetadata(filler), Configure: randomPipelineSpec(filler)}
+		if i%2 == 0 {
+			pipeline.Delete = randomPipelineSpec(filler)
+		}
+		steps = append(steps, platformv1.Step{ID: id, Pipeline: pipeline})
+	}
+	var deleteOnly bool
+	filler.Fill(&deleteOnly)
+	if deleteOnly {
+		steps = append(steps, platformv1.Step{ID: prefix + "-delete-only", Pipeline: &platformv1.PipelineStep{
+			Metadata: randomMetadata(filler),
+			Delete:   randomPipelineSpec(filler),
+		}})
+	}
+	return steps
+}
+
+func randomRaw(filler *randfill.Filler) runtime.RawExtension {
+	var name string
+	var replicas int64
+	filler.Fill(&name)
+	filler.Fill(&replicas)
+	return runtime.RawExtension{Raw: mustJSON(map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name}, "data": map[string]any{"replicas": replicas},
+	})}
+}
+
+func randomV1Spec(filler *randfill.Filler) platformv1.PromiseSpec {
+	spec := platformv1.PromiseSpec{API: &runtime.RawExtension{Raw: []byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition"}`)}}
+
+	var selectorLabels map[string]string
+	filler.Fill(&selectorLabels)
+	if selectorLabels != nil {
+		spec.DestinationSelectors = []platformv1.DestinationSelector{{MatchLabels: selectorLabels}, {}}
+	}
+
+	var versions []string
+	filler.Fill(&versions)
+	for i, version := range versions {
+		required := platformv1.RequiredPromise{Name: fmt.Sprintf("required-%d", i)}
+		if version != "" {
+			required.Version = &platformv1.VersionRule{Matches: []string{"^" + regexp.QuoteMeta(version) + "$"}}
+		}
+		spec.RequiredPromises = append(spec.RequiredPromises, required)
+	}
+
+	// v1alpha1 has one interval and one dry-run setting, so both sides share them.
+	var interval *metav1.Duration
+	var dryRun *platformv1.DryRunConfig
+	var promiseNamespace, resourceNamespace string
+	filler.Fill(&interval)
+	filler.Fill(&dryRun)
+	filler.Fill(&promiseNamespace)
+	if randomBool(filler) {
+		resourceNamespace = promiseNamespace
+	} else {
+		filler.Fill(&resourceNamespace)
+	}
+	spec.Promise.StepDefaults = stepDefaults(promiseNamespace, interval)
+	spec.Resource.StepDefaults = stepDefaults(resourceNamespace, interval)
+	spec.Promise.DryRun = dryRun.DeepCopy()
+	spec.Resource.DryRun = dryRun.DeepCopy()
+
+	if randomBool(filler) {
+		spec.Promise.Steps = append(spec.Promise.Steps, platformv1.Step{
+			ID:        "dependencies",
+			Manifests: []runtime.RawExtension{randomRaw(filler), randomRaw(filler)},
+		})
+	}
+	spec.Promise.Steps = append(spec.Promise.Steps, randomSteps(filler, "promise")...)
+	spec.Resource.Steps = randomSteps(filler, "resource")
+	return spec
+}
+
+func stepDefaults(namespace string, interval *metav1.Duration) *platformv1.StepDefaults {
+	if namespace == "" && interval == nil {
+		return nil
+	}
+	return &platformv1.StepDefaults{Pipeline: &platformv1.PipelineDefaults{Namespace: namespace, ReconciliationInterval: interval.DeepCopy()}}
+}
+
+// randomV1alpha1Spec builds pipelines from random v1 pipeline specs, so they hold every field.
+func randomV1alpha1Spec(filler *randfill.Filler) platformv1alpha1.PromiseSpec {
+	var spec platformv1alpha1.PromiseSpec
+	spec.API = &runtime.RawExtension{Raw: []byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition"}`)}
+
+	var selectorLabels map[string]string
+	filler.Fill(&selectorLabels)
+	if selectorLabels != nil {
+		spec.DestinationSelectors = []platformv1alpha1.PromiseScheduling{{MatchLabels: selectorLabels}}
+	}
+
+	var versions []string
+	filler.Fill(&versions)
+	for i, version := range versions {
+		spec.RequiredPromises = append(spec.RequiredPromises, platformv1alpha1.RequiredPromise{Name: fmt.Sprintf("required-%d", i), Version: version})
+	}
+
+	filler.Fill(&spec.Workflows.Config.PipelineNamespace)
+	filler.Fill(&spec.Workflows.Config.Promise)
+	filler.Fill(&spec.Workflows.Config.Resource)
+	filler.Fill(&spec.Workflows.Config.ReconciliationInterval)
+	filler.Fill(&spec.Workflows.Config.DryRun)
+
+	if randomBool(filler) {
+		for range 2 {
+			var dependency map[string]any
+			Expect(json.Unmarshal(randomRaw(filler).Raw, &dependency)).To(Succeed())
+			normalised := unstructured.Unstructured{}
+			Expect(normalised.UnmarshalJSON(mustJSON(dependency))).To(Succeed())
+			spec.Dependencies = append(spec.Dependencies, platformv1alpha1.Dependency{Unstructured: normalised})
+		}
+	}
+
+	spec.Workflows.Promise = randomWorkflows(filler, "promise")
+	spec.Workflows.Resource = randomWorkflows(filler, "resource")
+	return spec
+}
+
+// randomWorkflows keeps to what v1 can hold: names shared by configure and
+// delete are in the same order in both, delete-only names come last, and
+// both pipelines of a name have the same labels and annotations.
+func randomWorkflows(filler *randfill.Filler, prefix string) platformv1alpha1.WorkflowTriggers {
+	var triggers platformv1alpha1.WorkflowTriggers
+	for _, step := range randomSteps(filler, prefix) {
+		if step.Pipeline.Configure != nil {
+			triggers.Configure = append(triggers.Configure, v1alpha1Pipeline(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure))
+		}
+		if step.Pipeline.Delete != nil {
+			triggers.Delete = append(triggers.Delete, v1alpha1Pipeline(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete))
+		}
+	}
+	return triggers
+}
+
+func v1alpha1Pipeline(name string, metadata *platformv1.PipelineMetadata, spec *platformv1alpha1.PipelineSpec) unstructured.Unstructured {
+	pipeline := platformv1alpha1.Pipeline{
+		APIVersion: "platform.kratix.io/v1alpha1",
+		Kind:       "Pipeline",
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+	}
+	if metadata != nil {
+		pipeline.Labels = metadata.Labels
+		pipeline.Annotations = metadata.Annotations
+	}
+	Expect(json.Unmarshal(mustJSON(spec), &pipeline.Spec)).To(Succeed())
+
+	object := map[string]any{}
+	Expect(json.Unmarshal(mustJSON(pipeline), &object)).To(Succeed())
+	delete(object["metadata"].(map[string]any), "creationTimestamp")
+	normalised := unstructured.Unstructured{}
+	Expect(normalised.UnmarshalJSON(mustJSON(object))).To(Succeed())
+	return normalised
+}
+
+func expectSameV1alpha1Behaviour(original, roundTripped platformv1alpha1.PromiseSpec, description string) {
+	GinkgoHelper()
+	Expect(roundTripped.API).To(Equal(original.API), description)
+	Expect(roundTripped.DestinationSelectors).To(Equal(original.DestinationSelectors), description)
+	Expect(roundTripped.RequiredPromises).To(Equal(original.RequiredPromises), description)
+	Expect(mustJSON(roundTripped.Dependencies)).To(MatchJSON(mustJSON(original.Dependencies)), description)
+
+	for _, triggers := range [][2]platformv1alpha1.WorkflowTriggers{
+		{original.Workflows.Promise, roundTripped.Workflows.Promise},
+		{original.Workflows.Resource, roundTripped.Workflows.Resource},
+	} {
+		Expect(parsedPipelines(triggers[1].Configure)).To(Equal(parsedPipelines(triggers[0].Configure)), description)
+		Expect(parsedPipelines(triggers[1].Delete)).To(Equal(parsedPipelines(triggers[0].Delete)), description)
+	}
+
+	originalConfig, roundTrippedConfig := original.Workflows.Config, roundTripped.Workflows.Config
+	Expect(promiseNamespace(roundTrippedConfig)).To(Equal(promiseNamespace(originalConfig)), description)
+	Expect(resourceNamespace(roundTrippedConfig)).To(Equal(resourceNamespace(originalConfig)), description)
+	Expect(roundTrippedConfig.ReconciliationInterval).To(Equal(originalConfig.ReconciliationInterval), description)
+	Expect(roundTrippedConfig.DryRun).To(Equal(originalConfig.DryRun), description)
+}
+
+func parsedPipelines(pipelines []unstructured.Unstructured) []platformv1alpha1.Pipeline {
+	GinkgoHelper()
+	parsed, err := platformv1alpha1.PipelinesFromUnstructured(pipelines, logr.Discard())
+	Expect(err).NotTo(HaveOccurred())
+	for i := range parsed {
+		normalised := platformv1alpha1.Pipeline{}
+		Expect(json.Unmarshal(mustJSON(parsed[i]), &normalised)).To(Succeed())
+		Expect(apiequality.Semantic.DeepEqual(normalised, parsed[i])).To(BeTrue())
+		parsed[i] = normalised
+	}
+	return parsed
+}
+
+func promiseNamespace(config platformv1alpha1.WorkflowConfig) string {
+	if config.Promise != nil && config.Promise.PipelineNamespace != "" {
+		return config.Promise.PipelineNamespace
+	}
+	return config.PipelineNamespace
+}
+
+func resourceNamespace(config platformv1alpha1.WorkflowConfig) string {
+	if config.Resource != nil && config.Resource.PipelineNamespace != "" {
+		return config.Resource.PipelineNamespace
+	}
+	return config.PipelineNamespace
+}
+
+func randomBool(filler *randfill.Filler) bool {
+	var b bool
+	filler.Fill(&b)
+	return b
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+func mustJSON(value any) []byte {
+	GinkgoHelper()
+	data, err := json.Marshal(value)
+	Expect(err).NotTo(HaveOccurred())
+	return data
+}

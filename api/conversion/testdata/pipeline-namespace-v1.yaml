@@ -1,0 +1,13 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: database
+spec:
+  promise:
+    stepDefaults:
+      pipeline:
+        namespace: shared
+  resource:
+    stepDefaults:
+      pipeline:
+        namespace: resource-pipelines

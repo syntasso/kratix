@@ -45,7 +45,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			ObjectMeta: promise.ObjectMeta,
 			Spec: platformv1.PromiseSpec{
 				API: promise.Spec.API,
-				Resource: platformv1.ResourceSpec{Steps: []platformv1.Step{{
+				Resource: platformv1.StepsSpec{Steps: []platformv1.Step{{
 					ID: stepID,
 					Pipeline: &platformv1.PipelineStep{Configure: &v1alpha1.PipelineSpec{
 						Containers: []v1alpha1.Container{{Name: "main", Image: stepImage}},

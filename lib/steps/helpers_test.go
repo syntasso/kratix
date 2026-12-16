@@ -34,7 +34,7 @@ func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 		ObjectMeta: metav1.ObjectMeta{Name: "database"},
 		Spec: platformv1.PromiseSpec{
 			API:      &runtime.RawExtension{Raw: []byte(promiseCRD)},
-			Resource: platformv1.ResourceSpec{Steps: steps},
+			Resource: platformv1.StepsSpec{Steps: steps},
 		},
 	}
 }

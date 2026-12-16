@@ -115,11 +115,11 @@ func v1SpecFromV1alpha1(spec v1alpha1.PromiseSpec) (platformv1.PromiseSpec, erro
 	}
 
 	config := spec.Workflows.Config
-	v1Spec.Promise = platformv1.ResourceSpec{
+	v1Spec.Promise = platformv1.StepsSpec{
 		StepDefaults: stepDefaultsFromConfig(config, config.Promise),
 		DryRun:       dryRunFromConfig(config.DryRun),
 	}
-	v1Spec.Resource = platformv1.ResourceSpec{
+	v1Spec.Resource = platformv1.StepsSpec{
 		StepDefaults: stepDefaultsFromConfig(config, config.Resource),
 		DryRun:       dryRunFromConfig(config.DryRun),
 	}
@@ -246,7 +246,7 @@ func dryRunFromConfig(dryRun *v1alpha1.DryRunWorkflowConfig) *platformv1.DryRunC
 	return &platformv1.DryRunConfig{Supported: dryRun.Supported, Namespace: dryRun.PipelineNamespace}
 }
 
-func pipelineDefaults(spec platformv1.ResourceSpec) platformv1.PipelineDefaults {
+func pipelineDefaults(spec platformv1.StepsSpec) platformv1.PipelineDefaults {
 	if spec.StepDefaults == nil || spec.StepDefaults.Pipeline == nil {
 		return platformv1.PipelineDefaults{}
 	}
@@ -255,7 +255,7 @@ func pipelineDefaults(spec platformv1.ResourceSpec) platformv1.PipelineDefaults 
 
 // configFromV1 keeps only what v1alpha1 can hold: a namespace per side, and one
 // reconciliation interval and dry-run setting, taken from resource.
-func configFromV1(promise, resource platformv1.ResourceSpec) v1alpha1.WorkflowConfig {
+func configFromV1(promise, resource platformv1.StepsSpec) v1alpha1.WorkflowConfig {
 	promiseDefaults, resourceDefaults := pipelineDefaults(promise), pipelineDefaults(resource)
 
 	config := v1alpha1.WorkflowConfig{ReconciliationInterval: resourceDefaults.ReconciliationInterval.DeepCopy()}

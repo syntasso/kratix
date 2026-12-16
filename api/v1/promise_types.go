@@ -37,10 +37,10 @@ type PromiseSpec struct {
 	RequiredPromises []RequiredPromise `json:"requiredPromises,omitempty"`
 
 	// What runs when the Promise is installed or updated
-	Promise ResourceSpec `json:"promise,omitempty"`
+	Promise StepsSpec `json:"promise,omitempty"`
 
 	// What runs for each request
-	Resource ResourceSpec `json:"resource,omitempty"`
+	Resource StepsSpec `json:"resource,omitempty"`
 }
 
 // DestinationSelector picks the Destinations workloads go to
@@ -65,8 +65,8 @@ type VersionRule struct {
 	Matches []string `json:"matches,omitempty"`
 }
 
-// ResourceSpec defines the steps that run, and their settings, for the Promise itself or for each request
-type ResourceSpec struct {
+// StepsSpec defines the steps that run, and their settings, for the Promise itself or for each request
+type StepsSpec struct {
 	// Values every step starts from
 	StepDefaults *StepDefaults `json:"stepDefaults,omitempty"`
 
