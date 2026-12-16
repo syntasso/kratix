@@ -412,6 +412,75 @@ var _ = Describe("Decide", func() {
 		Expect(decision.Steps).To(BeEmpty())
 	})
 
+	Describe("DecideDelete", func() {
+		var deleteGraph steps.Graph
+
+		BeforeEach(func() {
+			step := dbStep("acme/provision:1.0")
+			step.Pipeline.Delete = &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "teardown", Image: "acme/teardown:1.0"}},
+			}
+			var err error
+			deleteGraph, err = steps.Build(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		decideDelete := func(g steps.Graph, rr *unstructured.Unstructured, jobs ...batchv1.Job) steps.Decision {
+			decision, err := steps.DecideDelete(g, rr, steps.Seen{Jobs: jobs}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+			return decision
+		}
+
+		It("creates a Job that runs the step's delete pipeline", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			decision := decideDelete(deleteGraph, rr)
+
+			job := jobOf(decision.Objects)
+			Expect(job.Name).To(MatchRegexp(`^my-db-db-[0-9a-f]{10}$`))
+			Expect(job.Name).NotTo(Equal(jobNameFor(deleteGraph, rr)))
+			Expect(job.Labels).To(HaveKeyWithValue(steps.StepLabel, "db"))
+			Expect(job.Labels).To(HaveKeyWithValue(platformv1alpha1.WorkflowActionLabel, string(platformv1alpha1.WorkflowActionDelete)))
+			Expect(job.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Image", "acme/teardown:1.0")))
+			Expect(job.Spec.Template.Spec.InitContainers).NotTo(ContainElement(HaveField("Image", "acme/provision:1.0")))
+			Expect(decision.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("ID", "db"), HaveField("Job", job.Name), HaveField("Phase", platformv1alpha1.StepPhaseRunning),
+			)))
+		})
+
+		It("does nothing for a step with no delete pipeline", func() {
+			decision := decideDelete(graph, request("my-db", map[string]any{"size": "small"}))
+			Expect(decision.Objects).To(BeEmpty())
+			Expect(decision.Steps).To(BeEmpty())
+		})
+
+		It("waits while the step's configure Job is still running", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			configureJob := jobOf(decide(deleteGraph, rr))
+
+			decision := decideDelete(deleteGraph, rr, *configureJob)
+
+			Expect(decision.Objects).To(BeEmpty())
+			Expect(decision.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhasePending)))
+		})
+
+		It("does not run the delete pipeline again once it has succeeded, even if its Job is gone", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			first := decideDelete(deleteGraph, rr)
+			succeeded := first.Steps[0]
+			succeeded.Phase = platformv1alpha1.StepPhaseSucceeded
+			raw, err := json.Marshal([]platformv1alpha1.StepStatus{succeeded})
+			Expect(err).NotTo(HaveOccurred())
+			var entries []any
+			Expect(json.Unmarshal(raw, &entries)).To(Succeed())
+			Expect(unstructured.SetNestedSlice(rr.Object, entries, "status", "kratix", "steps")).To(Succeed())
+
+			decision := decideDelete(deleteGraph, rr)
+
+			Expect(decision.Objects).To(BeEmpty())
+			Expect(decision.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhaseSucceeded)))
+		})
+	})
+
 	Describe("ReadStatus", func() {
 		It("returns nothing when the request has no step status", func() {
 			entries, err := steps.ReadStatus(request("my-db", nil))

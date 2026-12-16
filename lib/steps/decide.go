@@ -30,6 +30,12 @@ func Decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 	return decide(graph, obj, seen, now, platformv1alpha1.WorkflowActionConfigure)
 }
 
+// DecideDelete runs the delete pipeline of each step that has one, as Decide does for configure. It waits
+// for any other Job of the step, such as a configure Job still running, to finish first.
+func DecideDelete(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
+	return decide(graph, obj, seen, now, platformv1alpha1.WorkflowActionDelete)
+}
+
 func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time, action platformv1alpha1.Action) (Decision, error) {
 	lastObservedStepStatuses, err := ReadStatus(obj)
 	if err != nil {
@@ -42,7 +48,7 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 			continue
 		}
 
-		hash, err := inputHash(obj, step)
+		hash, err := inputHash(obj, step, action)
 		if err != nil {
 			return Decision{}, err
 		}
