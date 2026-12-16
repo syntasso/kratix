@@ -2,6 +2,7 @@ package steps_test
 
 import (
 	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -19,8 +20,8 @@ func dbStep(image string) platformv1.Step {
 	return platformv1.Step{
 		ID: "db",
 		Pipeline: &platformv1.PipelineStep{
-			Configure: &platformv1.PipelineSpec{
-				Containers: []platformv1.Container{{Name: "provision", Image: image}},
+			Configure: &v1alpha1.PipelineSpec{
+				Containers: []v1alpha1.Container{{Name: "provision", Image: image}},
 			},
 		},
 	}
@@ -38,7 +39,7 @@ func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 
 func storedPromise(steps ...platformv1.Step) *v1alpha1.Promise {
 	promise := &v1alpha1.Promise{}
-	Expect(promise.ConvertFrom(v1Promise(steps...))).To(Succeed())
+	Expect(conversion.PromiseFromV1(v1Promise(steps...), promise)).To(Succeed())
 	return promise
 }
 

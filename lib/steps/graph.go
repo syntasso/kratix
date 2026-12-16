@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 )
@@ -25,7 +26,7 @@ type Step struct {
 }
 
 func Build(promise *v1alpha1.Promise, promiseVersion string) (Graph, error) {
-	spec, err := promise.V1SpecFromAnnotation()
+	spec, err := conversion.V1SpecFromAnnotation(promise)
 	if err != nil {
 		return Graph{}, err
 	}

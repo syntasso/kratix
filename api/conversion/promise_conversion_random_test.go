@@ -1,4 +1,4 @@
-package v1alpha1_test
+package conversion_test
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -29,8 +30,8 @@ var _ = Describe("Promise conversion of random Promises", func() {
 			original := randomV1alpha1Spec(filler)
 
 			v1Promise := &platformv1.Promise{}
-			Expect((&platformv1alpha1.Promise{Spec: original}).ConvertTo(v1Promise)).To(Succeed())
-			roundTripped, err := platformv1alpha1.V1alpha1SpecFromV1(v1Promise.Spec)
+			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: original}, v1Promise)).To(Succeed())
+			roundTripped, err := conversion.V1alpha1SpecFromV1(v1Promise.Spec)
 			Expect(err).NotTo(HaveOccurred())
 
 			expectSameV1alpha1Behaviour(original, roundTripped, fmt.Sprintf("round trip %d", i))
@@ -42,10 +43,10 @@ var _ = Describe("Promise conversion of random Promises", func() {
 		for i := range randomRoundTrips {
 			original := randomV1Spec(filler)
 
-			v1alpha1Spec, err := platformv1alpha1.V1alpha1SpecFromV1(original)
+			v1alpha1Spec, err := conversion.V1alpha1SpecFromV1(original)
 			Expect(err).NotTo(HaveOccurred())
 			roundTripped := &platformv1.Promise{}
-			Expect((&platformv1alpha1.Promise{Spec: v1alpha1Spec}).ConvertTo(roundTripped)).To(Succeed())
+			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: v1alpha1Spec}, roundTripped)).To(Succeed())
 
 			Expect(mustJSON(roundTripped.Spec)).To(MatchJSON(mustJSON(original)), "round trip %d", i)
 		}
@@ -104,8 +105,8 @@ func pipelineFiller(seed int64) *randfill.Filler {
 	)
 }
 
-func randomPipelineSpec(filler *randfill.Filler) *platformv1.PipelineSpec {
-	spec := &platformv1.PipelineSpec{}
+func randomPipelineSpec(filler *randfill.Filler) *platformv1alpha1.PipelineSpec {
+	spec := &platformv1alpha1.PipelineSpec{}
 	filler.Fill(spec)
 	return spec
 }
@@ -272,7 +273,7 @@ func randomWorkflows(filler *randfill.Filler, prefix string) platformv1alpha1.Wo
 	return triggers
 }
 
-func v1alpha1Pipeline(name string, metadata *platformv1.PipelineMetadata, spec *platformv1.PipelineSpec) unstructured.Unstructured {
+func v1alpha1Pipeline(name string, metadata *platformv1.PipelineMetadata, spec *platformv1alpha1.PipelineSpec) unstructured.Unstructured {
 	pipeline := platformv1alpha1.Pipeline{
 		APIVersion: "platform.kratix.io/v1alpha1",
 		Kind:       "Pipeline",

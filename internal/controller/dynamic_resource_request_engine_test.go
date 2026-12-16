@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
@@ -45,13 +46,13 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				API: promise.Spec.API,
 				Resource: platformv1.ResourceSpec{Steps: []platformv1.Step{{
 					ID: stepID,
-					Pipeline: &platformv1.PipelineStep{Configure: &platformv1.PipelineSpec{
-						Containers: []platformv1.Container{{Name: "main", Image: stepImage}},
+					Pipeline: &platformv1.PipelineStep{Configure: &v1alpha1.PipelineSpec{
+						Containers: []v1alpha1.Container{{Name: "main", Image: stepImage}},
 					}},
 				}}},
 			},
 		}
-		Expect(promise.ConvertFrom(v1Promise)).To(Succeed())
+		Expect(conversion.PromiseFromV1(v1Promise, promise)).To(Succeed())
 		Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
 	}

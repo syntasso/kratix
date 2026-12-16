@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/syntasso/kratix/api/conversion"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -52,6 +53,7 @@ func SetupPromiseWebhookWithManager(mgr ctrl.Manager, cs *clientset.Clientset, c
 	return ctrl.NewWebhookManagedBy(mgr, &v1alpha1.Promise{}).
 		WithValidator(&PromiseCustomValidator{}).
 		WithDefaulter(&PromiseCustomDefaulter{}).
+		WithConverter(conversion.NewPromiseConverter()).
 		Complete()
 }
 
@@ -171,11 +173,11 @@ func validateV1WrittenPromise(p *v1alpha1.Promise) error {
 		return nil
 	}
 
-	v1Spec, err := p.V1SpecFromAnnotation()
+	v1Spec, err := conversion.V1SpecFromAnnotation(p)
 	if err != nil {
 		return err
 	}
-	expectedSpec, err := v1alpha1.V1alpha1SpecFromV1(v1Spec)
+	expectedSpec, err := conversion.V1alpha1SpecFromV1(v1Spec)
 	if err != nil {
 		return fmt.Errorf("converting the spec in the %s annotation: %w", v1alpha1.V1SpecAnnotation, err)
 	}

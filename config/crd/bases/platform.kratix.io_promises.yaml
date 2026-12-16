@@ -120,10 +120,11 @@ spec:
                               description: Runs when the request is created or updated
                               properties:
                                 containers:
-                                  description: Containers to run, in order
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
                                   items:
                                     description: Container defines a single pipeline
-                                      container
+                                      step container
                                     properties:
                                       args:
                                         description: Arguments passed to the container
@@ -281,10 +282,11 @@ spec:
                               description: Runs when the request is deleted
                               properties:
                                 containers:
-                                  description: Containers to run, in order
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
                                   items:
                                     description: Container defines a single pipeline
-                                      container
+                                      step container
                                     properties:
                                       args:
                                         description: Arguments passed to the container
@@ -544,10 +546,11 @@ spec:
                               description: Runs when the request is created or updated
                               properties:
                                 containers:
-                                  description: Containers to run, in order
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
                                   items:
                                     description: Container defines a single pipeline
-                                      container
+                                      step container
                                     properties:
                                       args:
                                         description: Arguments passed to the container
@@ -705,10 +708,11 @@ spec:
                               description: Runs when the request is deleted
                               properties:
                                 containers:
-                                  description: Containers to run, in order
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
                                   items:
                                     description: Container defines a single pipeline
-                                      container
+                                      step container
                                     properties:
                                       args:
                                         description: Arguments passed to the container

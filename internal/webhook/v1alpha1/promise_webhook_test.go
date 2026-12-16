@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
+	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/ptr"
@@ -601,7 +602,7 @@ resource:
 			Expect(yaml.UnmarshalStrict([]byte(specYAML), &v1Promise.Spec)).To(Succeed())
 			v1Promise.Spec.API = RawExtension(newCRD)
 			promise := &v1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}}
-			Expect(promise.ConvertFrom(v1Promise)).To(Succeed())
+			Expect(conversion.PromiseFromV1(v1Promise, promise)).To(Succeed())
 			return promise
 		}
 

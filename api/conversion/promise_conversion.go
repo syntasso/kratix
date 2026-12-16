@@ -1,8 +1,11 @@
-package v1alpha1
+// Package conversion converts Promises between v1alpha1 and v1. It lives outside the
+// API packages so that v1 can reuse the v1alpha1 types without an import cycle.
+package conversion
 
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,83 +15,89 @@ import (
 
 	"github.com/go-logr/logr"
 	platformv1 "github.com/syntasso/kratix/api/v1"
+	"github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
-	"sigs.k8s.io/controller-runtime/pkg/conversion"
+	webhookconversion "sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 )
 
 const dependenciesStepID = "dependencies"
 
-func (p *Promise) ConvertTo(hub conversion.Hub) error {
-	v1Promise := hub.(*platformv1.Promise)
-	spec, err := p.v1Spec()
+// NewPromiseConverter converts Promises through v1, for the conversion webhook.
+func NewPromiseConverter() func(*runtime.Scheme) (webhookconversion.Converter, error) {
+	return webhookconversion.NewHubSpokeConverter(&platformv1.Promise{},
+		webhookconversion.NewSpokeConverter(&v1alpha1.Promise{},
+			func(_ context.Context, src *platformv1.Promise, dst *v1alpha1.Promise) error {
+				return PromiseFromV1(src, dst)
+			},
+			func(_ context.Context, src *v1alpha1.Promise, dst *platformv1.Promise) error {
+				return PromiseToV1(src, dst)
+			},
+		),
+	)
+}
+
+func PromiseToV1(src *v1alpha1.Promise, dst *platformv1.Promise) error {
+	spec, err := v1SpecOf(src)
 	if err != nil {
 		return err
 	}
-	var status platformv1.PromiseStatus
-	if err := convertJSON(&p.Status, &status); err != nil {
-		return fmt.Errorf("converting status: %w", err)
-	}
 
-	v1Promise.ObjectMeta = *p.ObjectMeta.DeepCopy()
-	delete(v1Promise.Annotations, V1SpecAnnotation)
-	v1Promise.Spec = spec
-	v1Promise.Status = status
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
+	delete(dst.Annotations, v1alpha1.V1SpecAnnotation)
+	dst.Spec = spec
+	dst.Status = *src.Status.DeepCopy()
 	return nil
 }
 
-func (p *Promise) ConvertFrom(hub conversion.Hub) error {
-	v1Promise := hub.(*platformv1.Promise)
-	encodedV1Spec, err := encodeV1Spec(v1Promise.Spec)
+// PromiseFromV1 also keeps the whole v1 spec in an annotation, as v1alpha1 cannot hold all of it.
+func PromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+	encodedV1Spec, err := encodeV1Spec(src.Spec)
 	if err != nil {
 		return err
 	}
-	spec, err := V1alpha1SpecFromV1(v1Promise.Spec)
+	spec, err := V1alpha1SpecFromV1(src.Spec)
 	if err != nil {
 		return err
-	}
-	var status PromiseStatus
-	if err := convertJSON(&v1Promise.Status, &status); err != nil {
-		return fmt.Errorf("converting status: %w", err)
 	}
 
-	p.ObjectMeta = *v1Promise.ObjectMeta.DeepCopy()
-	if p.Annotations == nil {
-		p.Annotations = map[string]string{}
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
+	if dst.Annotations == nil {
+		dst.Annotations = map[string]string{}
 	}
-	p.Annotations[V1SpecAnnotation] = encodedV1Spec
-	p.Spec = spec
-	p.Status = status
+	dst.Annotations[v1alpha1.V1SpecAnnotation] = encodedV1Spec
+	dst.Spec = spec
+	dst.Status = *src.Status.DeepCopy()
 	return nil
 }
 
-// v1Spec prefers the annotation, so a Promise written as v1 reads back exactly as written.
-func (p *Promise) v1Spec() (platformv1.PromiseSpec, error) {
-	encodedV1Spec, hasV1SpecAnnotation := p.Annotations[V1SpecAnnotation]
+// v1SpecOf prefers the annotation, so a Promise written as v1 reads back exactly as written.
+func v1SpecOf(p *v1alpha1.Promise) (platformv1.PromiseSpec, error) {
+	encodedV1Spec, hasV1SpecAnnotation := p.Annotations[v1alpha1.V1SpecAnnotation]
 	if hasV1SpecAnnotation {
-		v1Spec, err := decodeV1Spec(encodedV1Spec)
+		spec, err := decodeV1Spec(encodedV1Spec)
 		if err == nil {
-			return v1Spec, nil
+			return spec, nil
 		}
 	}
 	return v1SpecFromV1alpha1(p.Spec)
 }
 
 // V1SpecFromAnnotation returns the v1 spec of a Promise written as v1.
-func (p *Promise) V1SpecFromAnnotation() (platformv1.PromiseSpec, error) {
-	encodedV1Spec, ok := p.Annotations[V1SpecAnnotation]
+func V1SpecFromAnnotation(p *v1alpha1.Promise) (platformv1.PromiseSpec, error) {
+	encodedV1Spec, ok := p.Annotations[v1alpha1.V1SpecAnnotation]
 	if !ok {
-		return platformv1.PromiseSpec{}, fmt.Errorf("promise has no %s annotation", V1SpecAnnotation)
+		return platformv1.PromiseSpec{}, fmt.Errorf("promise has no %s annotation", v1alpha1.V1SpecAnnotation)
 	}
 	spec, err := decodeV1Spec(encodedV1Spec)
 	if err != nil {
-		return platformv1.PromiseSpec{}, fmt.Errorf("decoding %s annotation: %w", V1SpecAnnotation, err)
+		return platformv1.PromiseSpec{}, fmt.Errorf("decoding %s annotation: %w", v1alpha1.V1SpecAnnotation, err)
 	}
 	return spec, nil
 }
 
-func v1SpecFromV1alpha1(spec PromiseSpec) (platformv1.PromiseSpec, error) {
+func v1SpecFromV1alpha1(spec v1alpha1.PromiseSpec) (platformv1.PromiseSpec, error) {
 	v1Spec := platformv1.PromiseSpec{API: spec.API.DeepCopy()}
 
 	for _, selector := range spec.DestinationSelectors {
@@ -142,11 +151,11 @@ func v1SpecFromV1alpha1(spec PromiseSpec) (platformv1.PromiseSpec, error) {
 }
 
 // V1alpha1SpecFromV1 gives the v1alpha1 spec a Promise written as v1 is stored with.
-func V1alpha1SpecFromV1(spec platformv1.PromiseSpec) (PromiseSpec, error) {
-	v1alpha1Spec := PromiseSpec{API: spec.API.DeepCopy()}
+func V1alpha1SpecFromV1(spec platformv1.PromiseSpec) (v1alpha1.PromiseSpec, error) {
+	v1alpha1Spec := v1alpha1.PromiseSpec{API: spec.API.DeepCopy()}
 
 	for _, selector := range spec.DestinationSelectors {
-		v1alpha1Spec.DestinationSelectors = append(v1alpha1Spec.DestinationSelectors, PromiseScheduling{
+		v1alpha1Spec.DestinationSelectors = append(v1alpha1Spec.DestinationSelectors, v1alpha1.PromiseScheduling{
 			MatchLabels: copyMap(selector.MatchLabels),
 		})
 	}
@@ -154,9 +163,9 @@ func V1alpha1SpecFromV1(spec platformv1.PromiseSpec) (PromiseSpec, error) {
 	for i, required := range spec.RequiredPromises {
 		version, err := exactVersionFromRule(required.Version)
 		if err != nil {
-			return PromiseSpec{}, fmt.Errorf("requiredPromises[%d] (%s): %w", i, required.Name, err)
+			return v1alpha1.PromiseSpec{}, fmt.Errorf("requiredPromises[%d] (%s): %w", i, required.Name, err)
 		}
-		v1alpha1Spec.RequiredPromises = append(v1alpha1Spec.RequiredPromises, RequiredPromise{Name: required.Name, Version: version})
+		v1alpha1Spec.RequiredPromises = append(v1alpha1Spec.RequiredPromises, v1alpha1.RequiredPromise{Name: required.Name, Version: version})
 	}
 
 	v1alpha1Spec.Workflows.Config = configFromV1(spec.Promise, spec.Resource)
@@ -166,18 +175,18 @@ func V1alpha1SpecFromV1(spec platformv1.PromiseSpec) (PromiseSpec, error) {
 			var object map[string]any
 			// utiljson keeps whole numbers as int64, as unstructured objects expect.
 			if err := utiljson.Unmarshal(manifest.Raw, &object); err != nil {
-				return PromiseSpec{}, fmt.Errorf("step %q: reading manifest: %w", step.ID, err)
+				return v1alpha1.PromiseSpec{}, fmt.Errorf("step %q: reading manifest: %w", step.ID, err)
 			}
-			v1alpha1Spec.Dependencies = append(v1alpha1Spec.Dependencies, Dependency{Unstructured: unstructured.Unstructured{Object: object}})
+			v1alpha1Spec.Dependencies = append(v1alpha1Spec.Dependencies, v1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: object}})
 		}
 	}
 
 	var err error
 	if v1alpha1Spec.Workflows.Promise, err = workflowsFromSteps(spec.Promise.Steps); err != nil {
-		return PromiseSpec{}, err
+		return v1alpha1.PromiseSpec{}, err
 	}
 	if v1alpha1Spec.Workflows.Resource, err = workflowsFromSteps(spec.Resource.Steps); err != nil {
-		return PromiseSpec{}, err
+		return v1alpha1.PromiseSpec{}, err
 	}
 	return v1alpha1Spec, nil
 }
@@ -216,10 +225,10 @@ func unquoteMeta(quoted string) string {
 	return unquoted.String()
 }
 
-func stepDefaultsFromConfig(config WorkflowConfig, typeConfig *WorkflowTypeConfig) *platformv1.StepDefaults {
+func stepDefaultsFromConfig(config v1alpha1.WorkflowConfig, typeConfig *v1alpha1.WorkflowTypeConfig) *platformv1.StepDefaults {
 	namespace := config.PipelineNamespace
-	if typeConfig.pipelineNamespace() != "" {
-		namespace = typeConfig.pipelineNamespace()
+	if typeConfig != nil && typeConfig.PipelineNamespace != "" {
+		namespace = typeConfig.PipelineNamespace
 	}
 	if namespace == "" && config.ReconciliationInterval == nil {
 		return nil
@@ -230,7 +239,7 @@ func stepDefaultsFromConfig(config WorkflowConfig, typeConfig *WorkflowTypeConfi
 	}}
 }
 
-func dryRunFromConfig(dryRun *DryRunWorkflowConfig) *platformv1.DryRunConfig {
+func dryRunFromConfig(dryRun *v1alpha1.DryRunWorkflowConfig) *platformv1.DryRunConfig {
 	if dryRun == nil {
 		return nil
 	}
@@ -246,27 +255,27 @@ func pipelineDefaults(spec platformv1.ResourceSpec) platformv1.PipelineDefaults 
 
 // configFromV1 keeps only what v1alpha1 can hold: a namespace per side, and one
 // reconciliation interval and dry-run setting, taken from resource.
-func configFromV1(promise, resource platformv1.ResourceSpec) WorkflowConfig {
+func configFromV1(promise, resource platformv1.ResourceSpec) v1alpha1.WorkflowConfig {
 	promiseDefaults, resourceDefaults := pipelineDefaults(promise), pipelineDefaults(resource)
 
-	config := WorkflowConfig{ReconciliationInterval: resourceDefaults.ReconciliationInterval.DeepCopy()}
+	config := v1alpha1.WorkflowConfig{ReconciliationInterval: resourceDefaults.ReconciliationInterval.DeepCopy()}
 	if promiseDefaults.Namespace == resourceDefaults.Namespace {
 		config.PipelineNamespace = resourceDefaults.Namespace
 	} else {
 		if promiseDefaults.Namespace != "" {
-			config.Promise = &WorkflowTypeConfig{PipelineNamespace: promiseDefaults.Namespace}
+			config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: promiseDefaults.Namespace}
 		}
 		if resourceDefaults.Namespace != "" {
-			config.Resource = &WorkflowTypeConfig{PipelineNamespace: resourceDefaults.Namespace}
+			config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: resourceDefaults.Namespace}
 		}
 	}
 	if resource.DryRun != nil {
-		config.DryRun = &DryRunWorkflowConfig{Supported: resource.DryRun.Supported, PipelineNamespace: resource.DryRun.Namespace}
+		config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: resource.DryRun.Supported, PipelineNamespace: resource.DryRun.Namespace}
 	}
 	return config
 }
 
-func stepsFromWorkflows(triggers WorkflowTriggers) ([]platformv1.Step, error) {
+func stepsFromWorkflows(triggers v1alpha1.WorkflowTriggers) ([]platformv1.Step, error) {
 	var steps []platformv1.Step
 	for _, pipeline := range triggers.Configure {
 		spec, metadata, err := pipelineFromUnstructured(pipeline)
@@ -306,15 +315,15 @@ func configureStepWithoutDelete(steps []platformv1.Step, id string) *platformv1.
 	return nil
 }
 
-func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1.PipelineSpec, *platformv1.PipelineMetadata, error) {
+func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*v1alpha1.PipelineSpec, *platformv1.PipelineMetadata, error) {
 	// Checks the pipeline the same way the controllers read it.
-	if _, err := PipelinesFromUnstructured([]unstructured.Unstructured{pipeline}, logr.Discard()); err != nil {
+	if _, err := v1alpha1.PipelinesFromUnstructured([]unstructured.Unstructured{pipeline}, logr.Discard()); err != nil {
 		return nil, nil, err
 	}
 
 	// Read from the unstructured object, not the typed Pipeline, so fields that
 	// were left out stay left out.
-	spec := &platformv1.PipelineSpec{}
+	spec := &v1alpha1.PipelineSpec{}
 	if err := convertJSON(pipeline.Object["spec"], spec); err != nil {
 		return nil, nil, fmt.Errorf("pipeline %q: %w", pipeline.GetName(), err)
 	}
@@ -326,8 +335,8 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1.P
 	return spec, metadata, nil
 }
 
-func workflowsFromSteps(steps []platformv1.Step) (WorkflowTriggers, error) {
-	var triggers WorkflowTriggers
+func workflowsFromSteps(steps []platformv1.Step) (v1alpha1.WorkflowTriggers, error) {
+	var triggers v1alpha1.WorkflowTriggers
 	for _, step := range steps {
 		if step.Pipeline == nil {
 			continue
@@ -335,14 +344,14 @@ func workflowsFromSteps(steps []platformv1.Step) (WorkflowTriggers, error) {
 		if step.Pipeline.Configure != nil {
 			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure)
 			if err != nil {
-				return WorkflowTriggers{}, err
+				return v1alpha1.WorkflowTriggers{}, err
 			}
 			triggers.Configure = append(triggers.Configure, pipeline)
 		}
 		if step.Pipeline.Delete != nil {
 			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete)
 			if err != nil {
-				return WorkflowTriggers{}, err
+				return v1alpha1.WorkflowTriggers{}, err
 			}
 			triggers.Delete = append(triggers.Delete, pipeline)
 		}
@@ -350,14 +359,21 @@ func workflowsFromSteps(steps []platformv1.Step) (WorkflowTriggers, error) {
 	return triggers, nil
 }
 
-func pipelineToUnstructured(id string, metadata *platformv1.PipelineMetadata, spec *platformv1.PipelineSpec) (unstructured.Unstructured, error) {
+func pipelineToUnstructured(id string, metadata *platformv1.PipelineMetadata, spec *v1alpha1.PipelineSpec) (unstructured.Unstructured, error) {
 	specObject, err := runtime.DefaultUnstructuredConverter.ToUnstructured(spec)
 	if err != nil {
 		return unstructured.Unstructured{}, fmt.Errorf("step %q: %w", id, err)
 	}
+	// jobOptions and rbac are structs, not pointers, so they come out as {} when not set.
+	// Dropping them gives back a pipeline written without them as it was written.
+	for _, field := range []string{"jobOptions", "rbac"} {
+		if value, ok := specObject[field].(map[string]any); ok && len(value) == 0 {
+			delete(specObject, field)
+		}
+	}
 
 	pipeline := unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": GroupVersion.String(),
+		"apiVersion": v1alpha1.GroupVersion.String(),
 		"kind":       "Pipeline",
 		"metadata":   map[string]any{"name": id},
 		"spec":       specObject,

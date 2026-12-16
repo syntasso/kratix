@@ -17,8 +17,7 @@ limitations under the License.
 package v1
 
 import (
-	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
+	"github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -121,98 +120,15 @@ type PipelineStep struct {
 	// Labels and annotations Kratix adds to the pipeline's Job
 	Metadata *PipelineMetadata `json:"metadata,omitempty"`
 	// Runs when the request is created or updated
-	Configure *PipelineSpec `json:"configure,omitempty"`
+	Configure *v1alpha1.PipelineSpec `json:"configure,omitempty"`
 	// Runs when the request is deleted
-	Delete *PipelineSpec `json:"delete,omitempty"`
+	Delete *v1alpha1.PipelineSpec `json:"delete,omitempty"`
 }
 
 // PipelineMetadata holds the labels and annotations Kratix adds to a pipeline's Job
 type PipelineMetadata struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
-}
-
-// PipelineSpec defines how a pipeline runs
-type PipelineSpec struct {
-	// Containers to run, in order
-	Containers []Container `json:"containers,omitempty"`
-	// References to Secrets in the same namespace used for pulling container images
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
-	// Options for the Kubernetes Job that runs this pipeline
-	JobOptions *JobOptions `json:"jobOptions,omitempty"`
-	// Node selector labels for scheduling the pipeline Job Pod
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-	// RBAC configuration for the pipeline ServiceAccount and additional permissions
-	RBAC *RBAC `json:"rbac,omitempty"`
-	// Restart policy for the pipeline Job Pod; defaults to OnFailure
-	RestartPolicy corev1.RestartPolicy `json:"restartPolicy,omitempty"`
-	// Tolerations applied to the pipeline Job Pod for scheduling on tainted nodes
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
-	// Additional volumes to mount into pipeline containers
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Volumes []corev1.Volume `json:"volumes,omitempty"`
-}
-
-// RBAC defines the ServiceAccount and additional permissions for the pipeline
-type RBAC struct {
-	// Name of an existing ServiceAccount to use for the pipeline Job. If empty, Kratix creates one automatically
-	ServiceAccount string `json:"serviceAccount,omitempty"`
-	// Additional RBAC permissions to grant to the pipeline ServiceAccount
-	Permissions []Permission `json:"permissions,omitempty"`
-}
-
-// Permission defines an additional RBAC PolicyRule scoped to an optional namespace
-type Permission struct {
-	// Namespace in which this permission applies. Use "*" for all namespaces
-	ResourceNamespace string `json:"resourceNamespace,omitempty"`
-	rbacv1.PolicyRule `json:",inline"`
-}
-
-// JobOptions defines configuration for the Kubernetes Job that runs the pipeline
-type JobOptions struct {
-	// Number of retries before marking the pipeline Job as failed
-	BackoffLimit *int32 `json:"backoffLimit,omitempty"`
-	// Number of seconds to retain the pipeline Job after it finishes
-	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
-}
-
-// Container defines a single pipeline container
-type Container struct {
-	// Name of the container; must be unique within the pipeline
-	Name string `json:"name,omitempty"`
-	// OCI image reference for this container
-	Image string `json:"image,omitempty"`
-	// Arguments passed to the container entrypoint
-	Args []string `json:"args,omitempty"`
-	// Entrypoint command; replaces the image's default ENTRYPOINT
-	Command []string `json:"command,omitempty"`
-	// Environment variables to set in the container
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Env []corev1.EnvVar `json:"env,omitempty"`
-	// Sources from which to populate environment variables in the container
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
-	// Volumes to mount into the container's filesystem
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
-	// Policy for pulling the container image; defaults to IfNotPresent
-	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
-	// Security context for this container, overriding pod-level defaults
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
-	// CPU and memory resource requests and limits for this container
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -225,8 +141,8 @@ type Promise struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   PromiseSpec   `json:"spec,omitempty"`
-	Status PromiseStatus `json:"status,omitempty"`
+	Spec   PromiseSpec            `json:"spec,omitempty"`
+	Status v1alpha1.PromiseStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true
