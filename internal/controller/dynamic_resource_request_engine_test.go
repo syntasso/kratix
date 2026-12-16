@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,7 +53,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				}}},
 			},
 		}
-		Expect(conversion.PromiseFromV1(v1Promise, promise)).To(Succeed())
+		Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 		Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
 	}
@@ -281,3 +282,21 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 	})
 })
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
+}

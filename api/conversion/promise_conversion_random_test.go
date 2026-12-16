@@ -30,7 +30,7 @@ var _ = Describe("Promise conversion of random Promises", func() {
 			original := randomV1alpha1Spec(filler)
 
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: original}, v1Promise)).To(Succeed())
+			Expect(convertToV1(&platformv1alpha1.Promise{Spec: original}, v1Promise)).To(Succeed())
 			roundTripped, err := conversion.V1alpha1SpecFromV1(v1Promise.Spec)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -46,7 +46,7 @@ var _ = Describe("Promise conversion of random Promises", func() {
 			v1alpha1Spec, err := conversion.V1alpha1SpecFromV1(original)
 			Expect(err).NotTo(HaveOccurred())
 			roundTripped := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: v1alpha1Spec}, roundTripped)).To(Succeed())
+			Expect(convertToV1(&platformv1alpha1.Promise{Spec: v1alpha1Spec}, roundTripped)).To(Succeed())
 
 			Expect(mustJSON(roundTripped.Spec)).To(MatchJSON(mustJSON(original)), "round trip %d", i)
 		}

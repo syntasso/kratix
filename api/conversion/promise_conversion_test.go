@@ -49,7 +49,7 @@ var _ = Describe("Promise conversion", func() {
 	Describe("from v1 to v1alpha1", func() {
 		It("turns each resource configure step into a configure pipeline named after the step", func() {
 			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
+			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
 
 			Expect(v1alpha1Promise.Name).To(Equal("postgres"))
 			Expect(v1alpha1Promise.Labels).To(Equal(map[string]string{"team": "platform"}))
@@ -68,7 +68,7 @@ var _ = Describe("Promise conversion", func() {
 
 		It("keeps the whole v1 spec in an annotation", func() {
 			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
+			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
 
 			Expect(v1alpha1Promise.Annotations).To(HaveKeyWithValue(platformv1alpha1.V1SpecAnnotation, Not(BeEmpty())))
 		})
@@ -78,7 +78,7 @@ var _ = Describe("Promise conversion", func() {
 		It("gives back the v1 spec kept in the annotation", func() {
 			original := v1PromiseWithOnePipelineStep()
 			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(original, v1alpha1Promise)).To(Succeed())
+			Expect(convertFromV1(original, v1alpha1Promise)).To(Succeed())
 
 			spec, err := conversion.V1SpecFromAnnotation(v1alpha1Promise)
 			Expect(err).NotTo(HaveOccurred())
@@ -95,10 +95,10 @@ var _ = Describe("Promise conversion", func() {
 		It("gives back the v1 Promise it was converted from, without the annotation", func() {
 			original := v1PromiseWithOnePipelineStep()
 			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(original, v1alpha1Promise)).To(Succeed())
+			Expect(convertFromV1(original, v1alpha1Promise)).To(Succeed())
 
 			roundTripped := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(v1alpha1Promise, roundTripped)).To(Succeed())
+			Expect(convertToV1(v1alpha1Promise, roundTripped)).To(Succeed())
 
 			Expect(roundTripped.ObjectMeta).To(Equal(original.ObjectMeta))
 			Expect(roundTripped.Spec).To(Equal(original.Spec))
@@ -124,7 +124,7 @@ var _ = Describe("Promise conversion", func() {
 			}
 
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(v1alpha1Promise, v1Promise)).To(Succeed())
+			Expect(convertToV1(v1alpha1Promise, v1Promise)).To(Succeed())
 
 			Expect(v1Promise.Name).To(Equal("app"))
 			Expect(v1Promise.Spec.API).To(Equal(promiseAPI))
@@ -140,11 +140,11 @@ var _ = Describe("Promise conversion", func() {
 
 		It("falls back to the v1alpha1 fields when the annotation can't be read", func() {
 			v1alpha1Promise := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
+			Expect(convertFromV1(v1PromiseWithOnePipelineStep(), v1alpha1Promise)).To(Succeed())
 			v1alpha1Promise.Annotations[platformv1alpha1.V1SpecAnnotation] = "edited by hand"
 
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(v1alpha1Promise, v1Promise)).To(Succeed())
+			Expect(convertToV1(v1alpha1Promise, v1Promise)).To(Succeed())
 
 			Expect(v1Promise.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
 			Expect(v1Promise.Spec).To(Equal(v1PromiseWithOnePipelineStep().Spec))
@@ -178,7 +178,7 @@ var _ = Describe("Promise conversion", func() {
 		toV1 := func(spec platformv1alpha1.PromiseSpec) platformv1.PromiseSpec {
 			GinkgoHelper()
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: spec}, v1Promise)).To(Succeed())
+			Expect(convertToV1(&platformv1alpha1.Promise{Spec: spec}, v1Promise)).To(Succeed())
 			return v1Promise.Spec
 		}
 
@@ -352,7 +352,7 @@ var _ = Describe("Promise conversion", func() {
 				bad := pipeline("a", nil, "a")
 				bad.Object["spec"].(map[string]any)["unknownField"] = true
 
-				err := conversion.PromiseToV1(&platformv1alpha1.Promise{Spec: platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{
+				err := convertToV1(&platformv1alpha1.Promise{Spec: platformv1alpha1.PromiseSpec{Workflows: platformv1alpha1.Workflows{
 					Resource: platformv1alpha1.WorkflowTriggers{Configure: []unstructured.Unstructured{bad}},
 				}}}, &platformv1.Promise{})
 				Expect(err).To(MatchError(ContainSubstring("unknownField")))
@@ -446,12 +446,12 @@ var _ = Describe("Promise conversion", func() {
 			}
 
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(&platformv1alpha1.Promise{Status: status}, v1Promise)).To(Succeed())
+			Expect(convertToV1(&platformv1alpha1.Promise{Status: status}, v1Promise)).To(Succeed())
 			Expect(v1Promise.Status.Kratix.Workflows["configure"].Pipelines[0].Name).To(Equal("install"))
 			Expect(v1Promise.Status.Custom).To(HaveKeyWithValue("endpoint", apiextensionsv1.JSON{Raw: []byte(`"db.acme.org"`)}))
 
 			back := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1Promise, back)).To(Succeed())
+			Expect(convertFromV1(v1Promise, back)).To(Succeed())
 			wantJSON, err := json.Marshal(&status)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(json.Marshal(&back.Status)).To(MatchJSON(wantJSON))
@@ -466,12 +466,12 @@ var _ = Describe("Promise conversion", func() {
 			}}
 
 			stored := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1Promise, stored)).To(Succeed())
+			Expect(convertFromV1(v1Promise, stored)).To(Succeed())
 			Expect(stored.Spec).To(Equal(fromV1(v1Promise.Spec)))
 			Expect(stored.Spec.Workflows.Resource.Delete).To(HaveLen(1))
 
 			readBack := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(stored, readBack)).To(Succeed())
+			Expect(convertToV1(stored, readBack)).To(Succeed())
 			Expect(readBack.Spec).To(Equal(v1Promise.Spec))
 		})
 	})

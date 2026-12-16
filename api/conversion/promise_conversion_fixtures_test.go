@@ -15,7 +15,6 @@ import (
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,9 +45,9 @@ var _ = Describe("Promise conversion of every v1alpha1 Promise in the repo", fun
 			original := p.promise.DeepCopy()
 
 			v1Promise := &platformv1.Promise{}
-			Expect(conversion.PromiseToV1(original, v1Promise)).To(Succeed())
+			Expect(convertToV1(original, v1Promise)).To(Succeed())
 			roundTripped := &platformv1alpha1.Promise{}
-			Expect(conversion.PromiseFromV1(v1Promise, roundTripped)).To(Succeed())
+			Expect(convertFromV1(v1Promise, roundTripped)).To(Succeed())
 
 			expectSameBehaviour(p.promise, roundTripped)
 		},

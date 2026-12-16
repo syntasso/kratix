@@ -29,16 +29,16 @@ func NewPromiseConverter() func(*runtime.Scheme) (webhookconversion.Converter, e
 	return webhookconversion.NewHubSpokeConverter(&platformv1.Promise{},
 		webhookconversion.NewSpokeConverter(&v1alpha1.Promise{},
 			func(_ context.Context, src *platformv1.Promise, dst *v1alpha1.Promise) error {
-				return PromiseFromV1(src, dst)
+				return promiseFromV1(src, dst)
 			},
 			func(_ context.Context, src *v1alpha1.Promise, dst *platformv1.Promise) error {
-				return PromiseToV1(src, dst)
+				return promiseToV1(src, dst)
 			},
 		),
 	)
 }
 
-func PromiseToV1(src *v1alpha1.Promise, dst *platformv1.Promise) error {
+func promiseToV1(src *v1alpha1.Promise, dst *platformv1.Promise) error {
 	spec, err := v1SpecOf(src)
 	if err != nil {
 		return err
@@ -51,8 +51,8 @@ func PromiseToV1(src *v1alpha1.Promise, dst *platformv1.Promise) error {
 	return nil
 }
 
-// PromiseFromV1 also keeps the whole v1 spec in an annotation, as v1alpha1 cannot hold all of it.
-func PromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+// promiseFromV1 also keeps the whole v1 spec in an annotation, as v1alpha1 cannot hold all of it.
+func promiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
 	encodedV1Spec, err := encodeV1Spec(src.Spec)
 	if err != nil {
 		return err

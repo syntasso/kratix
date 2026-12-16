@@ -602,7 +602,7 @@ resource:
 			Expect(yaml.UnmarshalStrict([]byte(specYAML), &v1Promise.Spec)).To(Succeed())
 			v1Promise.Spec.API = RawExtension(newCRD)
 			promise := &v1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}}
-			Expect(conversion.PromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 			return promise
 		}
 
@@ -932,4 +932,22 @@ func setPipeline(promise *v1alpha1.Promise, pipeline v1alpha1.Pipeline) {
 	unstructuredPipeline.SetAPIVersion("platform.kratix.io/v1alpha1")
 	unstructuredPipeline.SetKind("Pipeline")
 	promise.Spec.Workflows.Resource.Configure = []unstructured.Unstructured{unstructuredPipeline}
+}
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
 }

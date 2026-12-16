@@ -1,6 +1,8 @@
 package steps_test
 
 import (
+	"context"
+
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -39,8 +41,26 @@ func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 
 func storedPromise(steps ...platformv1.Step) *v1alpha1.Promise {
 	promise := &v1alpha1.Promise{}
-	Expect(conversion.PromiseFromV1(v1Promise(steps...), promise)).To(Succeed())
+	Expect(convertPromiseFromV1(v1Promise(steps...), promise)).To(Succeed())
 	return promise
+}
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
 }
 
 func request(name string, spec map[string]any) *unstructured.Unstructured {
