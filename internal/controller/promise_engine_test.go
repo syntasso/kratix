@@ -7,7 +7,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -20,8 +22,9 @@ import (
 
 var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), func() {
 	const (
-		stepID    = "setup"
-		stepImage = "ghcr.io/syntasso/setup:v1"
+		stepID      = "setup"
+		stepImage   = "ghcr.io/syntasso/setup:v1"
+		deleteImage = "ghcr.io/syntasso/teardown:v1"
 	)
 
 	var workflowReconcileCalled bool
@@ -62,13 +65,29 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		return jobs.Items
 	}
 
-	finishJob := func(conditionType batchv1.JobConditionType) {
+	jobsFor := func(action platformv1alpha1.Action) []batchv1.Job {
 		GinkgoHelper()
-		jobs := stepJobs()
+		var found []batchv1.Job
+		for _, job := range stepJobs() {
+			if job.Labels[platformv1alpha1.WorkflowActionLabel] == string(action) {
+				found = append(found, job)
+			}
+		}
+		return found
+	}
+
+	finishJobFor := func(action platformv1alpha1.Action, conditionType batchv1.JobConditionType) {
+		GinkgoHelper()
+		jobs := jobsFor(action)
 		Expect(jobs).To(HaveLen(1))
 		job := jobs[0]
 		job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: conditionType, Status: corev1.ConditionTrue})
 		Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+	}
+
+	finishJob := func(conditionType batchv1.JobConditionType) {
+		GinkgoHelper()
+		finishJobFor(platformv1alpha1.WorkflowActionConfigure, conditionType)
 	}
 
 	reconcile := func() {
@@ -80,8 +99,26 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 	}
 
+	reconcileDeleting := func() {
+		GinkgoHelper()
+		_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{errorBudget: 5})
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	createRequestOf := func(name, promiseName string) *unstructured.Unstructured {
+		GinkgoHelper()
+		request := &unstructured.Unstructured{}
+		request.SetGroupVersionKind(schema.GroupVersionKind{Group: promiseGroup, Version: "v1alpha1", Kind: "redis"})
+		request.SetName(name)
+		request.SetNamespace("default")
+		request.SetLabels(map[string]string{platformv1alpha1.PromiseNameLabel: promiseName})
+		Expect(fakeK8sClient.Create(ctx, request)).To(Succeed())
+		return request
+	}
+
 	BeforeEach(func() {
 		setUpPromiseReconciler()
+		reconciler.APIReader = fakeK8sClient
 		promise = createPromise(promisePath)
 
 		workflowReconcileCalled = false
@@ -165,6 +202,76 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 
 		It("runs only the pipeline step as a Job", func() {
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
+		})
+	})
+
+	When("a Promise with a delete step is deleted", func() {
+		BeforeEach(func() {
+			step := setupStep()
+			step.Pipeline.Delete = &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "main", Image: deleteImage}},
+			}
+			writePromiseAsV1(step)
+			reconcile()
+			finishJob(batchv1.JobComplete)
+			reconcile()
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeTrue())
+
+			Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+			reconcileDeleting()
+		})
+
+		It("runs the delete step first, and keeps the Promise and its CRD while it runs", func() {
+			Expect(jobsFor(platformv1alpha1.WorkflowActionDelete)).To(ConsistOf(SatisfyAll(
+				HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID)),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.WorkflowTypeLabel, string(platformv1alpha1.WorkflowTypePromise))),
+				HaveField("Spec.Template.Spec.InitContainers", ContainElement(HaveField("Image", deleteImage))),
+			)))
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+			Expect(apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.DeleteWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", resourceutil.PipelinesInProgressReason),
+			))
+			_, err := fakeApiExtensionsClient.CustomResourceDefinitions().Get(ctx, expectedCRDName, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("is gone, with its CRD and Jobs, once the delete step has finished", func() {
+			finishJobFor(platformv1alpha1.WorkflowActionDelete, batchv1.JobComplete)
+			reconcileDeleting()
+
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(MatchError(ContainSubstring("not found")))
+			_, err := fakeApiExtensionsClient.CustomResourceDefinitions().Get(ctx, expectedCRDName, metav1.GetOptions{})
+			Expect(err).To(MatchError(ContainSubstring("not found")))
+			Expect(stepJobs()).To(BeEmpty())
+		})
+
+		It("stays while the delete step has failed", func() {
+			finishJobFor(platformv1alpha1.WorkflowActionDelete, batchv1.JobFailed)
+			reconcileDeleting()
+
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+			Expect(apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.DeleteWorkflowCompletedCondition)).To(
+				HaveField("Reason", resourceutil.DeleteWorkflowCompletedFailedReason))
+		})
+	})
+
+	When("the Promise is deleted and another Promise has requests of the same kind", func() {
+		It("deletes only its own requests", func() {
+			writePromiseAsV1(setupStep())
+			reconcile()
+			finishJob(batchv1.JobComplete)
+			reconcile()
+
+			own := createRequestOf("own", promise.GetName())
+			other := createRequestOf("other", "other-redis")
+
+			Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+			reconcileDeleting()
+
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(MatchError(ContainSubstring("not found")))
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(own), own)).To(MatchError(ContainSubstring("not found")))
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(other), other)).To(Succeed())
 		})
 	})
 })

@@ -1761,6 +1761,15 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *platformv1alpha1.Prom
 			return *result, err
 		}
 
+		if isWrittenAsV1(promise) {
+			finished, err := r.runPromiseDeleteSteps(o, promise)
+			if err != nil || !finished {
+				return ctrl.Result{}, err
+			}
+			controllerutil.RemoveFinalizer(promise, runDeleteWorkflowsFinalizer)
+			return ctrl.Result{}, r.Client.Update(o.ctx, promise)
+		}
+
 		if handled, result, err := r.handleSuspendedDeleteWorkflow(o, promise); handled {
 			return result, err
 		}
@@ -1993,7 +2002,16 @@ func (r *PromiseReconciler) deleteResourceRequests(o opts, promise *platformv1al
 
 	requestList := &unstructured.UnstructuredList{}
 	requestList.SetGroupVersionKind(*rrGVK)
-	if err := o.client.List(o.ctx, requestList); err != nil {
+	if isWrittenAsV1(promise) {
+		// Another Promise can share the kind, and its CRD may be gone, which a cached List would wait on forever.
+		err = r.APIReader.List(o.ctx, requestList, client.MatchingLabels{platformv1alpha1.PromiseNameLabel: promise.GetName()})
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			err = nil
+		}
+	} else {
+		err = o.client.List(o.ctx, requestList)
+	}
+	if err != nil {
 		return err
 	}
 

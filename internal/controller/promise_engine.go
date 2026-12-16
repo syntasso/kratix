@@ -22,7 +22,7 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	jobs, err := r.promiseStepJobs(o, promise)
+	jobs, err := promiseStepJobs(o, r.Client, promise)
 	if err != nil {
 		return false, err
 	}
@@ -41,9 +41,9 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 	return !allStepsSucceeded(decision.Steps), nil
 }
 
-func (r *PromiseReconciler) promiseStepJobs(o opts, promise *platformv1alpha1.Promise) ([]batchv1.Job, error) {
+func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Promise) ([]batchv1.Job, error) {
 	jobs := &batchv1.JobList{}
-	if err := r.Client.List(o.ctx, jobs,
+	if err := reader.List(o.ctx, jobs,
 		client.InNamespace(promise.PromiseWorkflowNamespace()),
 		client.MatchingLabels{
 			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
@@ -72,4 +72,43 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, decision steps.Dec
 		changed = true
 	}
 	return changed
+}
+
+// runPromiseDeleteSteps reports whether every delete step of the Promise has succeeded. A failed
+// delete step holds the Promise until its finalizer is removed.
+func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
+	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
+	if err != nil {
+		return false, err
+	}
+
+	jobs, err := promiseStepJobs(o, r.APIReader, promise)
+	if err != nil {
+		return false, err
+	}
+
+	usPromise, err := promise.ToUnstructured()
+	if err != nil {
+		return false, err
+	}
+	decision, err := steps.DecideDelete(graph, usPromise, steps.Seen{Jobs: jobs}, time.Now())
+	if err != nil {
+		return false, err
+	}
+	if len(decision.Steps) == 0 {
+		return true, nil
+	}
+	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
+		return false, err
+	}
+
+	changed := !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, decision.Steps)
+	promise.Status.Kratix.Steps = decision.Steps
+	if updateConditionOnPromise(promise, deleteWorkflowCompletedCondition(decision.Steps)) {
+		changed = true
+	}
+	if changed {
+		return false, r.Client.Status().Update(o.ctx, promise)
+	}
+	return allStepsSucceeded(decision.Steps), nil
 }
