@@ -26,6 +26,10 @@ type StepStatus struct {
 	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
 }
 
+func (s StepStatus) hasFinished() bool {
+	return s.Phase == PhaseSucceeded || s.Phase == PhaseFailed
+}
+
 // ReadStatus returns the request's status.kratix.steps.
 func ReadStatus(request *unstructured.Unstructured) ([]StepStatus, error) {
 	raw, found, err := unstructured.NestedFieldNoCopy(request.Object, "status", "kratix", "steps")

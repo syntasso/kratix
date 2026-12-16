@@ -25,7 +25,7 @@ type Decision struct {
 // step, changes; older Jobs of the step are left in place. A step that finished for the current input is not
 // run again, even if its Job is gone.
 func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
-	previous, err := ReadStatus(request)
+	lastObservedStepStatuses, err := ReadStatus(request)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -38,15 +38,15 @@ func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time
 		}
 		name := jobName(request.GetName(), step.ID, hash)
 
-		last, hasLast := entryFor(previous, step.ID, hash)
-		if hasLast && (last.Phase == PhaseSucceeded || last.Phase == PhaseFailed) {
-			decision.Steps = append(decision.Steps, last)
+		lastObservedStepStatus := findStepStatusWithHash(lastObservedStepStatuses, step.ID, hash)
+		if lastObservedStepStatus != nil && lastObservedStepStatus.hasFinished() {
+			decision.Steps = append(decision.Steps, *lastObservedStepStatus)
 			continue
 		}
 
-		entry := StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: PhaseRunning}
-		if job, ok := jobSeen(seen, name); ok {
-			entry.Phase, entry.Message = jobPhase(job)
+		stepStatus := StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: PhaseRunning}
+		if job := findJobNamed(seen, name); job != nil {
+			stepStatus.Phase, stepStatus.Message = jobPhase(*job)
 		} else {
 			resources, err := pipelineResources(graph, step, request)
 			if err != nil {
@@ -59,31 +59,31 @@ func Decide(graph Graph, request *unstructured.Unstructured, seen Seen, now time
 			decision.Objects = append(decision.Objects, job)
 		}
 
-		entry.LastTransitionTime = metav1.NewTime(now)
-		if hasLast && last.Phase == entry.Phase {
-			entry.LastTransitionTime = last.LastTransitionTime
+		stepStatus.LastTransitionTime = metav1.NewTime(now)
+		if lastObservedStepStatus != nil && lastObservedStepStatus.Phase == stepStatus.Phase {
+			stepStatus.LastTransitionTime = lastObservedStepStatus.LastTransitionTime
 		}
-		decision.Steps = append(decision.Steps, entry)
+		decision.Steps = append(decision.Steps, stepStatus)
 	}
 	return decision, nil
 }
 
-func entryFor(entries []StepStatus, id, hash string) (StepStatus, bool) {
-	for _, entry := range entries {
-		if entry.ID == id && entry.Hash == hash {
-			return entry, true
+func findStepStatusWithHash(stepStatuses []StepStatus, stepID, hash string) *StepStatus {
+	for i := range stepStatuses {
+		if stepStatuses[i].ID == stepID && stepStatuses[i].Hash == hash {
+			return &stepStatuses[i]
 		}
 	}
-	return StepStatus{}, false
+	return nil
 }
 
-func jobSeen(seen Seen, name string) (batchv1.Job, bool) {
-	for _, job := range seen.Jobs {
-		if job.Name == name {
-			return job, true
+func findJobNamed(seen Seen, name string) *batchv1.Job {
+	for i := range seen.Jobs {
+		if seen.Jobs[i].Name == name {
+			return &seen.Jobs[i]
 		}
 	}
-	return batchv1.Job{}, false
+	return nil
 }
 
 func jobPhase(job batchv1.Job) (Phase, string) {
