@@ -17,7 +17,7 @@ limitations under the License.
 package v1
 
 import (
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -120,9 +120,9 @@ type PipelineStep struct {
 	// Labels and annotations Kratix adds to the pipeline's Job
 	Metadata *PipelineMetadata `json:"metadata,omitempty"`
 	// Runs when the request is created or updated
-	Configure *v1alpha1.PipelineSpec `json:"configure,omitempty"`
+	Configure *platformv1alpha1.PipelineSpec `json:"configure,omitempty"`
 	// Runs when the request is deleted
-	Delete *v1alpha1.PipelineSpec `json:"delete,omitempty"`
+	Delete *platformv1alpha1.PipelineSpec `json:"delete,omitempty"`
 }
 
 // PipelineMetadata holds the labels and annotations Kratix adds to a pipeline's Job
@@ -141,8 +141,8 @@ type Promise struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   PromiseSpec            `json:"spec,omitempty"`
-	Status v1alpha1.PromiseStatus `json:"status,omitempty"`
+	Spec   PromiseSpec                    `json:"spec,omitempty"`
+	Status platformv1alpha1.PromiseStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/steps"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -51,8 +51,8 @@ var _ = Describe("Decide", func() {
 			Expect(job.Name).To(MatchRegexp(`^my-db-db-[0-9a-f]{10}$`))
 			Expect(job.Namespace).To(Equal("default"))
 			Expect(job.Labels).To(HaveKeyWithValue(steps.StepLabel, "db"))
-			Expect(job.Labels).To(HaveKeyWithValue(v1alpha1.PromiseNameLabel, "database"))
-			Expect(job.Labels).To(HaveKeyWithValue(v1alpha1.ResourceNameLabel, "my-db"))
+			Expect(job.Labels).To(HaveKeyWithValue(platformv1alpha1.PromiseNameLabel, "database"))
+			Expect(job.Labels).To(HaveKeyWithValue(platformv1alpha1.ResourceNameLabel, "my-db"))
 			Expect(job.OwnerReferences).To(ContainElement(HaveField("UID", BeEquivalentTo("request-uid"))))
 
 			var initImages []string

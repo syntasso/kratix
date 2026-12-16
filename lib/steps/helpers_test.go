@@ -6,7 +6,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -22,8 +22,8 @@ func dbStep(image string) platformv1.Step {
 	return platformv1.Step{
 		ID: "db",
 		Pipeline: &platformv1.PipelineStep{
-			Configure: &v1alpha1.PipelineSpec{
-				Containers: []v1alpha1.Container{{Name: "provision", Image: image}},
+			Configure: &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "provision", Image: image}},
 			},
 		},
 	}
@@ -39,15 +39,15 @@ func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 	}
 }
 
-func storedPromise(steps ...platformv1.Step) *v1alpha1.Promise {
-	promise := &v1alpha1.Promise{}
+func storedPromise(steps ...platformv1.Step) *platformv1alpha1.Promise {
+	promise := &platformv1alpha1.Promise{}
 	Expect(convertPromiseFromV1(v1Promise(steps...), promise)).To(Succeed())
 	return promise
 }
 
-func convertPromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error {
+func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
 	promiseScheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(promiseScheme); err != nil {
+	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {
 		return err
 	}
 	if err := platformv1.AddToScheme(promiseScheme); err != nil {
@@ -59,7 +59,7 @@ func convertPromiseFromV1(src *platformv1.Promise, dst *v1alpha1.Promise) error 
 	}
 	src = src.DeepCopy()
 	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
-	dst.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
 	return converter.ConvertObject(context.Background(), src, dst)
 }
 

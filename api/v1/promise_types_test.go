@@ -8,7 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,7 +46,7 @@ var _ = Describe("Promise", func() {
 
 		step := promise.Spec.Resource.Steps[0]
 		Expect(step.ID).To(Equal("db"))
-		Expect(step.Pipeline.Configure.Containers).To(ConsistOf(v1alpha1.Container{
+		Expect(step.Pipeline.Configure.Containers).To(ConsistOf(platformv1alpha1.Container{
 			Name:  "provision",
 			Image: "ghcr.io/acme/pg-provision:1.4",
 		}))

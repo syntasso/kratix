@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	webhookconversion "sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
@@ -23,22 +23,22 @@ var _ = Describe("Promise conversion", func() {
 		converter = newConverter()
 	})
 
-	toV1 := func(promise *v1alpha1.Promise) (*platformv1.Promise, error) {
+	toV1 := func(promise *platformv1alpha1.Promise) (*platformv1.Promise, error) {
 		promise = promise.DeepCopy()
-		promise.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}
+		promise.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
 		v1Promise := &platformv1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}}
 		return v1Promise, converter.ConvertObject(context.Background(), promise, v1Promise)
 	}
 
-	toV1alpha1 := func(promise *platformv1.Promise) (*v1alpha1.Promise, error) {
+	toV1alpha1 := func(promise *platformv1.Promise) (*platformv1alpha1.Promise, error) {
 		promise = promise.DeepCopy()
 		promise.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
-		stored := &v1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}}
+		stored := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
 		return stored, converter.ConvertObject(context.Background(), promise, stored)
 	}
 
 	It("converts a v1alpha1 Promise using every field to v1", func() {
-		v1Promise, err := toV1(readExample[v1alpha1.Promise]("promise-v1alpha1.yaml"))
+		v1Promise, err := toV1(readExample[platformv1alpha1.Promise]("promise-v1alpha1.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(v1Promise).To(Equal(readExample[platformv1.Promise]("promise-v1.yaml")))
 	})
@@ -47,14 +47,14 @@ var _ = Describe("Promise conversion", func() {
 		stored, err := toV1alpha1(readExample[platformv1.Promise]("promise-v1.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(stored.Annotations).To(HaveKeyWithValue(v1alpha1.V1SpecAnnotation, Not(BeEmpty())))
-		delete(stored.Annotations, v1alpha1.V1SpecAnnotation)
-		Expect(stored).To(Equal(readExample[v1alpha1.Promise]("promise-v1alpha1.yaml")))
+		Expect(stored.Annotations).To(HaveKeyWithValue(platformv1alpha1.V1SpecAnnotation, Not(BeEmpty())))
+		delete(stored.Annotations, platformv1alpha1.V1SpecAnnotation)
+		Expect(stored).To(Equal(readExample[platformv1alpha1.Promise]("promise-v1alpha1.yaml")))
 	})
 
 	DescribeTable("converts what v1 can't hold exactly to the closest v1",
 		func(example string) {
-			v1Promise, err := toV1(readExample[v1alpha1.Promise](example + "-v1alpha1.yaml"))
+			v1Promise, err := toV1(readExample[platformv1alpha1.Promise](example + "-v1alpha1.yaml"))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(v1Promise).To(Equal(readExample[platformv1.Promise](example + "-v1.yaml")))
 		},
@@ -89,18 +89,18 @@ var _ = Describe("Promise conversion", func() {
 			readBack, err := toV1(stored)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(readBack.Annotations).NotTo(HaveKey(v1alpha1.V1SpecAnnotation))
+			Expect(readBack.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
 			Expect(readBack.Spec).To(Equal(written.Spec))
 		})
 
 		It("reads back from the v1alpha1 fields when the annotation can't be read", func() {
 			stored, err := toV1alpha1(written)
 			Expect(err).NotTo(HaveOccurred())
-			stored.Annotations[v1alpha1.V1SpecAnnotation] = "edited by hand"
+			stored.Annotations[platformv1alpha1.V1SpecAnnotation] = "edited by hand"
 			readBack, err := toV1(stored)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(readBack.Annotations).NotTo(HaveKey(v1alpha1.V1SpecAnnotation))
+			Expect(readBack.Annotations).NotTo(HaveKey(platformv1alpha1.V1SpecAnnotation))
 			Expect(readBack.Spec.Resource.Steps).To(Equal([]platformv1.Step{written.Spec.Resource.Steps[1], written.Spec.Resource.Steps[0]}))
 		})
 
@@ -112,19 +112,19 @@ var _ = Describe("Promise conversion", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(spec).To(Equal(written.Spec))
 
-			_, err = conversion.V1SpecFromAnnotation(&v1alpha1.Promise{})
-			Expect(err).To(MatchError(ContainSubstring(v1alpha1.V1SpecAnnotation)))
+			_, err = conversion.V1SpecFromAnnotation(&platformv1alpha1.Promise{})
+			Expect(err).To(MatchError(ContainSubstring(platformv1alpha1.V1SpecAnnotation)))
 		})
 	})
 
 	It("gives back the v1alpha1 Promise after a round trip through v1", func() {
-		original := readExample[v1alpha1.Promise]("promise-v1alpha1.yaml")
+		original := readExample[platformv1alpha1.Promise]("promise-v1alpha1.yaml")
 		v1Promise, err := toV1(original)
 		Expect(err).NotTo(HaveOccurred())
 		roundTripped, err := toV1alpha1(v1Promise)
 		Expect(err).NotTo(HaveOccurred())
 
-		delete(roundTripped.Annotations, v1alpha1.V1SpecAnnotation)
+		delete(roundTripped.Annotations, platformv1alpha1.V1SpecAnnotation)
 		Expect(roundTripped).To(Equal(original))
 	})
 
@@ -133,7 +133,7 @@ var _ = Describe("Promise conversion", func() {
 		stored, err := toV1alpha1(original)
 		Expect(err).NotTo(HaveOccurred())
 		// Without the annotation, v1 is worked out from the v1alpha1 fields alone.
-		delete(stored.Annotations, v1alpha1.V1SpecAnnotation)
+		delete(stored.Annotations, platformv1alpha1.V1SpecAnnotation)
 		roundTripped, err := toV1(stored)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -153,7 +153,7 @@ var _ = Describe("NewPromiseConverter", func() {
 				Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("provision")},
 			}}}},
 		}
-		stored := &v1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}}
+		stored := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
 		Expect(converter.ConvertObject(context.Background(), v1Promise, stored)).To(Succeed())
 		Expect(stored.Spec.Workflows.Resource.Configure).To(HaveLen(1))
 
@@ -166,7 +166,7 @@ var _ = Describe("NewPromiseConverter", func() {
 func newConverter() webhookconversion.Converter {
 	GinkgoHelper()
 	scheme := runtime.NewScheme()
-	Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(platformv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(platformv1.AddToScheme(scheme)).To(Succeed())
 	converter, err := conversion.NewPromiseConverter()(scheme)
 	Expect(err).NotTo(HaveOccurred())
@@ -182,6 +182,6 @@ func readExample[T any](name string) *T {
 	return object
 }
 
-func pipelineSpec(containerName string) *v1alpha1.PipelineSpec {
-	return &v1alpha1.PipelineSpec{Containers: []v1alpha1.Container{{Name: containerName, Image: "ghcr.io/acme/" + containerName + ":1.0"}}}
+func pipelineSpec(containerName string) *platformv1alpha1.PipelineSpec {
+	return &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: containerName, Image: "ghcr.io/acme/" + containerName + ":1.0"}}}
 }
