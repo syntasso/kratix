@@ -3,6 +3,7 @@ package controller_test
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -223,6 +224,43 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 			ready := apimeta.FindStatusCondition(promise.Status.Conditions, "Ready")
 			Expect(ready).NotTo(BeNil())
 			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+		})
+	})
+
+	Describe("the request CRD's status.kratix", func() {
+		kratixStatusSchema := func() apiextensionsv1.JSONSchemaProps {
+			_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+				funcs: []func(client.Object) error{autoMarkCRDAsEstablished},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			crd, err := fakeApiExtensionsClient.CustomResourceDefinitions().Get(ctx, expectedCRDName, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			return crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["kratix"]
+		}
+
+		It("has steps when the Promise has a v1 spec", func() {
+			promise = createPromise(promisePath)
+			promise.SetAnnotations(map[string]string{v1alpha1.V1SpecAnnotation: "spec"})
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+
+			steps, ok := kratixStatusSchema().Properties["steps"]
+			Expect(ok).To(BeTrue())
+			Expect(steps.Type).To(Equal("array"))
+			Expect(steps.Items).NotTo(BeNil())
+			Expect(steps.Items.Schema).NotTo(BeNil())
+			Expect(steps.Items.Schema.Type).To(Equal("object"))
+			Expect(steps.Items.Schema.Properties).To(SatisfyAll(
+				HaveKey("id"), HaveKey("hash"), HaveKey("job"),
+				HaveKey("phase"), HaveKey("message"), HaveKey("lastTransitionTime"),
+			))
+		})
+
+		It("has no steps when the Promise has no v1 spec", func() {
+			promise = createPromise(promisePath)
+
+			kratix := kratixStatusSchema()
+			Expect(kratix.Properties).To(HaveKey("workflows"))
+			Expect(kratix.Properties).NotTo(HaveKey("steps"))
 		})
 	})
 })

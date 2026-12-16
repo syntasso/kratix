@@ -1,6 +1,7 @@
 package system_test
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"time"
@@ -8,6 +9,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/test/kubeutils"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -25,6 +28,26 @@ func oneStepJobNames() []string {
 			",kratix.io/resource-name="+oneStepRequestName+
 			",kratix.io/step="+oneStepStepID,
 		"-o=jsonpath={.items[*].metadata.name}"))
+}
+
+type oneStepRequestStatus struct {
+	Status struct {
+		Conditions []metav1.Condition `json:"conditions"`
+		Kratix     struct {
+			Steps []struct {
+				ID    string `json:"id"`
+				Job   string `json:"job"`
+				Phase string `json:"phase"`
+			} `json:"steps"`
+		} `json:"kratix"`
+	} `json:"status"`
+}
+
+func oneStepRequest(g Gomega) oneStepRequestStatus {
+	output := platform.KubectlG(g, "get", oneStepRequestKind, oneStepRequestName, "--namespace=default", "-o=json")
+	var request oneStepRequestStatus
+	g.Expect(json.Unmarshal([]byte(output), &request)).To(Succeed())
+	return request
 }
 
 func oneStepWorkNames() []string {
@@ -57,7 +80,6 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 		platform.EventuallyKubectl("apply", "-f", filepath.Join(oneStepAssetsPath, "request.yaml"))
 	})
 
-	// Ready and status.kratix.steps are checked once the request reports its step status.
 	It("runs the step as a Job named after the request and the step", func() {
 		Eventually(oneStepJobNames).Should(ConsistOf(HavePrefix(oneStepRequestName + "-" + oneStepStepID + "-")))
 
@@ -65,6 +87,19 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 			return platform.Kubectl("get", "job", oneStepJobNames()[0], "--namespace=default",
 				"-o=jsonpath={.status.succeeded}")
 		}).Should(Equal("1"))
+	})
+
+	It("becomes Ready and reports the step as succeeded", func() {
+		Eventually(func(g Gomega) {
+			request := oneStepRequest(g)
+			g.Expect(meta.FindStatusCondition(request.Status.Conditions, "Ready")).
+				To(HaveField("Status", metav1.ConditionTrue))
+			g.Expect(request.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("ID", oneStepStepID),
+				HaveField("Phase", "Succeeded"),
+				HaveField("Job", HavePrefix(oneStepRequestName+"-"+oneStepStepID+"-")),
+			)))
+		}).Should(Succeed())
 	})
 
 	It("creates the request's Work", func() {

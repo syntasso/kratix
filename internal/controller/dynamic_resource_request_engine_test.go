@@ -1,20 +1,26 @@
 package controller_test
 
 import (
+	"time"
+
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 	"github.com/syntasso/kratix/lib/workflow"
 )
@@ -26,9 +32,9 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 	)
 
 	var (
-		reconciler             *controller.DynamicResourceRequestController
-		resReq                 *unstructured.Unstructured
-		oldPathReconcileCalled bool
+		reconciler              *controller.DynamicResourceRequestController
+		resReq                  *unstructured.Unstructured
+		workflowReconcileCalled bool
 	)
 
 	writePromiseAsV1 := func() {
@@ -63,14 +69,45 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		Expect(err).NotTo(HaveOccurred())
 	}
 
+	finishJob := func(conditionType batchv1.JobConditionType, message string) {
+		GinkgoHelper()
+		jobs := stepJobs()
+		Expect(jobs).To(HaveLen(1))
+		job := jobs[0]
+		job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{
+			Type:    conditionType,
+			Status:  corev1.ConditionTrue,
+			Message: message,
+		})
+		Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+	}
+
+	latestRequest := func() *unstructured.Unstructured {
+		GinkgoHelper()
+		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(Succeed())
+		return resReq
+	}
+
+	stepStatuses := func() []any {
+		GinkgoHelper()
+		entries, _, err := unstructured.NestedSlice(latestRequest().Object, "status", "kratix", "steps")
+		Expect(err).NotTo(HaveOccurred())
+		return entries
+	}
+
+	condition := func(conditionType string) *metav1.Condition {
+		GinkgoHelper()
+		return resourceutil.GetCondition(latestRequest(), conditionType)
+	}
+
 	BeforeEach(func() {
 		ctx = context.Background()
 		promise = createPromise(promisePath)
 		l = ctrl.Log.WithName("controllers").WithName("dynamic")
 
-		oldPathReconcileCalled = false
+		workflowReconcileCalled = false
 		controller.SetReconcileConfigureWorkflow(func(workflow.Opts) (bool, error) {
-			oldPathReconcileCalled = true
+			workflowReconcileCalled = true
 			return false, nil
 		})
 	})
@@ -92,7 +129,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(job.Labels).To(HaveKeyWithValue(steps.StepLabel, stepID))
 			Expect(job.Name).To(HavePrefix(resReq.GetName() + "-" + stepID + "-"))
 			Expect(job.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Image", stepImage)))
-			Expect(oldPathReconcileCalled).To(BeFalse())
+			Expect(workflowReconcileCalled).To(BeFalse())
 		})
 
 		It("does not create a second Job when reconciled again", func() {
@@ -100,6 +137,103 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 
 			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("records the step as Running while its Job runs", func() {
+			reconcile()
+
+			job := stepJobs()[0]
+			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
+				HaveKeyWithValue("id", stepID),
+				HaveKeyWithValue("job", job.Name),
+				HaveKeyWithValue("phase", string(steps.PhaseRunning)),
+				HaveKeyWithValue("hash", Not(BeEmpty())),
+			)))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", resourceutil.PipelinesInProgressReason),
+			))
+			Expect(latestRequest().Object["status"]).To(HaveKeyWithValue("observedGeneration", BeNumerically("==", resReq.GetGeneration())))
+		})
+
+		It("becomes Ready once the step's Job completes", func() {
+			reconcile()
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", string(steps.PhaseSucceeded))))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
+			))
+			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionTrue))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("is Stalled and not retried when the step's Job fails", func() {
+			reconcile()
+			finishJob(batchv1.JobFailed, "BackoffLimitExceeded")
+			reconcile()
+
+			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
+				HaveKeyWithValue("phase", string(steps.PhaseFailed)),
+				HaveKeyWithValue("message", ContainSubstring("BackoffLimitExceeded")),
+			)))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", resourceutil.ConfigureWorkflowCompletedFailedReason),
+			))
+			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionFalse))
+			Expect(condition(resourceutil.StalledCondition)).To(HaveField("Status", metav1.ConditionTrue))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("does not mark the request for a rerun when the reconciliation interval passes", func() {
+			reconcile()
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+
+			request := latestRequest()
+			setConfigureWorkflowStatus(request, metav1.ConditionTrue, time.Now().Add(-reconciler.ReconciliationInterval-time.Hour))
+			Expect(fakeK8sClient.Status().Update(ctx, request)).To(Succeed())
+			reconcile()
+
+			Expect(latestRequest().GetLabels()).NotTo(HaveKey(resourceutil.ManualReconciliationLabel))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("gives each request its own Job", func() {
+			other := resReq.DeepCopy()
+			other.SetName(resReq.GetName() + "-other")
+			other.SetResourceVersion("")
+			other.SetUID("")
+			other.Object["status"] = nil
+			Expect(fakeK8sClient.Create(ctx, other)).To(Succeed())
+
+			reconcile()
+			_, err := t.reconcileUntilCompletion(reconciler, other)
+			Expect(err).NotTo(HaveOccurred())
+
+			jobs := stepJobs()
+			Expect(jobs).To(HaveLen(2))
+			Expect(jobs).To(ContainElements(
+				HaveField("Labels", HaveKeyWithValue(v1alpha1.ResourceNameLabel, resReq.GetName())),
+				HaveField("Labels", HaveKeyWithValue(v1alpha1.ResourceNameLabel, other.GetName())),
+			))
+		})
+
+		It("returns the error when a Job cannot be created", func() {
+			reconciler.Client = interceptor.NewClient(fakeK8sClient.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, isJob := obj.(*batchv1.Job); isJob {
+						return errors.New("cannot create job")
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).To(MatchError(ContainSubstring("cannot create job")))
 		})
 
 		It("removes the step's Job and the request's Works when the request is deleted", func() {
@@ -141,7 +275,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		It("runs the workflow", func() {
 			reconcile()
 
-			Expect(oldPathReconcileCalled).To(BeTrue())
+			Expect(workflowReconcileCalled).To(BeTrue())
 			Expect(stepJobs()).To(BeEmpty())
 		})
 	})
