@@ -1,9 +1,6 @@
 package steps
 
 import (
-	"encoding/json"
-	"fmt"
-
 	"github.com/syntasso/kratix/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,13 +14,8 @@ func pipelineResources(graph Graph, step Step, request *unstructured.Unstructure
 		pipeline.Annotations = metadata.Annotations
 	}
 
-	// The v1 and v1alpha1 pipeline specs share their JSON shape.
-	specJSON, err := json.Marshal(step.Pipeline.Configure)
-	if err != nil {
-		return v1alpha1.PipelineJobResources{}, fmt.Errorf("step %q: %w", step.ID, err)
-	}
-	if err := json.Unmarshal(specJSON, &pipeline.Spec); err != nil {
-		return v1alpha1.PipelineJobResources{}, fmt.Errorf("step %q: %w", step.ID, err)
+	if step.Pipeline.Configure != nil {
+		pipeline.Spec = *step.Pipeline.Configure.DeepCopy()
 	}
 
 	factory := pipeline.ForResource(graph.Promise, graph.PromiseVersion, v1alpha1.WorkflowActionConfigure, request, false)
