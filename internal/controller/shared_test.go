@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,15 +35,31 @@ const (
 )
 
 // resourcePipelineNamespaceFields are the Promise fields that move resource workflows,
-// and the Works they write, out of the request namespace.
+// and the Works they write, out of the request namespace. Each setter also creates the
+// namespace it configures: the controller holds the run when the configured namespace
+// does not exist, so a spec that wants the workflow to proceed must have it present.
 var resourcePipelineNamespaceFields = []struct {
 	name string
 	set  func(promise *v1alpha1.Promise, namespace string)
 }{
-	{"config.pipelineNamespace", func(p *v1alpha1.Promise, ns string) { p.Spec.Workflows.Config.PipelineNamespace = ns }},
+	{"config.pipelineNamespace", func(p *v1alpha1.Promise, ns string) {
+		p.Spec.Workflows.Config.PipelineNamespace = ns
+		ensureNamespace(ns)
+	}},
 	{"config.resource.pipelineNamespace", func(p *v1alpha1.Promise, ns string) {
 		p.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: ns}
+		ensureNamespace(ns)
 	}},
+}
+
+// ensureNamespace creates the named namespace in the fake client, tolerating one that
+// already exists, so tests can make a configured pipeline namespace present.
+func ensureNamespace(name string) {
+	GinkgoHelper()
+	err := fakeK8sClient.Create(context.Background(), &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	if err != nil && !errors.IsAlreadyExists(err) {
+		Expect(err).NotTo(HaveOccurred())
+	}
 }
 
 func promiseFromFile(path string) *v1alpha1.Promise {

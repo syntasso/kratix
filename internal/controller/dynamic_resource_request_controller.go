@@ -266,8 +266,15 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		// Uncached read: a cached Get would start a cluster-wide Namespace informer
 		// the controller has no RBAC to list or watch, which would stall reconciliation.
 		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: namespace}, &v1.Namespace{}); apierrors.IsNotFound(err) {
+			logging.Warn(logger, "configured resource pipeline namespace does not exist; holding the run until it is created", "namespace", namespace)
 			r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, "PipelineNamespaceMissing", "PipelineNamespaceMissing",
 				"resource pipeline namespace %q does not exist; create it so resource workflows can run", namespace)
+			// Hold the run rather than create the workflow in a namespace that does not
+			// exist: those creates would fail every reconcile and bury the cause under
+			// repeated controller-runtime error logs. Requeue without an error so the
+			// run proceeds once the namespace is created; the Warning above is the
+			// single, legible record of why it is waiting.
+			return defaultRequeue, nil
 		}
 	}
 	jobOpts := workflow.NewOpts(

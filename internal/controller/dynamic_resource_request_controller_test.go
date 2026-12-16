@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
@@ -17,6 +18,9 @@ import (
 	"github.com/syntasso/kratix/internal/ptr"
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/objectutil"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -1056,16 +1060,43 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		It("runs in the resource pipelineNamespace when it is set", func() {
 			promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
 			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+			ensureNamespace("resource-ns")
 			Expect(configureJobNamespace()).To(Equal("resource-ns"))
 		})
 
-		It("warns when the configured resource pipeline namespace does not exist", func() {
+		It("holds the run and warns when the configured resource pipeline namespace does not exist", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+			reconcileConfigureOptsArg = workflow.Opts{}
+
+			result, err := t.reconcileUntilCompletion(reconciler, resReq, &opts{requeueExpected: true})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("warning that the namespace is missing")
+			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
+
+			By("not running the workflow in a namespace that does not exist")
+			Expect(reconcileConfigureOptsArg.Resources).To(BeEmpty())
+
+			By("requeuing so the run proceeds once the namespace is created")
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		})
+
+		It("logs the hold at Warn level, visible at warn-level configs but not flooding or backing off", func() {
 			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
 			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
 
-			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			core, logs := observer.New(zapcore.InfoLevel)
+			reconciler.Log = zapr.NewLogger(zap.New(core))
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq, &opts{requeueExpected: true})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
+
+			held := logs.FilterMessageSnippet("holding the run").All()
+			Expect(held).NotTo(BeEmpty(), "expected a log line explaining why the run is held")
+			Expect(held[0].Level).To(Equal(zapcore.WarnLevel),
+				"a missing namespace is a recoverable warning: shown at warn-level configs, but below Error so it neither floods nor triggers backoff")
+			Expect(held[0].ContextMap()).To(HaveKeyWithValue("namespace", "kratix-workflows"))
 		})
 
 		It("does not warn on the default path, where resource workflows run in the request namespace", func() {
@@ -1153,6 +1184,8 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			BeforeEach(func() {
 				promise.Spec.Workflows.Config.PipelineNamespace = "team-a"
 				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRunNamespace}
+				ensureNamespace("team-a")
+				ensureNamespace(dryRunNamespace)
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
 			})
@@ -1252,6 +1285,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 		setDryRunPipelineNamespace := func(namespace string) {
 			promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: namespace}
+			ensureNamespace(namespace)
 		}
 
 		updatePromise := func() {
