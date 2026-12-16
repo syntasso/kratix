@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -30,6 +31,7 @@ import (
 
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -123,6 +125,14 @@ func (v PromiseCustomValidator) ValidateDelete(ctx context.Context, obj *v1alpha
 // ValidateCreate and conditionally by ValidateUpdate, since only the latter needs to grandfather
 // an existing out-of-policy value.
 func validatePromise(p *v1alpha1.Promise, checkCRDOwner bool) ([]string, error) {
+	if err := validateAnnotationsSize(p); err != nil {
+		return nil, err
+	}
+
+	if err := validateV1WrittenPromise(p); err != nil {
+		return nil, err
+	}
+
 	if err := validateCRD(p, checkCRDOwner); err != nil {
 		return nil, err
 	}
@@ -136,6 +146,93 @@ func validatePromise(p *v1alpha1.Promise, checkCRDOwner bool) ([]string, error) 
 	}
 
 	return validateRequiredPromisesAreAvailable(p), nil
+}
+
+// validateAnnotationsSize applies the API server's limit to the Promise as stored. A Promise
+// written as v1 is stored with a copy of its v1 spec in an annotation, which the API server
+// never sees on the v1 request.
+func validateAnnotationsSize(p *v1alpha1.Promise) error {
+	size := 0
+	for key, value := range p.GetAnnotations() {
+		size += len(key) + len(value)
+	}
+	if size <= apivalidation.TotalAnnotationSizeLimitB {
+		return nil
+	}
+	return fmt.Errorf("metadata.annotations: Too long: the annotations are %d bytes, more than the %d allowed "+
+		"(a Promise written as platform.kratix.io/v1 keeps a compressed copy of its spec in the %s annotation)",
+		size, apivalidation.TotalAnnotationSizeLimitB, v1alpha1.V1SpecAnnotation)
+}
+
+// validateV1WrittenPromise keeps a Promise written as v1 editable only as v1: reads return the v1
+// spec from the annotation, so a change made to the v1alpha1 fields alone would be lost.
+func validateV1WrittenPromise(p *v1alpha1.Promise) error {
+	if _, ok := p.GetAnnotations()[v1alpha1.V1SpecAnnotation]; !ok {
+		return nil
+	}
+
+	v1Spec, err := p.V1SpecFromAnnotation()
+	if err != nil {
+		return err
+	}
+	expectedSpec, err := v1alpha1.V1alpha1SpecFromV1(v1Spec)
+	if err != nil {
+		return fmt.Errorf("converting the spec in the %s annotation: %w", v1alpha1.V1SpecAnnotation, err)
+	}
+	same, err := sameJSON(expectedSpec, p.Spec)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return errors.New("this Promise is written as platform.kratix.io/v1; edit it as v1")
+	}
+
+	return refuseRBACPermissions(p)
+}
+
+// refuseRBACPermissions reads the v1alpha1 pipelines, which match the v1 steps once the spec
+// check has passed: each pipeline's name is its step's id.
+func refuseRBACPermissions(p *v1alpha1.Promise) error {
+	pipelinesMap, err := v1alpha1.NewPipelinesMap(p, promiselog)
+	if err != nil {
+		return err
+	}
+	for _, workflowType := range []v1alpha1.Type{v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowTypeResource} {
+		for _, workflowAction := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
+			for _, pipeline := range pipelinesMap[workflowType][workflowAction] {
+				if len(pipeline.Spec.RBAC.Permissions) > 0 {
+					return fmt.Errorf("step %q in spec.%s.steps sets pipeline.%s.rbac.permissions, which a platform.kratix.io/v1 Promise cannot use; "+
+						"use rbac.serviceAccount with a ServiceAccount whose RBAC you manage",
+						pipeline.GetName(), workflowType, workflowAction)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sameJSON compares by JSON value, so that formatting differences in raw fields such as the
+// API do not count as changes.
+func sameJSON(a, b any) (bool, error) {
+	jsonA, err := jsonValue(a)
+	if err != nil {
+		return false, err
+	}
+	jsonB, err := jsonValue(b)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(jsonA, jsonB), nil
+}
+
+func jsonValue(in any) (any, error) {
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	err = json.Unmarshal(encoded, &out)
+	return out, err
 }
 
 func validateReconciliationInterval(p *v1alpha1.Promise) error {

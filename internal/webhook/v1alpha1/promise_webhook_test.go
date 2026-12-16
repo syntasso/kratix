@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +23,9 @@ import (
 
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/ptr"
 	kratixWebhook "github.com/syntasso/kratix/internal/webhook/v1alpha1"
@@ -566,6 +570,197 @@ var _ = Describe("PromiseWebhook", func() {
 				_, err := validator.ValidateCreate(ctx, promise)
 				Expect(err).To(MatchError(ContainSubstring("must be at least 1m0s")))
 			})
+		})
+	})
+
+	Context("a Promise written as platform.kratix.io/v1", func() {
+		const v1Spec = `
+promise:
+  steps:
+    - id: install
+      pipeline:
+        configure:
+          containers:
+            - name: install
+              image: ghcr.io/acme/install:1.0
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers:
+            - name: provision
+              image: ghcr.io/acme/provision:1.0
+        delete:
+          containers:
+            - name: backup
+              image: ghcr.io/acme/backup:1.0
+`
+		v1WrittenPromise := func(specYAML string) *v1alpha1.Promise {
+			v1Promise := &platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}}
+			Expect(yaml.UnmarshalStrict([]byte(specYAML), &v1Promise.Spec)).To(Succeed())
+			v1Promise.Spec.API = RawExtension(newCRD)
+			promise := &v1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Promise"}}
+			Expect(promise.ConvertFrom(v1Promise)).To(Succeed())
+			return promise
+		}
+
+		It("admits it on create and update when its spec is what the v1 spec gives", func() {
+			promise := v1WrittenPromise(v1Spec)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = validator.ValidateUpdate(ctx, promise, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("admits it after its v1alpha1 spec goes through JSON, as it does in the API server", func() {
+			promise := v1WrittenPromise(v1Spec)
+			promiseJSON, err := json.Marshal(promise)
+			Expect(err).NotTo(HaveOccurred())
+			decoded := &v1alpha1.Promise{}
+			Expect(json.Unmarshal(promiseJSON, decoded)).To(Succeed())
+
+			_, err = validator.ValidateCreate(ctx, decoded)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		When("its v1alpha1 spec is changed", func() {
+			var promise *v1alpha1.Promise
+
+			BeforeEach(func() {
+				promise = v1WrittenPromise(v1Spec)
+				promise.Spec.RequiredPromises = []v1alpha1.RequiredPromise{{Name: "kafka"}}
+			})
+
+			It("refuses the create, saying to edit it as v1", func() {
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring("this Promise is written as platform.kratix.io/v1; edit it as v1")))
+			})
+
+			It("refuses the update", func() {
+				old := v1WrittenPromise(v1Spec)
+				_, err := validator.ValidateUpdate(ctx, old, promise)
+				Expect(err).To(MatchError(ContainSubstring("this Promise is written as platform.kratix.io/v1; edit it as v1")))
+			})
+		})
+
+		It("refuses it when the v1 spec annotation cannot be read", func() {
+			promise := v1WrittenPromise(v1Spec)
+			promise.Annotations[v1alpha1.V1SpecAnnotation] = "not-a-spec"
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).To(MatchError(ContainSubstring(v1alpha1.V1SpecAnnotation)))
+		})
+
+		DescribeTable("refuses rbac.permissions on any pipeline, naming the step",
+			func(specYAML, expectedErr string) {
+				promise := v1WrittenPromise(specYAML)
+
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+
+				_, err = validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+			},
+			Entry("promise configure", `
+promise:
+  steps:
+    - id: install
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "install" in spec.promise.steps sets pipeline.configure.rbac.permissions`),
+			Entry("promise delete", `
+promise:
+  steps:
+    - id: uninstall
+      pipeline:
+        delete:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "uninstall" in spec.promise.steps sets pipeline.delete.rbac.permissions`),
+			Entry("resource configure", `
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "provision" in spec.resource.steps sets pipeline.configure.rbac.permissions`),
+			Entry("resource delete", `
+resource:
+  steps:
+    - id: teardown
+      pipeline:
+        delete:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "teardown" in spec.resource.steps sets pipeline.delete.rbac.permissions`),
+		)
+
+		It("admits rbac.serviceAccount", func() {
+			promise := v1WrittenPromise(`
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            serviceAccount: my-sa
+`)
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("still admits rbac.permissions on a Promise written as v1alpha1", func() {
+			promise := newPromise()
+			setPipeline(promise, v1alpha1.Pipeline{
+				ObjectMeta: metav1.ObjectMeta{Name: "provision"},
+				Spec: v1alpha1.PipelineSpec{
+					Containers: []v1alpha1.Container{{Name: "a", Image: "a"}},
+					RBAC: v1alpha1.RBAC{Permissions: []v1alpha1.Permission{{
+						PolicyRule: rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
+					}}},
+				},
+			})
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	Context("metadata.annotations size", func() {
+		withAnnotationsOfSize := func(promise *v1alpha1.Promise, size int) {
+			promise.Annotations = map[string]string{"big": strings.Repeat("a", size-len("big"))}
+		}
+
+		It("admits annotations of exactly 256 KiB", func() {
+			promise := newPromise()
+			withAnnotationsOfSize(promise, 262144)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("refuses annotations over 256 KiB on create and update, saying how big they are", func() {
+			promise := newPromise()
+			withAnnotationsOfSize(promise, 262145)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).To(MatchError(ContainSubstring("262145 bytes")))
+			Expect(err).To(MatchError(ContainSubstring("262144")))
+
+			_, err = validator.ValidateUpdate(ctx, oldPromise, promise)
+			Expect(err).To(MatchError(ContainSubstring("262145 bytes")))
 		})
 	})
 
