@@ -51,21 +51,52 @@ var _ = Describe("Objects", func() {
 	})
 
 	It("leaves an object that already exists as it was", func() {
-		Expect(k8sClient.Create(ctx, configMap("existing", map[string]string{"kept": "yes"}))).To(Succeed())
-		before, err := get("existing")
-		Expect(err).NotTo(HaveOccurred())
+		serviceAccount := func(kept string) *corev1.ServiceAccount {
+			return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+				Name: "existing", Namespace: namespace, Labels: map[string]string{"kept": kept},
+			}}
+		}
+		Expect(k8sClient.Create(ctx, serviceAccount("yes"))).To(Succeed())
+		before := &corev1.ServiceAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "existing"}, before)).To(Succeed())
 
 		Expect(apply.Objects(ctx, k8sClient, []client.Object{
-			configMap("existing", map[string]string{"kept": "no"}),
+			serviceAccount("no"),
 			configMap("new", nil),
+		})).To(Succeed())
+
+		after := &corev1.ServiceAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "existing"}, after)).To(Succeed())
+		Expect(after.Labels).To(HaveKeyWithValue("kept", "yes"))
+		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+		_, err := get("new")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("updates the data of a ConfigMap that already exists", func() {
+		Expect(k8sClient.Create(ctx, configMap("existing", map[string]string{"destinations": "dev"}))).To(Succeed())
+
+		Expect(apply.Objects(ctx, k8sClient, []client.Object{
+			configMap("existing", map[string]string{"destinations": "prod"}),
 		})).To(Succeed())
 
 		after, err := get("existing")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(after.Data).To(Equal(map[string]string{"kept": "yes"}))
-		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
-		_, err = get("new")
+		Expect(after.Data).To(Equal(map[string]string{"destinations": "prod"}))
+	})
+
+	It("does not write a ConfigMap whose data has not changed", func() {
+		Expect(k8sClient.Create(ctx, configMap("existing", map[string]string{"destinations": "dev"}))).To(Succeed())
+		before, err := get("existing")
 		Expect(err).NotTo(HaveOccurred())
+
+		Expect(apply.Objects(ctx, k8sClient, []client.Object{
+			configMap("existing", map[string]string{"destinations": "dev"}),
+		})).To(Succeed())
+
+		after, err := get("existing")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
 	})
 
 	It("stops at the first failed create and names the object", func() {

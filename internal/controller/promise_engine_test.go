@@ -186,6 +186,51 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		})
 	})
 
+	When("the Promise's destination selectors change after its step has run", func() {
+		writePromiseWithSelectorsAsV1 := func(environment string, generation int64) {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API:                  promise.Spec.API,
+					DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": environment}}},
+					Promise:              platformv1.StepsSpec{Steps: []platformv1.Step{setupStep()}},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			promise.SetGeneration(generation)
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+		}
+
+		destinationSelectorsSeenByTheStep := func() string {
+			GinkgoHelper()
+			configMap := &corev1.ConfigMap{}
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
+				Namespace: promise.PromiseWorkflowNamespace(),
+				Name:      "destination-selectors-" + promise.GetName(),
+			}, configMap)).To(Succeed())
+			return configMap.Data["destinationSelectors"]
+		}
+
+		BeforeEach(func() {
+			writePromiseWithSelectorsAsV1("dev", 1)
+			reconcile()
+			finishJob(batchv1.JobComplete)
+			reconcile()
+			Expect(destinationSelectorsSeenByTheStep()).To(ContainSubstring("env: dev"))
+
+			writePromiseWithSelectorsAsV1("prod", 2)
+			reconcile()
+		})
+
+		It("runs the step again with the new destination selectors", func() {
+			Expect(stepJobs()).To(HaveLen(2))
+			Expect(destinationSelectorsSeenByTheStep()).To(ContainSubstring("env: prod"))
+			Expect(destinationSelectorsSeenByTheStep()).NotTo(ContainSubstring("env: dev"))
+		})
+	})
+
 	When("the Promise has dependencies", func() {
 		BeforeEach(func() {
 			writePromiseAsV1(dependenciesStep(), setupStep())
