@@ -35,13 +35,21 @@ var _ = Describe("Build", func() {
 		Expect(graph.Steps[0].Pipeline.Configure.Containers[0].Image).To(Equal("acme/setup:1.0"))
 	})
 
-	It("leaves out the Promise's manifests step, as it is scheduled as the Promise's dependencies", func() {
-		promise := storedPromiseWithPromiseSteps(manifestsStep(), dbStep("acme/setup:1.0"))
+	It("reads a manifests step alongside a pipeline step, on either side", func() {
+		for _, workflowType := range []platformv1alpha1.Type{platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowTypeResource} {
+			promise := storedPromise(manifestsStep(), dbStep("acme/provision:1.0"))
+			if workflowType == platformv1alpha1.WorkflowTypePromise {
+				promise = storedPromiseWithPromiseSteps(manifestsStep(), dbStep("acme/setup:1.0"))
+			}
 
-		graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
+			graph, err := steps.Build(promise, "", workflowType)
 
-		Expect(err).NotTo(HaveOccurred())
-		Expect(graph.Steps).To(ConsistOf(HaveField("ID", "db")))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(graph.Steps).To(ConsistOf(
+				SatisfyAll(HaveField("ID", "dependencies"), HaveField("Pipeline", BeNil()), HaveField("Manifests", HaveLen(1))),
+				SatisfyAll(HaveField("ID", "db"), HaveField("Pipeline", Not(BeNil()))),
+			))
+		}
 	})
 
 	It("keeps a pipeline step that only has a delete pipeline", func() {
@@ -72,11 +80,20 @@ var _ = Describe("Build", func() {
 		Entry("pipeline step has neither configure nor delete",
 			storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
 			platformv1alpha1.WorkflowTypeResource, `step "db"`),
-		Entry("more than one request step",
+		Entry("more than one request pipeline step",
 			storedPromise(dbStep("a"), platformv1.Step{ID: "cache", Pipeline: dbStep("b").Pipeline}),
-			platformv1alpha1.WorkflowTypeResource, "one step"),
+			platformv1alpha1.WorkflowTypeResource, "at most one pipeline step and one manifests step"),
 		Entry("more than one Promise pipeline step",
 			storedPromiseWithPromiseSteps(dbStep("a"), platformv1.Step{ID: "cache", Pipeline: dbStep("b").Pipeline}),
-			platformv1alpha1.WorkflowTypePromise, "one step"),
+			platformv1alpha1.WorkflowTypePromise, "at most one pipeline step and one manifests step"),
+		Entry("more than one request manifests step",
+			storedPromise(manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests}),
+			platformv1alpha1.WorkflowTypeResource, "at most one pipeline step and one manifests step"),
+		Entry("more than one Promise manifests step",
+			storedPromiseWithPromiseSteps(manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests}),
+			platformv1alpha1.WorkflowTypePromise, "at most one pipeline step and one manifests step"),
+		Entry("step with both a pipeline and manifests",
+			storedPromise(platformv1.Step{ID: "db", Pipeline: dbStep("a").Pipeline, Manifests: manifestsStep().Manifests}),
+			platformv1alpha1.WorkflowTypeResource, `step "db" has both`),
 	)
 })

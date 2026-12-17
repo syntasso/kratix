@@ -1082,6 +1082,15 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *pl
 }
 
 func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *platformv1alpha1.Promise, unstructuredPromise *unstructured.Unstructured) (bool, *ctrl.Result, error) {
+	// A Promise written as v1 schedules its dependencies as manifests steps.
+	if isWrittenAsV1(promise) {
+		if err := r.deleteWorkForStaticDependencies(o, promise); err != nil {
+			return false, nil, err
+		}
+		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
+		return stop, nil, err
+	}
+
 	if len(promise.Spec.Dependencies) > 0 {
 		logging.Debug(o.logger, "applying static dependencies", "promise", promise.GetName())
 		if err := r.applyWorkForStaticDependencies(o, promise); err != nil {
@@ -1095,11 +1104,6 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 		if err != nil {
 			return false, nil, err
 		}
-	}
-
-	if isWrittenAsV1(promise) {
-		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
-		return stop, nil, err
 	}
 
 	pipelineCount := r.getWorkflowsCount(promise)

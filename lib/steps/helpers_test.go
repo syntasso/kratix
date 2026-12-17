@@ -2,7 +2,9 @@ package steps_test
 
 import (
 	"context"
+	"encoding/json"
 
+	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -95,4 +97,13 @@ func request(name string, spec map[string]any) *unstructured.Unstructured {
 
 func jobNamed(name string) *batchv1.Job {
 	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+}
+
+func setStepStatus(obj *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) {
+	GinkgoHelper()
+	raw, err := json.Marshal(stepStatuses)
+	Expect(err).NotTo(HaveOccurred())
+	var entries []any
+	Expect(json.Unmarshal(raw, &entries)).To(Succeed())
+	Expect(unstructured.SetNestedSlice(obj.Object, entries, "status", "kratix", "steps")).To(Succeed())
 }

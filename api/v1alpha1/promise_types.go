@@ -273,7 +273,7 @@ const (
 type StepStatus struct {
 	ID                 string      `json:"id"`
 	Hash               string      `json:"hash"`
-	Job                string      `json:"job"`
+	Job                string      `json:"job,omitempty"`
 	Phase              StepPhase   `json:"phase"`
 	Message            string      `json:"message,omitempty"`
 	LastTransitionTime metav1.Time `json:"lastTransitionTime"`

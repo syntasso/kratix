@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -10,6 +11,7 @@ import (
 
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/apply"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 )
 
@@ -29,6 +31,11 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
+		return false, err
+	}
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, platformv1alpha1.SystemNamespace,
+		client.MatchingLabels(resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise)),
+	); err != nil {
 		return false, err
 	}
 
@@ -109,4 +116,31 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 	return allStepsSucceeded(decision.Steps), nil
+}
+
+// removeWorksOfRemovedManifestsSteps deletes the Works, among those matching workLabels, of manifests
+// steps that are no longer in graph.
+func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, namespace string,
+	workLabels client.MatchingLabels,
+) error {
+	manifestsSteps := map[string]bool{}
+	for _, step := range graph.Steps {
+		if step.Pipeline == nil {
+			manifestsSteps[step.ID] = true
+		}
+	}
+
+	works := &platformv1alpha1.WorkList{}
+	if err := c.List(ctx, works, client.InNamespace(namespace), workLabels, client.HasLabels{steps.StepLabel}); err != nil {
+		return err
+	}
+	for i := range works.Items {
+		if manifestsSteps[works.Items[i].Labels[steps.StepLabel]] {
+			continue
+		}
+		if err := c.Delete(ctx, &works.Items[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
