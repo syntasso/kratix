@@ -62,7 +62,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	if err := apply.Objects(ctx, r.Client, decision.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, namespaceOrSystem(worksNamespace), workLabels); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, works.Items); err != nil {
 		return ctrl.Result{}, err
 	}
 

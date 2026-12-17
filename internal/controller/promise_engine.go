@@ -39,7 +39,7 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
 		return false, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, platformv1alpha1.SystemNamespace, workLabels); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, works.Items); err != nil {
 		return false, err
 	}
 
@@ -124,9 +124,7 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 
 // removeWorksOfRemovedManifestsSteps deletes the Works of manifests
 // steps that are no longer in graph.
-func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, namespace string,
-	workLabels client.MatchingLabels,
-) error {
+func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, works []platformv1alpha1.Work) error {
 	manifestsSteps := map[string]bool{}
 	for _, step := range graph.Steps {
 		if step.Pipeline == nil {
@@ -134,15 +132,12 @@ func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, gr
 		}
 	}
 
-	works := &platformv1alpha1.WorkList{}
-	if err := c.List(ctx, works, client.InNamespace(namespace), workLabels, client.HasLabels{steps.StepLabel}); err != nil {
-		return err
-	}
-	for i := range works.Items {
-		if manifestsSteps[works.Items[i].Labels[steps.StepLabel]] {
+	for i := range works {
+		stepID, isManifestsStepWork := works[i].Labels[steps.StepLabel]
+		if !isManifestsStepWork || manifestsSteps[stepID] {
 			continue
 		}
-		if err := c.Delete(ctx, &works.Items[i]); client.IgnoreNotFound(err) != nil {
+		if err := c.Delete(ctx, &works[i]); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
