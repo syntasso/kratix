@@ -2724,7 +2724,7 @@ func matchResourceRolesAndBindings(roles []rbacv1.Role, bindings []rbacv1.RoleBi
 	}, rbacv1.PolicyRule{
 		APIGroups: []string{v1alpha1.GroupVersion.Group},
 		Resources: []string{"works"},
-		Verbs:     []string{"*"},
+		Verbs:     []string{"get", "list", "update", "create", "patch"},
 	}))
 
 	Expect(bindings).To(HaveLen(1))

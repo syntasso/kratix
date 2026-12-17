@@ -131,7 +131,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 						Resources: []string{"redis", "redis/status"},
 					},
 					rbacv1.PolicyRule{
-						Verbs:     []string{"*"},
+						Verbs:     []string{"get", "list", "update", "create", "patch"},
 						APIGroups: []string{"platform.kratix.io"},
 						Resources: []string{"works"},
 					},
