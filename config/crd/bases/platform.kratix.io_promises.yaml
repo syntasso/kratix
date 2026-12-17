@@ -1002,7 +1002,6 @@ spec:
                       required:
                       - hash
                       - id
-                      - job
                       - lastTransitionTime
                       - phase
                       type: object
@@ -1419,7 +1418,6 @@ spec:
                       required:
                       - hash
                       - id
-                      - job
                       - lastTransitionTime
                       - phase
                       type: object

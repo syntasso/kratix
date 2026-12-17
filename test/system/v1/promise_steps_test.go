@@ -17,6 +17,7 @@ const (
 	promiseStepsAssetsPath = "assets/promise-steps"
 	promiseStepsName       = "v1-promise-steps"
 	promiseStepsStepID     = "setup"
+	promiseManifestsStepID = "dependencies"
 	platformNamespace      = "kratix-platform-system"
 )
 
@@ -82,7 +83,7 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 
 		Eventually(func(g Gomega) {
 			promise := promiseWithSteps(g, promiseStepsName)
-			g.Expect(promise.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
+			g.Expect(promise.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", promiseStepsStepID),
 				HaveField("Phase", "Succeeded"),
 			)))
@@ -91,22 +92,34 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 		}).Should(Succeed())
 	})
 
-	It("schedules the Promise's dependencies to a Destination", func() {
-		var workName string
+	It("writes the Promise's manifests step as one Work, scheduled to a Destination", func() {
+		workName := promiseStepsName + "-" + promiseManifestsStepID
 		Eventually(func() string {
-			workName = platform.Kubectl("get", "works", "--namespace="+platformNamespace,
-				"--selector=kratix.io/promise-name="+promiseStepsName+",kratix.io/work-type=static-dependency",
-				"-o=jsonpath={.items[0].metadata.name}")
-			return workName
-		}).ShouldNot(BeEmpty())
+			return platform.Kubectl("get", "works", "--namespace="+platformNamespace,
+				"--selector=kratix.io/promise-name="+promiseStepsName+
+					",kratix.io/work-type=promise,kratix.io/pipeline-name="+promiseManifestsStepID,
+				"-o=jsonpath={.items[*].metadata.name}")
+		}).Should(Equal(workName))
 
 		Eventually(func() string {
 			return platform.Kubectl("get", "workplacements", "--namespace="+platformNamespace,
 				"--selector=kratix.io/work="+workName, "-o=jsonpath={.items[*].metadata.name}")
 		}).ShouldNot(BeEmpty())
+
+		Eventually(func(g Gomega) {
+			g.Expect(promiseWithSteps(g, promiseStepsName).Status.Kratix.Steps).To(ContainElement(SatisfyAll(
+				HaveField("ID", promiseManifestsStepID),
+				HaveField("Phase", "Succeeded"),
+				HaveField("Job", BeEmpty()),
+			)))
+		}).Should(Succeed())
+
+		Expect(platform.Kubectl("get", "works", "--namespace="+platformNamespace,
+			"--selector=kratix.io/promise-name="+promiseStepsName+",kratix.io/work-type=static-dependency",
+			"--ignore-not-found", "-o=name")).To(BeEmpty())
 	})
 
-	It("runs the delete step when the Promise is deleted, and then the Promise is gone", func() {
+	It("runs the delete step when the Promise is deleted, and then the Promise and its Works are gone", func() {
 		platform.Kubectl("delete", "promises.v1alpha1.platform.kratix.io", promiseStepsName, "--wait=false")
 
 		Eventually(func() []string { return promiseStepJobNames("delete") }).
@@ -114,6 +127,9 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 		Expect(promiseExists(promiseStepsName)).To(BeTrue())
 
 		Eventually(func() bool { return promiseExists(promiseStepsName) }).Should(BeFalse())
+		Expect(platform.Kubectl("get", "works", "--all-namespaces",
+			"--selector=kratix.io/promise-name="+promiseStepsName,
+			"--ignore-not-found", "-o=name")).To(BeEmpty())
 	})
 })
 

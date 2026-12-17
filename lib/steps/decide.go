@@ -25,7 +25,8 @@ type Decision struct {
 // Decide runs the configure pipeline of each step for obj, which is the Promise itself or one of its requests.
 // It depends only on its arguments. A step runs again only when obj's spec or generation, or the step,
 // changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
-// finished for the current input is not run again, even if its Job is gone.
+// finished for the current input is not run again, even if its Job is gone. A manifests step is its Work,
+// which the caller writes in place, and has succeeded once that is written.
 func Decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
 	return decide(graph, obj, seen, now, platformv1alpha1.WorkflowActionConfigure)
 }
@@ -44,6 +45,18 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 
 	var decision Decision
 	for _, step := range graph.Steps {
+		if step.Pipeline == nil {
+			if action == platformv1alpha1.WorkflowActionDelete {
+				continue
+			}
+			work, stepStatus, err := manifestsStepWork(graph, step, obj, lastObservedStepStatuses, now)
+			if err != nil {
+				return Decision{}, err
+			}
+			decision.Objects = append(decision.Objects, work)
+			decision.Steps = append(decision.Steps, stepStatus)
+			continue
+		}
 		if pipelineSpec(step, action) == nil {
 			continue
 		}

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -10,10 +11,11 @@ import (
 
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/apply"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 )
 
-func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (bool, error) {
+func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
 	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
@@ -31,9 +33,17 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
 		return false, err
 	}
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, platformv1alpha1.SystemNamespace,
+		client.MatchingLabels(resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise)),
+	); err != nil {
+		return false, err
+	}
 
-	if setPromiseStepsStatus(promise, decision) {
-		return true, r.Client.Status().Update(o.ctx, promise)
+	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
+		return setPromiseStepsStatus(latest, decision), nil
+	})
+	if err != nil || written {
+		return true, err
 	}
 	return !allStepsSucceeded(decision.Steps), nil
 }
@@ -97,13 +107,40 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	changed := !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, decision.Steps)
-	promise.Status.Kratix.Steps = decision.Steps
-	if updateConditionOnPromise(promise, deleteWorkflowCompletedCondition(decision.Steps)) {
-		changed = true
-	}
-	if changed {
-		return false, r.Client.Status().Update(o.ctx, promise)
+	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
+		changed := !equality.Semantic.DeepEqual(latest.Status.Kratix.Steps, decision.Steps)
+		latest.Status.Kratix.Steps = decision.Steps
+		return updateConditionOnPromise(latest, deleteWorkflowCompletedCondition(decision.Steps)) || changed, nil
+	})
+	if err != nil || written {
+		return false, err
 	}
 	return allStepsSucceeded(decision.Steps), nil
+}
+
+// removeWorksOfRemovedManifestsSteps deletes the Works of manifests
+// steps that are no longer in graph.
+func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, namespace string,
+	workLabels client.MatchingLabels,
+) error {
+	manifestsSteps := map[string]bool{}
+	for _, step := range graph.Steps {
+		if step.Pipeline == nil {
+			manifestsSteps[step.ID] = true
+		}
+	}
+
+	works := &platformv1alpha1.WorkList{}
+	if err := c.List(ctx, works, client.InNamespace(namespace), workLabels, client.HasLabels{steps.StepLabel}); err != nil {
+		return err
+	}
+	for i := range works.Items {
+		if manifestsSteps[works.Items[i].Labels[steps.StepLabel]] {
+			continue
+		}
+		if err := c.Delete(ctx, &works.Items[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }

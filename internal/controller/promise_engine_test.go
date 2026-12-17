@@ -37,12 +37,6 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		}}
 	}
 
-	dependenciesStep := func() platformv1.Step {
-		return platformv1.Step{ID: "dependencies", Manifests: []runtime.RawExtension{{
-			Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"redis-operator"}}`),
-		}}}
-	}
-
 	writePromiseAsV1 := func(promiseSteps ...platformv1.Step) {
 		GinkgoHelper()
 		Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
@@ -231,22 +225,133 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		})
 	})
 
-	When("the Promise has dependencies", func() {
-		BeforeEach(func() {
-			writePromiseAsV1(dependenciesStep(), setupStep())
-			reconcile()
-		})
+	When("the Promise has a manifests step", func() {
+		const dependenciesWorkName = "redis-dependencies"
 
-		It("schedules them as a Work, as for a Promise not written as v1", func() {
+		writeManifestsStepAsV1 := func(namespaceName string, promiseSteps ...platformv1.Step) {
+			GinkgoHelper()
+			manifests := platformv1.Step{ID: "dependencies", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + namespaceName + `"}}`),
+			}}}
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API:                  promise.Spec.API,
+					DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}},
+					Promise:              platformv1.StepsSpec{Steps: append([]platformv1.Step{manifests}, promiseSteps...)},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			promise.SetGeneration(promise.GetGeneration() + 1)
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+		}
+
+		promiseWorks := func() []platformv1alpha1.Work {
+			GinkgoHelper()
 			works := &platformv1alpha1.WorkList{}
 			Expect(fakeK8sClient.List(ctx, works, client.MatchingLabels{platformv1alpha1.PromiseNameLabel: promise.GetName()})).To(Succeed())
-			Expect(works.Items).To(HaveLen(1))
-			Expect(works.Items[0].Spec.WorkloadGroups[0].Workloads).To(HaveLen(1))
-			Expect(inCompressedContents(works.Items[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-operator"))).To(BeTrue())
+			return works.Items
+		}
+
+		It("writes the manifests as one Work named after the Promise and the step", func() {
+			writeManifestsStepAsV1("redis-operator", setupStep())
+			reconcile()
+
+			works := promiseWorks()
+			Expect(works).To(HaveLen(1))
+			work := works[0]
+			Expect(work.Name).To(Equal(dependenciesWorkName))
+			Expect(work.Namespace).To(Equal(platformv1alpha1.SystemNamespace))
+			Expect(work.Labels).To(SatisfyAll(
+				HaveKeyWithValue(platformv1alpha1.WorkTypeLabel, platformv1alpha1.WorkTypePromise),
+				HaveKeyWithValue(platformv1alpha1.PipelineNameLabel, "dependencies"),
+				HaveKeyWithValue(steps.StepLabel, "dependencies"),
+			))
+			Expect(work.Spec.PromiseName).To(Equal(promise.GetName()))
+			Expect(work.Spec.WorkloadGroups).To(HaveLen(1))
+			Expect(work.Spec.WorkloadGroups[0].DestinationSelectors).To(ConsistOf(SatisfyAll(
+				HaveField("MatchLabels", Equal(map[string]string{"env": "dev"})),
+				HaveField("Source", "promise"),
+			)))
+			Expect(inCompressedContents(work.Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-operator"))).To(BeTrue())
 		})
 
-		It("runs only the pipeline step as a Job", func() {
+		It("records the manifests step as Succeeded with no Job, and runs only the pipeline step as a Job", func() {
+			writeManifestsStepAsV1("redis-operator", setupStep())
+			reconcile()
+
+			Expect(promise.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
+				HaveField("ID", "dependencies"),
+				HaveField("Hash", Not(BeEmpty())),
+				HaveField("Job", BeEmpty()),
+				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
+			)))
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
+		})
+
+		It("becomes Ready once its Work is ready, when it is the only step", func() {
+			writeManifestsStepAsV1("redis-operator")
+			reconcile()
+
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)).To(BeTrue())
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeTrue())
+		})
+
+		It("updates the same Work when the manifests change", func() {
+			writeManifestsStepAsV1("redis-operator")
+			reconcile()
+			firstHash := promise.Status.Kratix.Steps[0].Hash
+
+			writeManifestsStepAsV1("redis-operator-v2")
+			reconcile()
+
+			works := promiseWorks()
+			Expect(works).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+			Expect(inCompressedContents(works[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-operator-v2"))).To(BeTrue())
+			Expect(promise.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("Hash", Not(Equal(firstHash))),
+				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
+			)))
+		})
+
+		It("deletes the step's Work once the step is removed", func() {
+			writeManifestsStepAsV1("redis-operator", setupStep())
+			reconcile()
+			Expect(promiseWorks()).To(HaveLen(1))
+
+			writePromiseAsV1(setupStep())
+			reconcile()
+
+			Expect(promiseWorks()).To(BeEmpty())
+		})
+
+		It("deletes the Work it wrote for spec.dependencies before it was written as v1", func() {
+			staticDependencies := &platformv1alpha1.Work{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "redis-static-deps",
+					Namespace: platformv1alpha1.SystemNamespace,
+					Labels:    resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypeStaticDependency),
+				},
+			}
+			Expect(fakeK8sClient.Create(ctx, staticDependencies)).To(Succeed())
+
+			writeManifestsStepAsV1("redis-operator", setupStep())
+			reconcile()
+
+			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+		})
+
+		It("deletes its Work when the Promise is deleted", func() {
+			writeManifestsStepAsV1("redis-operator")
+			reconcile()
+			Expect(promiseWorks()).To(HaveLen(1))
+
+			Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+			reconcileDeleting()
+
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(MatchError(ContainSubstring("not found")))
+			Expect(promiseWorks()).To(BeEmpty())
 		})
 	})
 

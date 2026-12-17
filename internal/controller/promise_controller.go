@@ -1082,6 +1082,16 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *pl
 }
 
 func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *platformv1alpha1.Promise, unstructuredPromise *unstructured.Unstructured) (bool, *ctrl.Result, error) {
+	// A Promise written as v1 schedules its dependencies through a manifests step, so the Work from
+	// its v1alpha1 dependencies is no longer needed.
+	if isWrittenAsV1(promise) {
+		if err := r.removeV1alpha1DependenciesWork(o, promise); err != nil {
+			return false, nil, err
+		}
+		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
+		return stop, nil, err
+	}
+
 	if len(promise.Spec.Dependencies) > 0 {
 		logging.Debug(o.logger, "applying static dependencies", "promise", promise.GetName())
 		if err := r.applyWorkForStaticDependencies(o, promise); err != nil {
@@ -1091,15 +1101,10 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 	}
 
 	if len(promise.Spec.Dependencies) == 0 {
-		err := r.deleteWorkForStaticDependencies(o, promise)
+		err := r.removeV1alpha1DependenciesWork(o, promise)
 		if err != nil {
 			return false, nil, err
 		}
-	}
-
-	if isWrittenAsV1(promise) {
-		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
-		return stop, nil, err
 	}
 
 	pipelineCount := r.getWorkflowsCount(promise)
@@ -2476,7 +2481,7 @@ func setLastUpdatedAt(work *platformv1alpha1.Work) {
 	work.SetAnnotations(ann)
 }
 
-func (r *PromiseReconciler) deleteWorkForStaticDependencies(o opts, promise *platformv1alpha1.Promise) error {
+func (r *PromiseReconciler) removeV1alpha1DependenciesWork(o opts, promise *platformv1alpha1.Promise) error {
 	labels := resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypeStaticDependency)
 
 	existingWork, err := resourceutil.GetWork(r.Client, platformv1alpha1.SystemNamespace, labels)

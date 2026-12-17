@@ -56,6 +56,10 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	if err := apply.Objects(ctx, r.Client, decision.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
+	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, false)
+	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, namespaceOrSystem(worksNamespace), workLabels); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	written, err := apply.Status(ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
 		return setStepsStatus(logger, latest, decision)
