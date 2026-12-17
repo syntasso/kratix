@@ -13,9 +13,6 @@ import (
 	"github.com/syntasso/kratix/lib/steps"
 )
 
-// reconcilePromiseSteps runs the Promise's own step and reports whether the reconcile should stop here:
-// when it wrote status, or the step has not succeeded yet. The Promise owns the step's Jobs, so a Job
-// change brings it back.
 func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (bool, error) {
 	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
@@ -74,8 +71,6 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, decision steps.Dec
 	return changed
 }
 
-// runPromiseDeleteSteps reports whether every delete step of the Promise has succeeded. A failed
-// delete step holds the Promise until its finalizer is removed.
 func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
 	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {

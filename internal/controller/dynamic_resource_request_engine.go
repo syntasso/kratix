@@ -181,8 +181,6 @@ func startsJob(objects []client.Object) bool {
 	return false
 }
 
-// deleteV1 runs the request's delete step, then removes its Works, Jobs and ResourceBinding, then its
-// finalizers. It reads through the API reader, so a deleted kind never leaves it waiting on the cache.
 func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1alpha1.Promise, promiseVersion string,
 	rr *unstructured.Unstructured,
 ) (ctrl.Result, error) {
@@ -222,8 +220,6 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 // is re-applied as v1; the engine's cleanup covers what they guarded.
 var v1RRCleanupFinalizers = append([]string{stepsCleanupFinalizer}, workflowRRFinalizers...)
 
-// runDeleteSteps reports whether every delete step has succeeded. A failed delete step holds the
-// request until its spec changes or its finalizer is removed.
 func (r *DynamicResourceRequestController) runDeleteSteps(o opts, promise *platformv1alpha1.Promise, promiseVersion string,
 	rr *unstructured.Unstructured,
 ) (bool, error) {
@@ -266,8 +262,6 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, promise *platf
 	return allStepsSucceeded(decision.Steps), nil
 }
 
-// removeRequestObjects deletes the request's Works, Jobs and ResourceBinding. It returns the Works
-// still to be removed, and whether any of the others were still there.
 func (r *DynamicResourceRequestController) removeRequestObjects(o opts, promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
 ) ([]platformv1alpha1.Work, bool, error) {
