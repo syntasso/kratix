@@ -26,16 +26,20 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	decision, err := steps.Decide(graph, usPromise, steps.Seen{Jobs: jobs}, time.Now())
+	workLabels := client.MatchingLabels(resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise))
+	works := &platformv1alpha1.WorkList{}
+	if err := r.Client.List(o.ctx, works, client.InNamespace(platformv1alpha1.SystemNamespace), workLabels); err != nil {
+		return false, err
+	}
+
+	decision, err := steps.Decide(graph, usPromise, steps.Seen{Jobs: jobs, Works: works.Items}, time.Now())
 	if err != nil {
 		return false, err
 	}
 	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
 		return false, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, platformv1alpha1.SystemNamespace,
-		client.MatchingLabels(resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise)),
-	); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, platformv1alpha1.SystemNamespace, workLabels); err != nil {
 		return false, err
 	}
 

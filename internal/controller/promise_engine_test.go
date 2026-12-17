@@ -140,7 +140,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 		It("records the step as Running and is not Ready while its Job runs", func() {
 			Expect(promise.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", stepID),
-				HaveField("Job", stepJobs()[0].Name),
+				HaveField("Pipeline.Job", stepJobs()[0].Name),
 				HaveField("Phase", platformv1alpha1.StepPhaseRunning),
 			)))
 			Expect(apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
@@ -277,14 +277,15 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(inCompressedContents(work.Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-operator"))).To(BeTrue())
 		})
 
-		It("records the manifests step as Succeeded with no Job, and runs only the pipeline step as a Job", func() {
+		It("records the manifests step as Succeeded with its Work, and runs only the pipeline step as a Job", func() {
 			writeManifestsStepAsV1("redis-operator", setupStep())
 			reconcile()
 
 			Expect(promise.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", "dependencies"),
 				HaveField("Hash", Not(BeEmpty())),
-				HaveField("Job", BeEmpty()),
+				HaveField("Pipeline", BeNil()),
+				HaveField("Manifests.Work", promise.GetName()+"-dependencies"),
 				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
 			)))
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))

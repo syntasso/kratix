@@ -990,15 +990,35 @@ spec:
                           type: string
                         id:
                           type: string
-                        job:
-                          type: string
                         lastTransitionTime:
                           format: date-time
                           type: string
+                        manifests:
+                          description: ManifestsStepStatus is the Work a manifests
+                            step writes.
+                          properties:
+                            work:
+                              type: string
+                          required:
+                          - work
+                          type: object
                         message:
                           type: string
                         phase:
                           type: string
+                        pipeline:
+                          description: PipelineStepStatus is what a pipeline step's
+                            latest run made.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              description: Empty until a configure pipeline has written
+                                its Work
+                              type: string
+                          required:
+                          - job
+                          type: object
                       required:
                       - hash
                       - id
@@ -1406,15 +1426,35 @@ spec:
                           type: string
                         id:
                           type: string
-                        job:
-                          type: string
                         lastTransitionTime:
                           format: date-time
                           type: string
+                        manifests:
+                          description: ManifestsStepStatus is the Work a manifests
+                            step writes.
+                          properties:
+                            work:
+                              type: string
+                          required:
+                          - work
+                          type: object
                         message:
                           type: string
                         phase:
                           type: string
+                        pipeline:
+                          description: PipelineStepStatus is what a pipeline step's
+                            latest run made.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              description: Empty until a configure pipeline has written
+                                its Work
+                              type: string
+                          required:
+                          - job
+                          type: object
                       required:
                       - hash
                       - id

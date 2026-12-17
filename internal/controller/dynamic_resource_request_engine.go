@@ -49,14 +49,19 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs.Items}, time.Now())
+	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, false)
+	works := &platformv1alpha1.WorkList{}
+	if err := r.Client.List(ctx, works, client.InNamespace(namespaceOrSystem(worksNamespace)), client.MatchingLabels(workLabels)); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs.Items, Works: works.Items}, time.Now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := apply.Objects(ctx, r.Client, decision.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
-	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, false)
 	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, namespaceOrSystem(worksNamespace), workLabels); err != nil {
 		return ctrl.Result{}, err
 	}

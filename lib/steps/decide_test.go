@@ -135,7 +135,7 @@ var _ = Describe("Decide", func() {
 			Expect(decision.Objects).To(BeEmpty())
 			Expect(decision.Steps).To(HaveLen(1))
 			Expect(decision.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhasePending))
-			Expect(decision.Steps[0].Job).To(Equal(jobNameFor(graph, largeRequest)))
+			Expect(decision.Steps[0].Pipeline.Job).To(Equal(jobNameFor(graph, largeRequest)))
 		})
 
 		It("creates the new Job once the older Job has completed, and keeps the older Job", func() {
@@ -282,7 +282,7 @@ var _ = Describe("Decide", func() {
 			func(c statusCase) {
 				first := decideAt(request("my-db", spec), now.Add(-time.Hour))
 				Expect(first.Steps).To(HaveLen(1))
-				name, hash := first.Steps[0].Job, first.Steps[0].Hash
+				name, hash := first.Steps[0].Pipeline.Job, first.Steps[0].Hash
 
 				rr := request("my-db", spec)
 				if c.previous != nil {
@@ -304,7 +304,7 @@ var _ = Describe("Decide", func() {
 				entry := decision.Steps[0]
 				Expect(entry.ID).To(Equal("db"))
 				Expect(entry.Hash).To(Equal(hash))
-				Expect(entry.Job).To(Equal(name))
+				Expect(entry.Pipeline.Job).To(Equal(name))
 				Expect(entry.Phase).To(Equal(c.wantPhase))
 				Expect(entry.Message).To(Equal(c.wantMessage))
 				if c.wantTransitions {
@@ -336,7 +336,7 @@ var _ = Describe("Decide", func() {
 			}),
 			Entry("status has the current hash and Succeeded, no Job: no objects, entry kept", statusCase{
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Job: name, Phase: platformv1alpha1.StepPhaseSucceeded,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseSucceeded,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseSucceeded,
@@ -344,7 +344,7 @@ var _ = Describe("Decide", func() {
 			Entry("phase unchanged: LastTransitionTime kept", statusCase{
 				job: func(name string) *batchv1.Job { return jobNamed(name) },
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Job: name, Phase: platformv1alpha1.StepPhaseRunning,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseRunning,
@@ -355,7 +355,7 @@ var _ = Describe("Decide", func() {
 					return &job
 				},
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Job: name, Phase: platformv1alpha1.StepPhaseRunning,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseSucceeded, wantTransitions: true,
@@ -364,7 +364,7 @@ var _ = Describe("Decide", func() {
 
 		It("runs again with a new Job when an older hash Succeeded", func() {
 			rr := withSteps(request("my-db", map[string]any{"size": "large"}), platformv1alpha1.StepStatus{
-				ID: "db", Hash: "0000000000", Job: "my-db-db-0000000000", Phase: platformv1alpha1.StepPhaseSucceeded,
+				ID: "db", Hash: "0000000000", Pipeline: &platformv1alpha1.PipelineStepStatus{Job: "my-db-db-0000000000"}, Phase: platformv1alpha1.StepPhaseSucceeded,
 				LastTransitionTime: metav1.NewTime(now.Add(-time.Hour)),
 			})
 
@@ -373,6 +373,57 @@ var _ = Describe("Decide", func() {
 			Expect(jobOf(decision.Objects).Name).NotTo(Equal("my-db-db-0000000000"))
 			Expect(decision.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 			Expect(decision.Steps[0].LastTransitionTime.Time).To(BeTemporally("==", now))
+		})
+	})
+
+	Describe("the pipeline step's Work", func() {
+		pipelineWork := func(name, pipelineName string) platformv1alpha1.Work {
+			return platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+				Name:   name,
+				Labels: map[string]string{platformv1alpha1.PipelineNameLabel: pipelineName},
+			}}
+		}
+
+		It("is empty until the pipeline has written its Work", func() {
+			decision, err := steps.Decide(graph, request("my-db", nil), steps.Seen{}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(decision.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
+		})
+
+		It("names the Work the step's pipeline wrote, next to its Job", func() {
+			rr := request("my-db", nil)
+			first, err := steps.Decide(graph, rr, steps.Seen{}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+			job := jobNamed(first.Steps[0].Pipeline.Job)
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+
+			decision, err := steps.Decide(graph, rr, steps.Seen{
+				Jobs:  []batchv1.Job{*job},
+				Works: []platformv1alpha1.Work{pipelineWork("database-my-db-other-abcde", "other"), pipelineWork("database-my-db-db-12345", "db")},
+			}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(decision.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
+				HaveField("Pipeline.Job", job.Name),
+				HaveField("Pipeline.Work", "database-my-db-db-12345"),
+			)))
+		})
+
+		It("is filled in when the Work is seen after the step has already succeeded", func() {
+			rr := request("my-db", nil)
+			first, err := steps.Decide(graph, rr, steps.Seen{}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+			succeeded := first.Steps[0]
+			succeeded.Phase = platformv1alpha1.StepPhaseSucceeded
+			setStepStatus(rr, []platformv1alpha1.StepStatus{succeeded})
+
+			decision, err := steps.Decide(graph, rr, steps.Seen{Works: []platformv1alpha1.Work{pipelineWork("database-my-db-db-12345", "db")}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(decision.Objects).To(BeEmpty())
+			Expect(decision.Steps).To(ConsistOf(HaveField("Pipeline.Work", "database-my-db-db-12345")))
 		})
 	})
 
@@ -457,8 +508,18 @@ var _ = Describe("Decide", func() {
 			Expect(job.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Image", "acme/teardown:1.0")))
 			Expect(job.Spec.Template.Spec.InitContainers).NotTo(ContainElement(HaveField("Image", "acme/provision:1.0")))
 			Expect(decision.Steps).To(ConsistOf(SatisfyAll(
-				HaveField("ID", "db"), HaveField("Job", job.Name), HaveField("Phase", platformv1alpha1.StepPhaseRunning),
+				HaveField("ID", "db"), HaveField("Pipeline.Job", job.Name), HaveField("Phase", platformv1alpha1.StepPhaseRunning),
 			)))
+		})
+
+		It("records no Work for a delete pipeline", func() {
+			rr := request("my-db", map[string]any{"size": "small"})
+			decision, err := steps.DecideDelete(deleteGraph, rr, steps.Seen{Works: []platformv1alpha1.Work{{ObjectMeta: metav1.ObjectMeta{
+				Name: "database-my-db-db-12345", Labels: map[string]string{platformv1alpha1.PipelineNameLabel: "db"},
+			}}}}, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(decision.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
 		})
 
 		It("does nothing for a step with no delete pipeline", func() {

@@ -271,12 +271,25 @@ const (
 
 // StepStatus is how a step last ran.
 type StepStatus struct {
-	ID                 string      `json:"id"`
-	Hash               string      `json:"hash"`
-	Job                string      `json:"job,omitempty"`
-	Phase              StepPhase   `json:"phase"`
-	Message            string      `json:"message,omitempty"`
-	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
+	ID                 string               `json:"id"`
+	Hash               string               `json:"hash"`
+	Phase              StepPhase            `json:"phase"`
+	Message            string               `json:"message,omitempty"`
+	LastTransitionTime metav1.Time          `json:"lastTransitionTime"`
+	Pipeline           *PipelineStepStatus  `json:"pipeline,omitempty"`
+	Manifests          *ManifestsStepStatus `json:"manifests,omitempty"`
+}
+
+// PipelineStepStatus is what a pipeline step's latest run made.
+type PipelineStepStatus struct {
+	Job string `json:"job"`
+	// Empty until a configure pipeline has written its Work
+	Work string `json:"work,omitempty"`
+}
+
+// ManifestsStepStatus is the Work a manifests step writes.
+type ManifestsStepStatus struct {
+	Work string `json:"work"`
 }
 
 type WorkflowStatuses map[string]WorkflowStatus

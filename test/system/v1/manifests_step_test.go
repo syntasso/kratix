@@ -54,13 +54,14 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 		}).ShouldNot(BeEmpty())
 		Eventually(manifestsStepWorkContent).Should(ContainSubstring("blue"))
 
-		By("reporting the manifests step as succeeded with no Job, and becoming Ready")
+		By("reporting the manifests step as succeeded with its Work and no Job, and becoming Ready")
 		Eventually(func(g Gomega) {
 			request := manifestsStepRequest(g)
 			g.Expect(request.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", manifestsStepStepID),
 				HaveField("Phase", "Succeeded"),
-				HaveField("Job", BeEmpty()),
+				HaveField("Pipeline", BeNil()),
+				HaveField("Manifests.Work", manifestsStepWorkName),
 			)))
 			g.Expect(meta.FindStatusCondition(request.Status.Conditions, "Ready")).
 				To(HaveField("Status", metav1.ConditionTrue))

@@ -2413,12 +2413,24 @@ func addStepsStatusToCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 				Properties: map[string]apiextensionsv1.JSONSchemaProps{
 					"id":      {Type: "string"},
 					"hash":    {Type: "string"},
-					"job":     {Type: "string"},
 					"phase":   {Type: "string"},
 					"message": {Type: "string"},
 					"lastTransitionTime": {
 						Type:   "string",
 						Format: "datetime",
+					},
+					"pipeline": {
+						Type: "object",
+						Properties: map[string]apiextensionsv1.JSONSchemaProps{
+							"job":  {Type: "string"},
+							"work": {Type: "string"},
+						},
+					},
+					"manifests": {
+						Type: "object",
+						Properties: map[string]apiextensionsv1.JSONSchemaProps{
+							"work": {Type: "string"},
+						},
 					},
 				},
 			},
