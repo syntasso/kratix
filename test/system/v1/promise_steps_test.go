@@ -51,8 +51,8 @@ func promiseStepJobNames(action string) []string {
 
 func promiseExists(name string) bool {
 	GinkgoHelper()
-	output := platform.KubectlAllowFail("get", "promises.v1alpha1.platform.kratix.io", name, "-o=name")
-	return strings.Contains(output, name)
+	output := platform.Kubectl("get", "promises.v1alpha1.platform.kratix.io", name, "--ignore-not-found", "-o=name")
+	return strings.TrimSpace(output) != ""
 }
 
 func applyV1Promise(path string) {
@@ -95,7 +95,7 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 		var workName string
 		Eventually(func() string {
 			workName = platform.Kubectl("get", "works", "--namespace="+platformNamespace,
-				"--selector=kratix.io/promise-name="+promiseStepsName+",kratix.io/work-type=promise",
+				"--selector=kratix.io/promise-name="+promiseStepsName+",kratix.io/work-type=static-dependency",
 				"-o=jsonpath={.items[0].metadata.name}")
 			return workName
 		}).ShouldNot(BeEmpty())
