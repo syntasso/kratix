@@ -16,6 +16,7 @@ spec:
               - name: a-delete
                 image: ghcr.io/acme/a-delete:1.0
       - id: b
+        needs: [a]
         pipeline:
           configure:
             containers:

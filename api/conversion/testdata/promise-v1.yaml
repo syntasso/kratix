@@ -72,6 +72,7 @@ spec:
       namespace: dry-runs
     steps:
       - id: provision
+        needs: [cleanup]
         pipeline:
           metadata:
             labels:
@@ -125,6 +126,7 @@ spec:
               - name: deprovision
                 image: ghcr.io/acme/deprovision:1.0
       - id: backup
+        needs: [provision]
         pipeline:
           configure:
             containers:

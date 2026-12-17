@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/syntasso/kratix/api/conversion"
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -176,6 +177,12 @@ func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
 	v1Spec, err := conversion.V1SpecFromAnnotation(p)
 	if err != nil {
 		return err
+	}
+	if err := platformv1.ValidateSteps(v1Spec.Promise.Steps); err != nil {
+		return fmt.Errorf("spec.promise.steps: %w", err)
+	}
+	if err := platformv1.ValidateSteps(v1Spec.Resource.Steps); err != nil {
+		return fmt.Errorf("spec.resource.steps: %w", err)
 	}
 	expectedSpec, err := conversion.V1alpha1SpecFromV1(v1Spec)
 	if err != nil {

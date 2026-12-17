@@ -707,6 +707,87 @@ resource:
 `, `step "teardown" in spec.resource.steps sets pipeline.delete.rbac.permissions`),
 		)
 
+		DescribeTable("refuses steps whose needs can't be followed, naming the problem",
+			func(specYAML, expectedErr string) {
+				promise := v1WrittenPromise(specYAML)
+
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+
+				_, err = validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+			},
+			Entry("a step that needs a missing step", `
+resource:
+  steps:
+    - id: db
+      needs: [network]
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+`, `spec.resource.steps: step "db" needs "network", which is not a step here`),
+			Entry("a loop", `
+resource:
+  steps:
+    - id: network
+      needs: [db]
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+    - id: db
+      needs: [network]
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+`, `spec.resource.steps: steps need each other in a loop: network -> db -> network`),
+			Entry("a step that needs itself", `
+promise:
+  steps:
+    - id: install
+      needs: [install]
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+`, `spec.promise.steps: steps need each other in a loop: install -> install`),
+			Entry("a reserved id", `
+resource:
+  steps:
+    - id: self
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+`, `spec.resource.steps: step "self" has a reserved id; self, promise, each and global are reserved`),
+			Entry("two steps with the same id", `
+resource:
+  steps:
+    - id: db
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+    - id: db
+      manifests:
+        - {apiVersion: v1, kind: Namespace, metadata: {name: dbs}}
+`, `spec.resource.steps: more than one step has the id "db"`),
+		)
+
+		It("admits steps that need other steps", func() {
+			promise := v1WrittenPromise(`
+resource:
+  steps:
+    - id: network
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+    - id: db
+      needs: [network]
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+`)
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("admits rbac.serviceAccount", func() {
 			promise := v1WrittenPromise(`
 resource:
