@@ -336,7 +336,7 @@ var _ = Describe("Decide", func() {
 			}),
 			Entry("status has the current hash and Succeeded, no Job: no objects, entry kept", statusCase{
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseSucceeded,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.StepOutputs{Job: name}, Phase: platformv1alpha1.StepPhaseSucceeded,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseSucceeded,
@@ -344,7 +344,7 @@ var _ = Describe("Decide", func() {
 			Entry("phase unchanged: LastTransitionTime kept", statusCase{
 				job: func(name string) *batchv1.Job { return jobNamed(name) },
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.StepOutputs{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseRunning,
@@ -355,7 +355,7 @@ var _ = Describe("Decide", func() {
 					return &job
 				},
 				previous: func(hash, name string) *platformv1alpha1.StepStatus {
-					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.PipelineStepStatus{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
+					return &platformv1alpha1.StepStatus{ID: "db", Hash: hash, Pipeline: &platformv1alpha1.StepOutputs{Job: name}, Phase: platformv1alpha1.StepPhaseRunning,
 						LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}
 				},
 				wantPhase: platformv1alpha1.StepPhaseSucceeded, wantTransitions: true,
@@ -364,7 +364,7 @@ var _ = Describe("Decide", func() {
 
 		It("runs again with a new Job when an older hash Succeeded", func() {
 			rr := withSteps(request("my-db", map[string]any{"size": "large"}), platformv1alpha1.StepStatus{
-				ID: "db", Hash: "0000000000", Pipeline: &platformv1alpha1.PipelineStepStatus{Job: "my-db-db-0000000000"}, Phase: platformv1alpha1.StepPhaseSucceeded,
+				ID: "db", Hash: "0000000000", Pipeline: &platformv1alpha1.StepOutputs{Job: "my-db-db-0000000000"}, Phase: platformv1alpha1.StepPhaseSucceeded,
 				LastTransitionTime: metav1.NewTime(now.Add(-time.Hour)),
 			})
 

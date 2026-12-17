@@ -68,7 +68,7 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 		}
 		name := jobName(obj.GetName(), step.ID, hash)
 
-		pipelineStatus := &platformv1alpha1.PipelineStepStatus{Job: name}
+		pipelineStatus := &platformv1alpha1.StepOutputs{Job: name}
 		if action == platformv1alpha1.WorkflowActionConfigure {
 			pipelineStatus.Work = pipelineWorkName(seen, step.ID)
 		}

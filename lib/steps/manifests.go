@@ -32,7 +32,7 @@ func manifestsStepWork(graph Graph, step Step, obj *unstructured.Unstructured,
 	}
 	stepStatus := platformv1alpha1.StepStatus{
 		ID: step.ID, Hash: workHash, Phase: platformv1alpha1.StepPhaseSucceeded, LastTransitionTime: metav1.NewTime(now),
-		Manifests: &platformv1alpha1.ManifestsStepStatus{Work: work.Name},
+		Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
 	}
 	if last := findStepStatusWithHash(lastObservedStepStatuses, step.ID, workHash); last != nil && last.Phase == stepStatus.Phase {
 		stepStatus.LastTransitionTime = last.LastTransitionTime

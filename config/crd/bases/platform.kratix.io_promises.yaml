@@ -994,30 +994,28 @@ spec:
                           format: date-time
                           type: string
                         manifests:
-                          description: ManifestsStepStatus is the Work a manifests
-                            step writes.
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
                           properties:
+                            job:
+                              type: string
                             work:
                               type: string
-                          required:
-                          - work
                           type: object
                         message:
                           type: string
                         phase:
                           type: string
                         pipeline:
-                          description: PipelineStepStatus is what a pipeline step's
-                            latest run made.
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
                           properties:
                             job:
                               type: string
                             work:
-                              description: Empty until a configure pipeline has written
-                                its Work
                               type: string
-                          required:
-                          - job
                           type: object
                       required:
                       - hash
@@ -1430,30 +1428,28 @@ spec:
                           format: date-time
                           type: string
                         manifests:
-                          description: ManifestsStepStatus is the Work a manifests
-                            step writes.
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
                           properties:
+                            job:
+                              type: string
                             work:
                               type: string
-                          required:
-                          - work
                           type: object
                         message:
                           type: string
                         phase:
                           type: string
                         pipeline:
-                          description: PipelineStepStatus is what a pipeline step's
-                            latest run made.
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
                           properties:
                             job:
                               type: string
                             work:
-                              description: Empty until a configure pipeline has written
-                                its Work
                               type: string
-                          required:
-                          - job
                           type: object
                       required:
                       - hash
