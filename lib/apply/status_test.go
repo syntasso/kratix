@@ -5,6 +5,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,5 +71,30 @@ var _ = Describe("Status", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(written).To(BeFalse())
 		Expect(latest().GetResourceVersion()).To(Equal(before.GetResourceVersion()))
+	})
+
+	It("keeps a field another writer set on a typed object", func() {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pod-" + rand.String(6), Namespace: "default"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		readByKratix := pod.DeepCopy()
+
+		otherWrite := pod.DeepCopy()
+		otherWrite.Status.Message = "from-other-writer"
+		Expect(k8sClient.Status().Update(ctx, otherWrite)).To(Succeed())
+
+		written, err := apply.Status(ctx, k8sClient, readByKratix, func(latest *corev1.Pod) (bool, error) {
+			latest.Status.Reason = "FromKratix"
+			return true, nil
+		})
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(written).To(BeTrue())
+		got := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), got)).To(Succeed())
+		Expect(got.Status.Message).To(Equal("from-other-writer"))
+		Expect(got.Status.Reason).To(Equal("FromKratix"))
 	})
 })

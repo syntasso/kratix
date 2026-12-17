@@ -32,8 +32,11 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	if setPromiseStepsStatus(promise, decision) {
-		return true, r.Client.Status().Update(o.ctx, promise)
+	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
+		return setPromiseStepsStatus(latest, decision), nil
+	})
+	if err != nil || written {
+		return true, err
 	}
 	return !allStepsSucceeded(decision.Steps), nil
 }
@@ -97,13 +100,13 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	changed := !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, decision.Steps)
-	promise.Status.Kratix.Steps = decision.Steps
-	if updateConditionOnPromise(promise, deleteWorkflowCompletedCondition(decision.Steps)) {
-		changed = true
-	}
-	if changed {
-		return false, r.Client.Status().Update(o.ctx, promise)
+	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
+		changed := !equality.Semantic.DeepEqual(latest.Status.Kratix.Steps, decision.Steps)
+		latest.Status.Kratix.Steps = decision.Steps
+		return updateConditionOnPromise(latest, deleteWorkflowCompletedCondition(decision.Steps)) || changed, nil
+	})
+	if err != nil || written {
+		return false, err
 	}
 	return allStepsSucceeded(decision.Steps), nil
 }
