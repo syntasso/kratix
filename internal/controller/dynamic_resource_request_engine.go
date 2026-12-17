@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -188,25 +187,42 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 		return ctrl.Result{}, nil
 	}
 
-	finished, err := r.runDeleteSteps(o, promise, promiseVersion, rr)
+	graph, err := steps.Build(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	deleteSteps, statusWritten, err := r.runDeleteSteps(o, graph, promise, rr)
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			return fastRequeue, nil
 		}
 		return ctrl.Result{}, err
 	}
-	if !finished {
+	if statusWritten {
 		return ctrl.Result{}, nil
 	}
 
-	works, remaining, err := r.removeRequestObjects(o, promise, rr)
+	worksBeingRemoved, err := r.removeWorksNotWaitingOnADeleteStep(o, promise, rr, deleteSteps)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if len(works) > 0 {
-		return r.reportWorkRemovalDelivery(o, rr, works)
+	if len(worksBeingRemoved) > 0 {
+		return r.updateReconciledConditionWhileWorksAreRemoved(o, rr, worksBeingRemoved)
 	}
-	if remaining {
+	if !allStepsSucceeded(deleteSteps) {
+		return ctrl.Result{}, nil
+	}
+
+	jobsStillExist, err := r.removeRequestJobs(o, promise, rr)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	bindingStillExists, err := r.removeResourceBinding(o, promise, rr)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if jobsStillExist || bindingStillExists {
 		return fastRequeue, nil
 	}
 
@@ -220,32 +236,27 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 // is re-applied as v1; the engine's cleanup covers what they guarded.
 var v1RRCleanupFinalizers = append([]string{stepsCleanupFinalizer}, workflowRRFinalizers...)
 
-func (r *DynamicResourceRequestController) runDeleteSteps(o opts, promise *platformv1alpha1.Promise, promiseVersion string,
+func (r *DynamicResourceRequestController) runDeleteSteps(o opts, graph steps.Graph, promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
-) (bool, error) {
-	graph, err := steps.Build(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
-	if err != nil {
-		return false, err
-	}
-
+) ([]platformv1alpha1.StepStatus, bool, error) {
 	jobs := &batchv1.JobList{}
 	if err := r.APIReader.List(o.ctx, jobs,
 		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
 		requestJobLabels(promise, rr),
 		client.HasLabels{steps.StepLabel},
 	); err != nil {
-		return false, err
+		return nil, false, err
 	}
 
 	decision, err := steps.DecideDelete(graph, rr, steps.Seen{Jobs: jobs.Items}, time.Now())
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if len(decision.Steps) == 0 {
-		return true, nil
+		return nil, false, nil
 	}
 	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
-		return false, err
+		return nil, false, err
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
@@ -256,34 +267,49 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, promise *platf
 		condition := deleteWorkflowCompletedCondition(decision.Steps)
 		return resourceutil.SetConditionWithTransitionTime(latest, &condition) || changed, nil
 	})
-	if err != nil || written {
-		return false, err
-	}
-	return allStepsSucceeded(decision.Steps), nil
+	return decision.Steps, written, err
 }
 
-func (r *DynamicResourceRequestController) removeRequestObjects(o opts, promise *platformv1alpha1.Promise,
-	rr *unstructured.Unstructured,
-) ([]platformv1alpha1.Work, bool, error) {
-	// A request labelled as a dry run after it ran live has Works in both places.
-	worksNamespaces := []string{
-		promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false),
-		promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.DryRunEnabled),
-	}
-	var works []platformv1alpha1.Work
-	for _, namespace := range slices.Compact(slices.Sorted(slices.Values(worksNamespaces))) {
-		found, err := resourceutil.GetAllWorksForResource(r.APIReader, namespace, promise.GetName(), rr.GetName(), rr.GetNamespace())
-		if err != nil {
-			return nil, false, err
-		}
-		works = append(works, found...)
-	}
-	for i := range works {
-		if err := r.Client.Delete(o.ctx, &works[i]); client.IgnoreNotFound(err) != nil {
-			return nil, false, err
-		}
+// A step's Works carry its id as their pipeline name. They stay until the step's delete pipeline has
+// succeeded; the Works of a step with no delete pipeline go straight away.
+func (r *DynamicResourceRequestController) removeWorksNotWaitingOnADeleteStep(o opts, promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured, deleteSteps []platformv1alpha1.StepStatus,
+) ([]platformv1alpha1.Work, error) {
+	stepIsStillDeleting := map[string]bool{}
+	for _, step := range deleteSteps {
+		stepIsStillDeleting[step.ID] = step.Phase != platformv1alpha1.StepPhaseSucceeded
 	}
 
+	liveWorksNamespace := promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)
+	dryRunWorksNamespace := promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.DryRunEnabled)
+	worksNamespaces := []string{liveWorksNamespace}
+	// A request labelled as a dry run after it ran live has Works in both places.
+	if dryRunWorksNamespace != liveWorksNamespace {
+		worksNamespaces = append(worksNamespaces, dryRunWorksNamespace)
+	}
+
+	var worksBeingRemoved []platformv1alpha1.Work
+	for _, namespace := range worksNamespaces {
+		works, err := resourceutil.GetAllWorksForResource(r.APIReader, namespace, promise.GetName(), rr.GetName(), rr.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
+		for i := range works {
+			if stepIsStillDeleting[works[i].Labels[platformv1alpha1.PipelineNameLabel]] {
+				continue
+			}
+			if err := r.Client.Delete(o.ctx, &works[i]); client.IgnoreNotFound(err) != nil {
+				return nil, err
+			}
+			worksBeingRemoved = append(worksBeingRemoved, works[i])
+		}
+	}
+	return worksBeingRemoved, nil
+}
+
+func (r *DynamicResourceRequestController) removeRequestJobs(o opts, promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (bool, error) {
 	jobLabels := requestJobLabels(promise, rr)
 	jobLabels[platformv1alpha1.WorkflowTypeLabel] = string(platformv1alpha1.WorkflowTypeResource)
 	jobs := &batchv1.JobList{}
@@ -291,26 +317,31 @@ func (r *DynamicResourceRequestController) removeRequestObjects(o opts, promise 
 		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
 		jobLabels,
 	); err != nil {
-		return nil, false, err
+		return false, err
 	}
 	for i := range jobs.Items {
 		err := r.Client.Delete(o.ctx, &jobs.Items[i], client.PropagationPolicy(metav1.DeletePropagationBackground))
 		if client.IgnoreNotFound(err) != nil {
-			return nil, false, err
+			return false, err
 		}
 	}
+	return len(jobs.Items) > 0, nil
+}
 
+func (r *DynamicResourceRequestController) removeResourceBinding(o opts, promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (bool, error) {
 	binding, err := findResourceBinding(o.ctx, r.APIReader, rr.GetNamespace(), rr.GetName(), promise.GetName())
-	if err != nil && !errors.Is(err, errResourceBindingNotFound) {
-		return nil, false, err
+	if errors.Is(err, errResourceBindingNotFound) {
+		return false, nil
 	}
-	if binding != nil {
-		if err := r.Client.Delete(o.ctx, binding); client.IgnoreNotFound(err) != nil {
-			return nil, false, err
-		}
+	if err != nil {
+		return false, err
 	}
-
-	return works, len(jobs.Items) > 0 || binding != nil, nil
+	if err := r.Client.Delete(o.ctx, binding); client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func requestJobLabels(promise *platformv1alpha1.Promise, rr *unstructured.Unstructured) client.MatchingLabels {

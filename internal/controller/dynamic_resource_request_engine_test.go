@@ -116,6 +116,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				platformv1alpha1.PromiseNameLabel:  promise.GetName(),
 				platformv1alpha1.ResourceNameLabel: resReq.GetName(),
 				platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
+				platformv1alpha1.PipelineNameLabel: stepID,
 			},
 		}})).To(Succeed())
 	}
@@ -425,6 +426,23 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", resourceutil.PipelinesInProgressReason),
 			))
+		})
+
+		It("removes the Works of a pipeline that is not waiting on a delete step while the delete pipeline runs", func() {
+			Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+				Name:      "work-of-a-removed-step",
+				Namespace: resReq.GetNamespace(),
+				Labels: map[string]string{
+					platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+					platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+					platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
+					platformv1alpha1.PipelineNameLabel: "removed-step",
+				},
+			}})).To(Succeed())
+			reconcile()
+
+			Expect(requestWorks()).To(ConsistOf(HaveField("Name", "example-work")))
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
 		})
 
 		It("removes everything and then the request once the delete pipeline has finished", func() {

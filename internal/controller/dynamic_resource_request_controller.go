@@ -1423,7 +1423,7 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *plat
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.reportWorkRemovalDelivery(o, resourceRequest, remaining)
+		return r.updateReconciledConditionWhileWorksAreRemoved(o, resourceRequest, remaining)
 	}
 
 	if controllerutil.ContainsFinalizer(resourceRequest, removeAllWorkflowJobsFinalizer) {
@@ -1517,8 +1517,7 @@ func (r *DynamicResourceRequestController) deleteResourceBinding(o opts, rr *uns
 	return nil
 }
 
-// reportWorkRemovalDelivery sets Reconciled while a remaining Work's removal awaits delivery, failed or was rejected
-func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, resourceRequest *unstructured.Unstructured, works []platformv1alpha1.Work) (ctrl.Result, error) {
+func (r *DynamicResourceRequestController) updateReconciledConditionWhileWorksAreRemoved(o opts, resourceRequest *unstructured.Unstructured, works []platformv1alpha1.Work) (ctrl.Result, error) {
 	deliveries := resourceutil.DeliveryEntries(works)
 	writeFailed := resourceutil.AnyWorkWriteFailed(works)
 	if len(deliveries) == 0 && !writeFailed {

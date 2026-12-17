@@ -133,6 +133,7 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 
 		Eventually(oneStepDeleteJobNames).Should(ConsistOf(HavePrefix(oneStepRequestName + "-" + oneStepStepID + "-")))
 		Expect(oneStepRequestExists()).To(BeTrue())
+		Expect(oneStepWorkNames()).NotTo(BeEmpty())
 
 		Eventually(oneStepRequestExists).Should(BeFalse())
 		Expect(oneStepJobNames()).To(BeEmpty())
