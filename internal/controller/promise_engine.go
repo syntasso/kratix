@@ -15,7 +15,7 @@ import (
 	"github.com/syntasso/kratix/lib/steps"
 )
 
-func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (bool, error) {
+func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
 	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
@@ -118,7 +118,7 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 	return allStepsSucceeded(decision.Steps), nil
 }
 
-// removeWorksOfRemovedManifestsSteps deletes the Works, among those matching workLabels, of manifests
+// removeWorksOfRemovedManifestsSteps deletes the Works of manifests
 // steps that are no longer in graph.
 func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, namespace string,
 	workLabels client.MatchingLabels,

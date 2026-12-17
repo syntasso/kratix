@@ -16,39 +16,6 @@ import (
 )
 
 var _ = Describe("Decide for a manifests step", func() {
-	withSelectors := func(v1 *platformv1.Promise) *platformv1alpha1.Promise {
-		v1.Spec.DestinationSelectors = []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}}
-		promise := &platformv1alpha1.Promise{}
-		Expect(convertPromiseFromV1(v1, promise)).To(Succeed())
-		return promise
-	}
-
-	decide := func(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured) steps.Decision {
-		GinkgoHelper()
-		graph, err := steps.Build(promise, "", workflowType)
-		Expect(err).NotTo(HaveOccurred())
-		decision, err := steps.Decide(graph, obj, steps.Seen{}, time.Now())
-		Expect(err).NotTo(HaveOccurred())
-		return decision
-	}
-
-	workOf := func(decision steps.Decision) *platformv1alpha1.Work {
-		GinkgoHelper()
-		Expect(decision.Objects).To(HaveLen(1))
-		work, ok := decision.Objects[0].(*platformv1alpha1.Work)
-		Expect(ok).To(BeTrue(), "the object should be a Work")
-		return work
-	}
-
-	contentOf := func(work *platformv1alpha1.Work) string {
-		GinkgoHelper()
-		Expect(work.Spec.WorkloadGroups).To(HaveLen(1))
-		Expect(work.Spec.WorkloadGroups[0].Workloads).To(HaveLen(1))
-		content, err := compression.DecompressContent([]byte(work.Spec.WorkloadGroups[0].Workloads[0].Content))
-		Expect(err).NotTo(HaveOccurred())
-		return string(content)
-	}
-
 	Describe("on a request", func() {
 		var promise *platformv1alpha1.Promise
 
@@ -165,3 +132,37 @@ var _ = Describe("Decide for a manifests step", func() {
 		})
 	})
 })
+
+func withSelectors(v1 *platformv1.Promise) *platformv1alpha1.Promise {
+	GinkgoHelper()
+	v1.Spec.DestinationSelectors = []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}}
+	promise := &platformv1alpha1.Promise{}
+	Expect(convertPromiseFromV1(v1, promise)).To(Succeed())
+	return promise
+}
+
+func decide(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured) steps.Decision {
+	GinkgoHelper()
+	graph, err := steps.Build(promise, "", workflowType)
+	Expect(err).NotTo(HaveOccurred())
+	decision, err := steps.Decide(graph, obj, steps.Seen{}, time.Now())
+	Expect(err).NotTo(HaveOccurred())
+	return decision
+}
+
+func workOf(decision steps.Decision) *platformv1alpha1.Work {
+	GinkgoHelper()
+	Expect(decision.Objects).To(HaveLen(1))
+	work, ok := decision.Objects[0].(*platformv1alpha1.Work)
+	Expect(ok).To(BeTrue(), "the object should be a Work")
+	return work
+}
+
+func contentOf(work *platformv1alpha1.Work) string {
+	GinkgoHelper()
+	Expect(work.Spec.WorkloadGroups).To(HaveLen(1))
+	Expect(work.Spec.WorkloadGroups[0].Workloads).To(HaveLen(1))
+	content, err := compression.DecompressContent([]byte(work.Spec.WorkloadGroups[0].Workloads[0].Content))
+	Expect(err).NotTo(HaveOccurred())
+	return string(content)
+}

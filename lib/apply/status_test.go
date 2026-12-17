@@ -73,7 +73,7 @@ var _ = Describe("Status", func() {
 		Expect(latest().GetResourceVersion()).To(Equal(before.GetResourceVersion()))
 	})
 
-	It("keeps a field another writer set on a typed object", func() {
+	It("keeps status fields another writer set, on a typed object", func() {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "pod-" + rand.String(6), Namespace: "default"},
 			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}},

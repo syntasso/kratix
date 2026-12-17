@@ -23,7 +23,7 @@ func Status[T client.Object](ctx context.Context, c client.Client, obj T, set fu
 		}
 		err = c.Status().Update(ctx, current)
 		if k8serrors.IsConflict(err) {
-			latest := emptyLike(obj)
+			latest := newOfType(obj)
 			if getErr := c.Get(ctx, client.ObjectKeyFromObject(obj), latest); getErr != nil {
 				return getErr
 			}
@@ -36,9 +36,9 @@ func Status[T client.Object](ctx context.Context, c client.Client, obj T, set fu
 	return written, err
 }
 
-// emptyLike reads into a fresh object because decoding into a used one keeps fields the
-// server no longer has. The kind is copied so an unstructured object can be read.
-func emptyLike[T client.Object](obj T) T {
+// Decoding into a used object keeps fields the server no longer has. The kind is copied so an
+// unstructured object can be read.
+func newOfType[T client.Object](obj T) T {
 	empty := reflect.New(reflect.TypeOf(obj).Elem()).Interface().(T)
 	empty.GetObjectKind().SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
 	return empty
