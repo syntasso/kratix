@@ -42,7 +42,7 @@ func readyConditionsSnapshotOfRequest(g Gomega, requestName string) readyConditi
 }
 
 func readyConditionsSnapshotOfPromise(g Gomega, promiseName string) readyConditionsSnapshot {
-	output := platform.KubectlG(g, "get", "promise", promiseName, "-o=json")
+	output := platform.KubectlG(g, "get", "promises.v1alpha1.platform.kratix.io", promiseName, "-o=json")
 	var snapshot readyConditionsSnapshot
 	g.Expect(json.Unmarshal([]byte(output), &snapshot)).To(Succeed())
 	return snapshot
@@ -65,12 +65,12 @@ var _ = Describe("Ready, Reconciling and Stalled conditions on a request", Order
 		readyConditionsSetTimeouts()
 		platform.Kubectl("apply", "-f", filepath.Join(readyConditionsAssetsPath, "promise.yaml"))
 		Eventually(func() string {
-			return platform.Kubectl("get", "promise", readyConditionsPromiseName, "-o=jsonpath={.status.status}")
+			return platform.Kubectl("get", "promises.v1alpha1.platform.kratix.io", readyConditionsPromiseName, "-o=jsonpath={.status.status}")
 		}).Should(Equal("Available"))
 	})
 
 	AfterAll(func() {
-		platform.EventuallyKubectlDelete("promise", readyConditionsPromiseName)
+		platform.EventuallyKubectlDelete("promises.v1alpha1.platform.kratix.io", readyConditionsPromiseName)
 	})
 
 	It("becomes Ready once its pipeline has finished and its Works have succeeded", func() {
@@ -164,8 +164,8 @@ var _ = Describe("Ready, Reconciling and Stalled conditions on a Promise", func(
 	})
 
 	AfterEach(func() {
-		platform.EventuallyKubectlDelete("promise", readyConditionsPromiseWithRequirement)
-		platform.EventuallyKubectlDelete("promise", readyConditionsRequiredPromiseName)
+		platform.EventuallyKubectlDelete("promises.v1alpha1.platform.kratix.io", readyConditionsPromiseWithRequirement)
+		platform.EventuallyKubectlDelete("promises.v1alpha1.platform.kratix.io", readyConditionsRequiredPromiseName)
 	})
 
 	It("is not Ready until the Promises it requires are installed", func() {

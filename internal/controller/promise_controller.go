@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/go-logr/logr"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/lib/kstatus"
 	"github.com/syntasso/kratix/lib/resourceutil"
@@ -94,20 +94,20 @@ type PromiseReconciler struct {
 }
 
 const (
-	resourceRequestCleanupFinalizer = v1alpha1.KratixPrefix + "resource-request-cleanup"
+	resourceRequestCleanupFinalizer = platformv1alpha1.KratixPrefix + "resource-request-cleanup"
 	// TODO fix the name of this finalizer: dependant -> dependent (breaking change)
-	dynamicControllerDependantResourcesCleanupFinalizer = v1alpha1.KratixPrefix + "dynamic-controller-dependant-resources-cleanup"
-	crdCleanupFinalizer                                 = v1alpha1.KratixPrefix + "api-crd-cleanup"
-	dependenciesCleanupFinalizer                        = v1alpha1.KratixPrefix + "dependencies-cleanup"
-	revisionCleanupFinalizer                            = v1alpha1.KratixPrefix + "revision-cleanup"
-	lastUpdatedAtAnnotation                             = v1alpha1.KratixPrefix + "last-updated-at"
+	dynamicControllerDependantResourcesCleanupFinalizer = platformv1alpha1.KratixPrefix + "dynamic-controller-dependant-resources-cleanup"
+	crdCleanupFinalizer                                 = platformv1alpha1.KratixPrefix + "api-crd-cleanup"
+	dependenciesCleanupFinalizer                        = platformv1alpha1.KratixPrefix + "dependencies-cleanup"
+	revisionCleanupFinalizer                            = platformv1alpha1.KratixPrefix + "revision-cleanup"
+	lastUpdatedAtAnnotation                             = platformv1alpha1.KratixPrefix + "last-updated-at"
 
 	requirementStateInstalled                      = "Requirement installed"
 	requirementStateNotInstalled                   = "Requirement not installed"
 	requirementStateNotInstalledAtSpecifiedVersion = "Requirement not installed at the specified version"
 	requirementStateNotAvailable                   = "Requirement not available"
 	requirementUnknownInstallationState            = "Requirement state unknown"
-	pauseReconciliationLabel                       = v1alpha1.KratixPrefix + "paused"
+	pauseReconciliationLabel                       = platformv1alpha1.KratixPrefix + "paused"
 )
 
 var (
@@ -150,7 +150,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	if r.StartedDynamicControllers == nil {
 		r.StartedDynamicControllers = make(map[string]*DynamicResourceRequestController)
 	}
-	promise := &v1alpha1.Promise{}
+	promise := &platformv1alpha1.Promise{}
 	if err := r.Client.Get(ctx, req.NamespacedName, promise); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -205,15 +205,15 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	originalStatus := promise.Status.Kratix.Status
 	// Copied because GetCondition points into the conditions that are marked unavailable below.
 	var originalAvailableCondition *metav1.Condition
-	if condition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType); condition != nil {
+	if condition := promise.GetCondition(platformv1alpha1.PromiseAvailableConditionType); condition != nil {
 		conditionCopy := *condition
 		originalAvailableCondition = &conditionCopy
 	}
 
 	// Set status to unavailable, at the end of this function we set it to
 	// available. If at any time we return early, it persisted as unavailable
-	promise.Status.Status = v1alpha1.PromiseStatusUnavailable
-	promise.Status.Kratix.Status = v1alpha1.PromiseStatusUnavailable
+	promise.Status.Status = platformv1alpha1.PromiseStatusUnavailable
+	promise.Status.Kratix.Status = platformv1alpha1.PromiseStatusUnavailable
 
 	// Mark the Promise.Status.Conditions to Unavailable
 	updateConditionOnPromise(promise, promiseUnavailableStatusCondition())
@@ -301,14 +301,14 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	} else {
 		logging.Debug(logger, "Promise only contains dependencies; skipping API and dynamic controller creation")
 
-		if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+		if meta.IsStatusConditionFalse(promise.Status.Conditions, platformv1alpha1.PromiseRequirementsFulfilledCondition) {
 			logging.Warn(logger, "requirements not fulfilled; Promise not available", "requirementsStatus", promise.Status.RequiredPromises)
 			return slowRequeue, nil
 		}
 	}
 
 	// If the originalStatus was not equal to `Available` then set the PromiseStatus to Available and exit reconciliation loop
-	if originalStatus != v1alpha1.PromiseStatusAvailable {
+	if originalStatus != platformv1alpha1.PromiseStatusAvailable {
 		return r.setPromiseStatusToAvailable(ctx, promise, logger)
 	}
 
@@ -331,7 +331,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	}
 
 	completedCond := promise.GetCondition(string(resourceutil.ConfigureWorkflowCompletedCondition))
-	if !promise.HasPipeline(v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowActionConfigure) ||
+	if !promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionConfigure) ||
 		(completedCond != nil && completedCond.Status == metav1.ConditionTrue) {
 		if completedCond != nil {
 			r.EventRecorder.Eventf(promise, nil, v1.EventTypeNormal, "ConfigureWorkflowCompleted", "ConfigureWorkflowCompleted", "All workflows completed")
@@ -342,7 +342,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	return ctrl.Result{}, nil
 }
 
-func (r *PromiseReconciler) syncPromiseFinalizers(promise *v1alpha1.Promise) bool {
+func (r *PromiseReconciler) syncPromiseFinalizers(promise *platformv1alpha1.Promise) bool {
 	finalizersChanged := addMissingFinalizersToResource(promise, r.promiseFinalizers(promise))
 
 	if shouldRemoveDeleteWorkflowsFinalizer(promise) {
@@ -368,15 +368,15 @@ func addMissingFinalizersToResource(resource client.Object, finalizers []string)
 	return finalizersChanged
 }
 
-func shouldRemoveDeleteWorkflowsFinalizer(promise *v1alpha1.Promise) bool {
-	return !promise.HasPipeline(v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowActionDelete) &&
+func shouldRemoveDeleteWorkflowsFinalizer(promise *platformv1alpha1.Promise) bool {
+	return !promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) &&
 		controllerutil.ContainsFinalizer(promise, runDeleteWorkflowsFinalizer)
 }
 
-func (r *PromiseReconciler) handlePromiseVersion(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
+func (r *PromiseReconciler) handlePromiseVersion(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
 	var promiseVersion string
 	var found bool
-	if promiseVersion, found = promise.Labels[v1alpha1.PromiseVersionLabel]; found {
+	if promiseVersion, found = promise.Labels[platformv1alpha1.PromiseVersionLabel]; found {
 		if promise.Status.Version != promiseVersion && promise.Status.Kratix.Version != promiseVersion {
 			promise.Status.Version = promiseVersion
 			promise.Status.Kratix.Version = promiseVersion
@@ -385,9 +385,9 @@ func (r *PromiseReconciler) handlePromiseVersion(ctx context.Context, promise *v
 	}
 
 	promiseVersion = revisionVersion(promise)
-	revision := v1alpha1.NewPromiseRevision(promise, promiseVersion)
+	revision := platformv1alpha1.NewPromiseRevision(promise, promiseVersion)
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, revision, func() error {
-		revision.Spec.PromiseRef = v1alpha1.PromiseRef{Name: promise.Name}
+		revision.Spec.PromiseRef = platformv1alpha1.PromiseRef{Name: promise.Name}
 		revision.Spec.PromiseSpec = promise.Spec
 		revision.Spec.Version = promiseVersion
 		l := revision.GetLabels()
@@ -399,25 +399,25 @@ func (r *PromiseReconciler) handlePromiseVersion(ctx context.Context, promise *v
 		// it here would overwrite the one override path that works for that population, and
 		// the delete arm would erase it the moment the artefact stops carrying a value.
 		if _, managedByPromiseRelease := promise.Labels[promiseReleaseNameLabel]; !managedByPromiseRelease {
-			if interval, ok := promise.GetAnnotations()[v1alpha1.ReconciliationIntervalAnnotation]; ok {
+			if interval, ok := promise.GetAnnotations()[platformv1alpha1.ReconciliationIntervalAnnotation]; ok {
 				annotations := revision.GetAnnotations()
 				if annotations == nil {
 					annotations = map[string]string{}
 				}
-				annotations[v1alpha1.ReconciliationIntervalAnnotation] = interval
+				annotations[platformv1alpha1.ReconciliationIntervalAnnotation] = interval
 				revision.SetAnnotations(annotations)
 
 				// A Promise can carry an out-of-policy value from before the admission check
 				// existed; mirroring it here would fail the write on the revision's own
 				// webhook and abort this reconcile before the Promise's status is written.
 				_, reconciliationIntervalSource := revision.ReconciliationInterval(r.ReconciliationInterval)
-				if reconciliationIntervalSource != v1alpha1.ReconciliationIntervalFromAnnotation {
-					delete(revision.GetAnnotations(), v1alpha1.ReconciliationIntervalAnnotation)
+				if reconciliationIntervalSource != platformv1alpha1.ReconciliationIntervalFromAnnotation {
+					delete(revision.GetAnnotations(), platformv1alpha1.ReconciliationIntervalAnnotation)
 					logging.Warn(logger, "Promise reconciliation-interval annotation declined; not mirrored onto revision",
-						"promise", promise.GetName(), "annotation", v1alpha1.ReconciliationIntervalAnnotation)
+						"promise", promise.GetName(), "annotation", platformv1alpha1.ReconciliationIntervalAnnotation)
 				}
 			} else {
-				delete(revision.GetAnnotations(), v1alpha1.ReconciliationIntervalAnnotation)
+				delete(revision.GetAnnotations(), platformv1alpha1.ReconciliationIntervalAnnotation)
 			}
 		}
 
@@ -433,7 +433,7 @@ func (r *PromiseReconciler) handlePromiseVersion(ctx context.Context, promise *v
 	return ctrl.Result{}, nil
 }
 
-func (r *PromiseReconciler) setPausedReconciliationStatusConditions(ctx context.Context, promise *v1alpha1.Promise, eventMsg string) error {
+func (r *PromiseReconciler) setPausedReconciliationStatusConditions(ctx context.Context, promise *platformv1alpha1.Promise, eventMsg string) error {
 	return r.setPromiseUnavailableStatusConditions(
 		ctx,
 		promise,
@@ -445,7 +445,7 @@ func (r *PromiseReconciler) setPausedReconciliationStatusConditions(ctx context.
 	)
 }
 
-func (r *PromiseReconciler) setDeleteWorkflowSuspendedCondition(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) setDeleteWorkflowSuspendedCondition(o opts, promise *platformv1alpha1.Promise) error {
 	existing := meta.FindStatusCondition(promise.Status.Conditions, string(resourceutil.DeleteWorkflowCompletedCondition))
 	if existing == nil ||
 		existing.Status != metav1.ConditionFalse ||
@@ -462,7 +462,7 @@ func (r *PromiseReconciler) setDeleteWorkflowSuspendedCondition(o opts, promise 
 	return nil
 }
 
-func (r *PromiseReconciler) setWorkflowSuspendedStatusCondition(ctx context.Context, promise *v1alpha1.Promise, eventMsg string) error {
+func (r *PromiseReconciler) setWorkflowSuspendedStatusCondition(ctx context.Context, promise *platformv1alpha1.Promise, eventMsg string) error {
 	return r.setPromiseUnavailableStatusConditions(
 		ctx,
 		promise,
@@ -476,7 +476,7 @@ func (r *PromiseReconciler) setWorkflowSuspendedStatusCondition(ctx context.Cont
 
 func (r *PromiseReconciler) setPromiseUnavailableStatusConditions(
 	ctx context.Context,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	availableCondition metav1.Condition,
 	reconciledCondition metav1.Condition,
 	expectedReconciledMessage string,
@@ -484,14 +484,14 @@ func (r *PromiseReconciler) setPromiseUnavailableStatusConditions(
 	eventMsg string,
 ) error {
 	var updated bool
-	available := promise.GetCondition(v1alpha1.PromiseStatusAvailable)
+	available := promise.GetCondition(platformv1alpha1.PromiseStatusAvailable)
 	if available == nil ||
 		available.Status != availableCondition.Status ||
 		available.Reason != availableCondition.Reason ||
 		available.Message != availableCondition.Message {
 		updateConditionOnPromise(promise, availableCondition)
-		promise.Status.Status = v1alpha1.PromiseStatusUnavailable
-		promise.Status.Kratix.Status = v1alpha1.PromiseStatusUnavailable
+		promise.Status.Status = platformv1alpha1.PromiseStatusUnavailable
+		promise.Status.Kratix.Status = platformv1alpha1.PromiseStatusUnavailable
 		updated = true
 	}
 
@@ -509,7 +509,7 @@ func (r *PromiseReconciler) setPromiseUnavailableStatusConditions(
 	return r.Client.Status().Update(ctx, promise)
 }
 
-func resetPromiseWorkflowPipelinesToPending(promise *v1alpha1.Promise) {
+func resetPromiseWorkflowPipelinesToPending(promise *platformv1alpha1.Promise) {
 	workflowKey := "configure"
 	if !promise.DeletionTimestamp.IsZero() {
 		workflowKey = "delete"
@@ -520,14 +520,14 @@ func resetPromiseWorkflowPipelinesToPending(promise *v1alpha1.Promise) {
 	}
 	status.SuspendedGeneration = 0
 	for i := range status.Pipelines {
-		status.Pipelines[i].Phase = v1alpha1.WorkflowPhasePending
+		status.Pipelines[i].Phase = platformv1alpha1.WorkflowPhasePending
 		status.Pipelines[i].Message = ""
 		status.Pipelines[i].LastTransitionTime = metav1.Now()
 	}
 	promise.Status.Kratix.Workflows[workflowKey] = status
 }
 
-func (r *PromiseReconciler) generateConditions(ctx context.Context, promise *v1alpha1.Promise) (bool, error) {
+func (r *PromiseReconciler) generateConditions(ctx context.Context, promise *platformv1alpha1.Promise) (bool, error) {
 	failed, misplaced, pending, ready, err := r.getWorksStatus(ctx, promise)
 	if err != nil {
 		return false, err
@@ -538,7 +538,7 @@ func (r *PromiseReconciler) generateConditions(ctx context.Context, promise *v1a
 	return worksSucceededUpdate || reconciledUpdate, nil
 }
 
-func (r *PromiseReconciler) updateReconciledCondition(promise *v1alpha1.Promise) bool {
+func (r *PromiseReconciler) updateReconciledCondition(promise *platformv1alpha1.Promise) bool {
 	desired, ok := desiredReconciledCondition(promise)
 	if !ok || !updateConditionOnPromise(promise, desired) {
 		return false
@@ -553,10 +553,10 @@ func (r *PromiseReconciler) updateReconciledCondition(promise *v1alpha1.Promise)
 // desiredReconciledCondition reports what the Reconciled condition should say, read off the
 // conditions the rest of the reconcile has already written. It returns false when none of the
 // cases apply, meaning the existing condition should be left as it is.
-func desiredReconciledCondition(promise *v1alpha1.Promise) (metav1.Condition, bool) {
+func desiredReconciledCondition(promise *platformv1alpha1.Promise) (metav1.Condition, bool) {
 	workflowCompleted := promise.GetCondition(string(resourceutil.ConfigureWorkflowCompletedCondition))
-	worksSucceeded := promise.GetCondition(v1alpha1.PromiseWorksSucceededCondition)
-	requirementsFulfilled := promise.GetCondition(v1alpha1.PromiseRequirementsFulfilledCondition)
+	worksSucceeded := promise.GetCondition(platformv1alpha1.PromiseWorksSucceededCondition)
+	requirementsFulfilled := promise.GetCondition(platformv1alpha1.PromiseRequirementsFulfilledCondition)
 
 	workflowRunning := workflowCompleted != nil &&
 		workflowCompleted.Status == metav1.ConditionFalse &&
@@ -568,7 +568,7 @@ func desiredReconciledCondition(promise *v1alpha1.Promise) (metav1.Condition, bo
 	// Nothing writes ConfigureWorkflowCompleted for a Promise with no promise-level configure
 	// workflow, so those have no workflow left to wait on.
 	workflowDone := (workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionTrue) ||
-		(workflowCompleted == nil && !promise.HasPipeline(v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowActionConfigure))
+		(workflowCompleted == nil && !promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionConfigure))
 
 	worksPending := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionUnknown
 	worksFailed := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionFalse
@@ -599,7 +599,7 @@ func desiredReconciledCondition(promise *v1alpha1.Promise) (metav1.Condition, bo
 }
 
 func (r *PromiseReconciler) getWorksStatus(ctx context.Context,
-	promise *v1alpha1.Promise) ([]string,
+	promise *platformv1alpha1.Promise) ([]string,
 	[]string,
 	[]string,
 	[]string,
@@ -610,7 +610,7 @@ func (r *PromiseReconciler) getWorksStatus(ctx context.Context,
 			"",
 			"",
 			"",
-			v1alpha1.WorkTypePromise),
+			platformv1alpha1.WorkTypePromise),
 	)
 	selector, err := labels.Parse(workSelectorLabel)
 	if err != nil {
@@ -618,7 +618,7 @@ func (r *PromiseReconciler) getWorksStatus(ctx context.Context,
 		return nil, nil, nil, nil, err
 	}
 
-	var works v1alpha1.WorkList
+	var works platformv1alpha1.WorkList
 	err = r.Client.List(ctx, &works, &client.ListOptions{
 		Namespace:     promise.GetNamespace(),
 		LabelSelector: selector,
@@ -650,7 +650,7 @@ func (r *PromiseReconciler) getWorksStatus(ctx context.Context,
 }
 
 func (r *PromiseReconciler) updateWorksSucceededCondition(
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	failed,
 	pending,
 	_,
@@ -690,11 +690,11 @@ func (r *PromiseReconciler) updateWorksSucceededCondition(
 
 func (r *PromiseReconciler) updateStatusAfterRequirementsChanged(
 	ctx context.Context,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	originalStatus string,
 	logger logr.Logger,
 ) (ctrl.Result, error) {
-	if meta.IsStatusConditionFalse(promise.Status.Conditions, v1alpha1.PromiseRequirementsFulfilledCondition) {
+	if meta.IsStatusConditionFalse(promise.Status.Conditions, platformv1alpha1.PromiseRequirementsFulfilledCondition) {
 		// Mark the Promise.Status.Conditions to `Message: "Pending"`
 		updateConditionOnPromise(promise, promiseReconciledPendingCondition("RequirementsNotFulfilled"))
 	}
@@ -705,7 +705,7 @@ func (r *PromiseReconciler) updateStatusAfterRequirementsChanged(
 
 	// If the originalStatus was available, now we have transitioned to an Unavailable or Pending state
 	// therefore we need to produce an event to inform of this transition
-	if originalStatus == v1alpha1.PromiseStatusAvailable {
+	if originalStatus == platformv1alpha1.PromiseStatusAvailable {
 		msg := "Promise no longer available: Requirements have changed"
 		r.EventRecorder.Eventf(promise, nil, "Warning", "Unavailable", "Unavailable", "%s", msg)
 		logging.Info(r.Log, msg)
@@ -715,7 +715,7 @@ func (r *PromiseReconciler) updateStatusAfterRequirementsChanged(
 	return ctrl.Result{}, nil
 }
 
-func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise,
+func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.Logger, promise *platformv1alpha1.Promise,
 	rrGVK *schema.GroupVersionKind, originalPromiseAvailability string, originalAvailableCondition *metav1.Condition) (ctrl.Result, error) {
 	logging.Debug(logger, "reconciling resource requests", "promiseName", promise.Name)
 	if err := r.reconcileAllRRs(ctx, promise, rrGVK); err != nil {
@@ -737,9 +737,9 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 	// and set it back to available before we update the promise status to avoid flickering promise availability.
 	// Resource requests back off while the PromiseAvailable condition is False, so a flicker
 	// here would delay the resource requests this function has just asked to re-run.
-	if originalPromiseAvailability == v1alpha1.PromiseStatusAvailable {
-		promise.Status.Status = v1alpha1.PromiseStatusAvailable
-		promise.Status.Kratix.Status = v1alpha1.PromiseStatusAvailable
+	if originalPromiseAvailability == platformv1alpha1.PromiseStatusAvailable {
+		promise.Status.Status = platformv1alpha1.PromiseStatusAvailable
+		promise.Status.Kratix.Status = platformv1alpha1.PromiseStatusAvailable
 		if originalAvailableCondition != nil {
 			updateConditionOnPromise(promise, *originalAvailableCondition)
 		}
@@ -748,14 +748,14 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 	return r.updatePromiseStatus(ctx, promise)
 }
 
-func (r *PromiseReconciler) nextReconciliation(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) ctrl.Result {
+func (r *PromiseReconciler) nextReconciliation(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) ctrl.Result {
 	interval, source := r.resolveReconciliationInterval(ctx, promise, logger)
 	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source)
 	return ctrl.Result{RequeueAfter: interval}
 }
 
 // resolveReconciliationInterval returns a Promise's next reconciliation interval and its source.
-func (r *PromiseReconciler) resolveReconciliationInterval(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (time.Duration, string) {
+func (r *PromiseReconciler) resolveReconciliationInterval(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) (time.Duration, string) {
 	revision, err := latestRevision(ctx, r.Client, promise)
 	if err == nil {
 		interval, source := revision.ReconciliationInterval(r.ReconciliationInterval)
@@ -774,27 +774,27 @@ func (r *PromiseReconciler) resolveReconciliationInterval(ctx context.Context, p
 
 func promiseAvailableStatusCondition(lastTransitionTime metav1.Time) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseAvailableConditionType,
+		Type:               platformv1alpha1.PromiseAvailableConditionType,
 		LastTransitionTime: lastTransitionTime,
 		Status:             metav1.ConditionTrue,
 		Message:            "Ready to fulfil resource requests",
-		Reason:             v1alpha1.PromiseAvailableConditionTrueReason,
+		Reason:             platformv1alpha1.PromiseAvailableConditionTrueReason,
 	}
 }
 
 func promiseUnavailableStatusCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseAvailableConditionType,
+		Type:               platformv1alpha1.PromiseAvailableConditionType,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Cannot fulfil resource requests",
-		Reason:             v1alpha1.PromiseAvailableConditionFalseReason,
+		Reason:             platformv1alpha1.PromiseAvailableConditionFalseReason,
 	}
 }
 
 func promiseAvailablePausedStatusCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseAvailableConditionType,
+		Type:               platformv1alpha1.PromiseAvailableConditionType,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Paused",
@@ -804,7 +804,7 @@ func promiseAvailablePausedStatusCondition() metav1.Condition {
 
 func promiseAvailableSuspendedStatusCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseAvailableConditionType,
+		Type:               platformv1alpha1.PromiseAvailableConditionType,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Suspended",
@@ -814,7 +814,7 @@ func promiseAvailableSuspendedStatusCondition() metav1.Condition {
 
 func promiseWorksSucceededStatusCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseWorksSucceededCondition,
+		Type:               platformv1alpha1.PromiseWorksSucceededCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionTrue,
 		Message:            "All works associated with this promise are ready",
@@ -824,7 +824,7 @@ func promiseWorksSucceededStatusCondition() metav1.Condition {
 
 func promiseWorksSucceededUnknownCondition(pendingWorks []string) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseWorksSucceededCondition,
+		Type:               platformv1alpha1.PromiseWorksSucceededCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            fmt.Sprintf("Some works associated with this promise are not ready: %s", pendingWorks),
@@ -834,7 +834,7 @@ func promiseWorksSucceededUnknownCondition(pendingWorks []string) metav1.Conditi
 
 func promiseWorksSucceededFailedCondition(failedWorks []string) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseWorksSucceededCondition,
+		Type:               platformv1alpha1.PromiseWorksSucceededCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            fmt.Sprintf("Some works associated with this promise are not ready: %s", failedWorks),
@@ -844,7 +844,7 @@ func promiseWorksSucceededFailedCondition(failedWorks []string) metav1.Condition
 
 func promiseWorksSucceededMisplacedCondition(misplacedWorks []string) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseWorksSucceededCondition,
+		Type:               platformv1alpha1.PromiseWorksSucceededCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            fmt.Sprintf("Some works associated with this promise are misplaced: %s", misplacedWorks),
@@ -854,7 +854,7 @@ func promiseWorksSucceededMisplacedCondition(misplacedWorks []string) metav1.Con
 
 func promiseReconciledFailingCondition(reason string) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseReconciledCondition,
+		Type:               platformv1alpha1.PromiseReconciledCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionFalse,
 		Message:            "Failing",
@@ -864,7 +864,7 @@ func promiseReconciledFailingCondition(reason string) metav1.Condition {
 
 func promiseReconciledPendingCondition(reason string) metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseReconciledCondition,
+		Type:               platformv1alpha1.PromiseReconciledCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Pending",
@@ -874,7 +874,7 @@ func promiseReconciledPendingCondition(reason string) metav1.Condition {
 
 func promiseReconciledPausedCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseReconciledCondition,
+		Type:               platformv1alpha1.PromiseReconciledCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
@@ -884,7 +884,7 @@ func promiseReconciledPausedCondition() metav1.Condition {
 
 func promiseReconciledSuspendedCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseReconciledCondition,
+		Type:               platformv1alpha1.PromiseReconciledCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
@@ -894,7 +894,7 @@ func promiseReconciledSuspendedCondition() metav1.Condition {
 
 func promiseReconciledCondition() metav1.Condition {
 	return metav1.Condition{
-		Type:               v1alpha1.PromiseReconciledCondition,
+		Type:               platformv1alpha1.PromiseReconciledCondition,
 		LastTransitionTime: metav1.Time{Time: time.Now()},
 		Status:             metav1.ConditionTrue,
 		Message:            "Reconciled",
@@ -902,7 +902,7 @@ func promiseReconciledCondition() metav1.Condition {
 	}
 }
 
-func (r *PromiseReconciler) refreshRequirementsStatus(ctx context.Context, promise *v1alpha1.Promise) bool {
+func (r *PromiseReconciler) refreshRequirementsStatus(ctx context.Context, promise *platformv1alpha1.Promise) bool {
 	previousRequiredPromises := promise.Status.RequiredPromises
 	if len(promise.Spec.RequiredPromises) == 0 && len(previousRequiredPromises) == 0 {
 		return false
@@ -920,7 +920,7 @@ func (r *PromiseReconciler) refreshRequirementsStatus(ctx context.Context, promi
 	return conditionsFieldChanged || requirementsFieldChanged
 }
 
-func shouldReconcileResources(promise *v1alpha1.Promise) bool {
+func shouldReconcileResources(promise *platformv1alpha1.Promise) bool {
 	if promise.Labels != nil && promise.Labels[resourceutil.ReconcileResourcesLabel] == "true" {
 		return true
 	}
@@ -931,13 +931,13 @@ func shouldReconcileResources(promise *v1alpha1.Promise) bool {
 	return false
 }
 
-func (r *PromiseReconciler) markLatestGenerationAsObserved(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
+func (r *PromiseReconciler) markLatestGenerationAsObserved(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
 	logging.Debug(logger, "updating observed generation", "from", promise.Status.ObservedGeneration, "to", promise.GetGeneration())
 	observedGenerationPatch := fmt.Sprintf(`{"status":{"observedGeneration":%d}}`, promise.GetGeneration())
 	return ctrl.Result{}, r.Client.Status().Patch(ctx, promise, client.RawPatch(types.MergePatchType, []byte(observedGenerationPatch)))
 }
 
-func setV1Status(promise *v1alpha1.Promise) bool {
+func setV1Status(promise *platformv1alpha1.Promise) bool {
 	if !promise.DeletionTimestamp.IsZero() {
 		return false
 	}
@@ -952,7 +952,7 @@ func setV1Status(promise *v1alpha1.Promise) bool {
 	return conditionsChanged
 }
 
-func setV1Conditions(promise *v1alpha1.Promise) bool {
+func setV1Conditions(promise *platformv1alpha1.Promise) bool {
 	ready, reconciling, stalled := kstatus.ConditionsForPromise(kstatus.PromiseState{
 		Generation:         promise.GetGeneration(),
 		ObservedGeneration: promise.Status.ObservedGeneration,
@@ -968,7 +968,7 @@ func setV1Conditions(promise *v1alpha1.Promise) bool {
 	return conditionsChanged
 }
 
-func (r *PromiseReconciler) removeReconcileResourcesLabel(ctx context.Context, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) removeReconcileResourcesLabel(ctx context.Context, promise *platformv1alpha1.Promise) error {
 	delete(promise.Labels, resourceutil.ReconcileResourcesLabel)
 	if err := r.Client.Update(ctx, promise); err != nil {
 		return err
@@ -976,16 +976,16 @@ func (r *PromiseReconciler) removeReconcileResourcesLabel(ctx context.Context, p
 	return nil
 }
 
-func (r *PromiseReconciler) removeManualReconciliationLabel(ctx context.Context, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) removeManualReconciliationLabel(ctx context.Context, promise *platformv1alpha1.Promise) error {
 	delete(promise.Labels, resourceutil.ManualReconciliationLabel)
 	return r.Client.Update(ctx, promise)
 }
 
-func updateConditionOnPromise(promise *v1alpha1.Promise, latestCondition metav1.Condition) bool {
+func updateConditionOnPromise(promise *platformv1alpha1.Promise, latestCondition metav1.Condition) bool {
 	return meta.SetStatusCondition(&promise.Status.Conditions, latestCondition)
 }
 
-func updateRequirementsStatusOnPromise(promise *v1alpha1.Promise, oldReqs, newReqs []v1alpha1.RequiredPromiseStatus) bool {
+func updateRequirementsStatusOnPromise(promise *platformv1alpha1.Promise, oldReqs, newReqs []platformv1alpha1.RequiredPromiseStatus) bool {
 	if len(oldReqs)+len(newReqs) == 0 || reflect.DeepEqual(oldReqs, newReqs) {
 		return false
 	}
@@ -996,7 +996,7 @@ func updateRequirementsStatusOnPromise(promise *v1alpha1.Promise, oldReqs, newRe
 
 // publishRequirementsEvent announces the requirements condition once, when it changes.
 // The reason comes off the condition so each outcome keeps its own event reason.
-func (r *PromiseReconciler) publishRequirementsEvent(promise *v1alpha1.Promise, condition metav1.Condition, eventMsg string) {
+func (r *PromiseReconciler) publishRequirementsEvent(promise *platformv1alpha1.Promise, condition metav1.Condition, eventMsg string) {
 	if condition.Status == metav1.ConditionTrue {
 		if len(promise.Spec.RequiredPromises) > 0 {
 			r.EventRecorder.Eventf(promise, nil, v1.EventTypeNormal, "RequirementsFulfilled", "RequirementsFulfilled", "All required promises are available")
@@ -1008,16 +1008,16 @@ func (r *PromiseReconciler) publishRequirementsEvent(promise *v1alpha1.Promise, 
 
 // evaluateRequirements returns the requirements condition, each requirement's status, and
 // the event message describing every requirement that is not fulfilled.
-func (r *PromiseReconciler) evaluateRequirements(ctx context.Context, promise *v1alpha1.Promise) (metav1.Condition, []v1alpha1.RequiredPromiseStatus, string) {
+func (r *PromiseReconciler) evaluateRequirements(ctx context.Context, promise *platformv1alpha1.Promise) (metav1.Condition, []platformv1alpha1.RequiredPromiseStatus, string) {
 	condition := metav1.Condition{
-		Type:               v1alpha1.PromiseRequirementsFulfilledCondition,
+		Type:               platformv1alpha1.PromiseRequirementsFulfilledCondition,
 		Status:             metav1.ConditionTrue,
 		Reason:             "RequirementsInstalled",
 		Message:            "Requirements fulfilled",
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	}
 
-	var requirements []v1alpha1.RequiredPromiseStatus
+	var requirements []platformv1alpha1.RequiredPromiseStatus
 	var unfulfilled []string
 	for _, req := range promise.Spec.RequiredPromises {
 		status, msg := r.evaluateRequirement(ctx, promise, req, &condition)
@@ -1030,9 +1030,9 @@ func (r *PromiseReconciler) evaluateRequirements(ctx context.Context, promise *v
 	return condition, requirements, strings.Join(unfulfilled, "; ")
 }
 
-func (r *PromiseReconciler) setPromiseStatusToAvailable(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
-	promise.Status.Status = v1alpha1.PromiseStatusAvailable
-	promise.Status.Kratix.Status = v1alpha1.PromiseStatusAvailable
+func (r *PromiseReconciler) setPromiseStatusToAvailable(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) (ctrl.Result, error) {
+	promise.Status.Status = platformv1alpha1.PromiseStatusAvailable
+	promise.Status.Kratix.Status = platformv1alpha1.PromiseStatusAvailable
 	timestamp := metav1.Time{Time: time.Now()}
 
 	promise.Status.LastAvailableTime = &timestamp
@@ -1046,8 +1046,8 @@ func (r *PromiseReconciler) setPromiseStatusToAvailable(ctx context.Context, pro
 
 // evaluateRequirement returns the requirement's status and, when it is not fulfilled, a
 // message describing why, for the single event published once the condition changes.
-func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *v1alpha1.Promise, req v1alpha1.RequiredPromise, condition *metav1.Condition) (v1alpha1.RequiredPromiseStatus, string) {
-	required := &v1alpha1.Promise{}
+func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *platformv1alpha1.Promise, req platformv1alpha1.RequiredPromise, condition *metav1.Condition) (platformv1alpha1.RequiredPromiseStatus, string) {
+	required := &platformv1alpha1.Promise{}
 	err := r.Client.Get(ctx, types.NamespacedName{Name: req.Name}, required)
 
 	var state string
@@ -1055,12 +1055,12 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *v1
 	switch {
 	case apierrors.IsNotFound(err):
 		state = requirementStateNotInstalled
-		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Requirements not fulfilled")
+		updateConditionNotFulfilled(condition, platformv1alpha1.PromiseRequirementsNotInstalledReason, "Requirements not fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", req.Name)
 
 	case err != nil:
 		state = requirementUnknownInstallationState
-		updateConditionNotFulfilled(condition, v1alpha1.PromiseRequirementsNotInstalledReason, "Unable to determine if requirements are fulfilled")
+		updateConditionNotFulfilled(condition, platformv1alpha1.PromiseRequirementsNotInstalledReason, "Unable to determine if requirements are fulfilled")
 		msg = fmt.Sprintf("Required Promise %s not installed or unknown state", required.Name)
 
 	default:
@@ -1074,14 +1074,14 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *v1
 		r.markRequiredPromiseAsRequired(ctx, req.Version, promise, required)
 	}
 
-	return v1alpha1.RequiredPromiseStatus{
+	return platformv1alpha1.RequiredPromiseStatus{
 		Name:    req.Name,
 		Version: req.Version,
 		State:   state,
 	}, msg
 }
 
-func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *v1alpha1.Promise, unstructuredPromise *unstructured.Unstructured) (bool, *ctrl.Result, error) {
+func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *platformv1alpha1.Promise, unstructuredPromise *unstructured.Unstructured) (bool, *ctrl.Result, error) {
 	if len(promise.Spec.Dependencies) > 0 {
 		logging.Debug(o.logger, "applying static dependencies", "promise", promise.GetName())
 		if err := r.applyWorkForStaticDependencies(o, promise); err != nil {
@@ -1095,6 +1095,11 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 		if err != nil {
 			return false, nil, err
 		}
+	}
+
+	if isWrittenAsV1(promise) {
+		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
+		return stop, nil, err
 	}
 
 	pipelineCount := r.getWorkflowsCount(promise)
@@ -1152,7 +1157,7 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 		return shouldRequeue, result, suspendErr
 	}
 
-	pipelineResources, err := promise.GeneratePromisePipelines(v1alpha1.WorkflowActionConfigure, o.logger)
+	pipelineResources, err := promise.GeneratePromisePipelines(platformv1alpha1.WorkflowActionConfigure, o.logger)
 	if err != nil {
 		return false, nil, err
 	}
@@ -1175,7 +1180,7 @@ func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, pro
 
 func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 	o opts,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	promiseSpecChanged bool,
 ) (bool, *ctrl.Result, error) {
 	var result *ctrl.Result
@@ -1189,7 +1194,7 @@ func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 	if !promise.DeletionTimestamp.IsZero() && !deleteWorkflowStarted {
 		logging.Info(o.logger, "promise is being deleted while its configure workflow is suspended; "+
 			"removing the workflow-suspended label so we can proceed with delete")
-		delete(promise.Labels, v1alpha1.WorkflowSuspendedLabel)
+		delete(promise.Labels, platformv1alpha1.WorkflowSuspendedLabel)
 		return true, result, r.Client.Update(o.ctx, promise)
 	}
 
@@ -1198,11 +1203,11 @@ func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 		if promiseSpecChanged {
 			logging.Info(o.logger, "Promise spec changed while suspended; forcing reconciliation", "generation", promise.GetGeneration(), "observedGeneration", promise.Status.ObservedGeneration)
 		}
-		delete(promise.Labels, v1alpha1.WorkflowSuspendedLabel)
+		delete(promise.Labels, platformv1alpha1.WorkflowSuspendedLabel)
 		if err := r.Client.Update(o.ctx, promise); err != nil {
 			return true, result, err
 		}
-		updatedPromise := &v1alpha1.Promise{}
+		updatedPromise := &platformv1alpha1.Promise{}
 		if err := r.Client.Get(o.ctx, client.ObjectKeyFromObject(promise), updatedPromise); err != nil {
 			return true, result, err
 		}
@@ -1210,7 +1215,7 @@ func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 		return true, result, r.Client.Status().Update(o.ctx, updatedPromise)
 	}
 
-	msg := fmt.Sprintf("'%s' label set to 'true' for promise; skipping reconciliation", v1alpha1.WorkflowSuspendedLabel)
+	msg := fmt.Sprintf("'%s' label set to 'true' for promise; skipping reconciliation", platformv1alpha1.WorkflowSuspendedLabel)
 	logging.Info(r.Log, msg)
 
 	retryAtTime, err := nextRetryAt(*promise)
@@ -1224,7 +1229,7 @@ func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 		if retryAtTime.Before(time.Now()) {
 			logging.Info(o.logger, "the recorded NextRetryAt time has been reached, "+
 				"removing the workflow-suspended label", "retryAtTime", retryAtTime)
-			delete(promise.Labels, v1alpha1.WorkflowSuspendedLabel)
+			delete(promise.Labels, platformv1alpha1.WorkflowSuspendedLabel)
 			return true, result, r.Client.Update(o.ctx, promise)
 		}
 
@@ -1240,7 +1245,7 @@ func (r *PromiseReconciler) reconcileSuspendedWorkflow(
 }
 
 // Either its not set, or its changed, either number of pipelines has changed, or names have changed
-func (r *PromiseReconciler) ensureKratixWorkflowStatusIsSetup(promise *v1alpha1.Promise) (bool, error) {
+func (r *PromiseReconciler) ensureKratixWorkflowStatusIsSetup(promise *platformv1alpha1.Promise) (bool, error) {
 	if len(promise.Status.Kratix.Workflows["configure"].Pipelines) != len(promise.Spec.Workflows.Promise.Configure) {
 		setNewPipelineStatus(promise)
 		return true, r.Client.Status().Update(context.Background(), promise)
@@ -1256,24 +1261,24 @@ func (r *PromiseReconciler) ensureKratixWorkflowStatusIsSetup(promise *v1alpha1.
 	return false, nil
 }
 
-func setNewPipelineStatus(promise *v1alpha1.Promise) {
-	workflowPipelinesStatus := []v1alpha1.WorkflowPipelineStatus{}
+func setNewPipelineStatus(promise *platformv1alpha1.Promise) {
+	workflowPipelinesStatus := []platformv1alpha1.WorkflowPipelineStatus{}
 	for _, pipeline := range promise.Spec.Workflows.Promise.Configure {
-		workflowPipelinesStatus = append(workflowPipelinesStatus, v1alpha1.WorkflowPipelineStatus{
+		workflowPipelinesStatus = append(workflowPipelinesStatus, platformv1alpha1.WorkflowPipelineStatus{
 			Name:               pipeline.GetName(),
-			Phase:              v1alpha1.WorkflowPhasePending,
+			Phase:              platformv1alpha1.WorkflowPhasePending,
 			LastTransitionTime: metav1.NewTime(time.Now()),
 		})
 	}
 	if promise.Status.Kratix.Workflows == nil {
-		promise.Status.Kratix.Workflows = v1alpha1.WorkflowStatuses{}
+		promise.Status.Kratix.Workflows = platformv1alpha1.WorkflowStatuses{}
 	}
-	promise.Status.Kratix.Workflows["configure"] = v1alpha1.WorkflowStatus{Pipelines: workflowPipelinesStatus}
+	promise.Status.Kratix.Workflows["configure"] = platformv1alpha1.WorkflowStatus{Pipelines: workflowPipelinesStatus}
 }
 
 // reconcileAllRRs reruns only requests on the revision this spec change wrote; requests pinned
 // to other versions would produce the same output. The reconcile-resources label reruns all.
-func (r *PromiseReconciler) reconcileAllRRs(ctx context.Context, promise *v1alpha1.Promise, rrGVK *schema.GroupVersionKind) error {
+func (r *PromiseReconciler) reconcileAllRRs(ctx context.Context, promise *platformv1alpha1.Promise, rrGVK *schema.GroupVersionKind) error {
 	rrs := &unstructured.UnstructuredList{}
 	rrListGVK := *rrGVK
 	rrListGVK.Kind = rrListGVK.Kind + "List"
@@ -1284,7 +1289,7 @@ func (r *PromiseReconciler) reconcileAllRRs(ctx context.Context, promise *v1alph
 	}
 
 	rerunAll := promise.Labels[resourceutil.ReconcileResourcesLabel] == "true"
-	var bindings map[string][]v1alpha1.ResourceBinding
+	var bindings map[string][]platformv1alpha1.ResourceBinding
 	if !rerunAll {
 		if bindings, err = r.resourceBindingsByResource(ctx, promise); err != nil {
 			return err
@@ -1309,16 +1314,16 @@ func (r *PromiseReconciler) reconcileAllRRs(ctx context.Context, promise *v1alph
 	return nil
 }
 
-func (r *PromiseReconciler) resourceBindingsByResource(ctx context.Context, promise *v1alpha1.Promise) (map[string][]v1alpha1.ResourceBinding, error) {
-	list := &v1alpha1.ResourceBindingList{}
+func (r *PromiseReconciler) resourceBindingsByResource(ctx context.Context, promise *platformv1alpha1.Promise) (map[string][]platformv1alpha1.ResourceBinding, error) {
+	list := &platformv1alpha1.ResourceBindingList{}
 	if err := r.Client.List(ctx, list, &client.ListOptions{
-		LabelSelector: labels.SelectorFromSet(v1alpha1.GenerateSharedLabelsForPromise(promise.GetName())),
+		LabelSelector: labels.SelectorFromSet(platformv1alpha1.GenerateSharedLabelsForPromise(promise.GetName())),
 	}); err != nil {
 		return nil, err
 	}
-	bindings := map[string][]v1alpha1.ResourceBinding{}
+	bindings := map[string][]platformv1alpha1.ResourceBinding{}
 	for _, b := range list.Items {
-		key := b.GetNamespace() + "/" + b.GetLabels()[v1alpha1.ResourceNameLabel]
+		key := b.GetNamespace() + "/" + b.GetLabels()[platformv1alpha1.ResourceNameLabel]
 		bindings[key] = append(bindings[key], b)
 	}
 	return bindings, nil
@@ -1326,7 +1331,7 @@ func (r *PromiseReconciler) resourceBindingsByResource(ctx context.Context, prom
 
 // resolvesToVersion follows fetchRevision's choice of revision for a request. A request with
 // several Bindings cannot resolve a revision at all, so it is rerun to surface that error.
-func resolvesToVersion(rr *unstructured.Unstructured, bindings map[string][]v1alpha1.ResourceBinding, version string) bool {
+func resolvesToVersion(rr *unstructured.Unstructured, bindings map[string][]platformv1alpha1.ResourceBinding, version string) bool {
 	matching := bindings[rr.GetNamespace()+"/"+resourceNameLabelValue(rr.GetName())]
 	if len(matching) > 1 {
 		return true
@@ -1340,14 +1345,14 @@ func resolvesToVersion(rr *unstructured.Unstructured, bindings map[string][]v1al
 }
 
 // revisionVersion is the version of the PromiseRevision that holds the Promise's current spec.
-func revisionVersion(promise *v1alpha1.Promise) string {
-	if version := promise.Labels[v1alpha1.PromiseVersionLabel]; version != "" {
+func revisionVersion(promise *platformv1alpha1.Promise) string {
+	if version := promise.Labels[platformv1alpha1.PromiseVersionLabel]; version != "" {
 		return version
 	}
-	return v1alpha1.PlaceholderPromiseVersion
+	return platformv1alpha1.PlaceholderPromiseVersion
 }
 
-func (r *PromiseReconciler) ensureDynamicControllerIsStarted(promise *v1alpha1.Promise, rrCRD *apiextensionsv1.CustomResourceDefinition, rrGVK *schema.GroupVersionKind, canCreateResources *bool, logger logr.Logger) error {
+func (r *PromiseReconciler) ensureDynamicControllerIsStarted(promise *platformv1alpha1.Promise, rrCRD *apiextensionsv1.CustomResourceDefinition, rrGVK *schema.GroupVersionKind, canCreateResources *bool, logger logr.Logger) error {
 	controllerName := promise.GetDynamicControllerName(logger)
 
 	// The Dynamic Controller needs to be started once and only once.
@@ -1412,23 +1417,23 @@ func (r *PromiseReconciler) ensureDynamicControllerIsStarted(promise *v1alpha1.P
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 				// Only watch Jobs that are managed by Kratix
 				labels := obj.GetLabels()
-				return labels != nil && labels[v1alpha1.ManagedByLabel] == v1alpha1.ManagedByLabelValue
+				return labels != nil && labels[platformv1alpha1.ManagedByLabel] == platformv1alpha1.ManagedByLabelValue
 			})),
 		).
 		Watches(
-			&v1alpha1.Work{},
+			&platformv1alpha1.Work{},
 			handler.EnqueueRequestsFromMapFunc(WorkToResourceRequest(promise.GetName())),
 		).
 		Watches(
-			&v1alpha1.WorkPlacement{},
+			&platformv1alpha1.WorkPlacement{},
 			handler.EnqueueRequestsFromMapFunc(WorkPlacementToResourceRequest(r.Client, promise.GetName())),
 		).
 		Watches(
-			&v1alpha1.ResourceBinding{},
+			&platformv1alpha1.ResourceBinding{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-				resourceBinding := obj.(*v1alpha1.ResourceBinding)
-				rrName, labelExists := resourceBinding.Labels[v1alpha1.ResourceNameLabel]
-				if !labelExists || resourceBinding.Labels[v1alpha1.PromiseNameLabel] != promise.GetName() {
+				resourceBinding := obj.(*platformv1alpha1.ResourceBinding)
+				rrName, labelExists := resourceBinding.Labels[platformv1alpha1.ResourceNameLabel]
+				if !labelExists || resourceBinding.Labels[platformv1alpha1.PromiseNameLabel] != promise.GetName() {
 					return nil
 				}
 
@@ -1449,12 +1454,12 @@ func (r *PromiseReconciler) ensureDynamicControllerIsStarted(promise *v1alpha1.P
 	return nil
 }
 
-func (r *PromiseReconciler) dynamicControllerHasAlreadyStarted(promise *v1alpha1.Promise, logger logr.Logger) bool {
+func (r *PromiseReconciler) dynamicControllerHasAlreadyStarted(promise *platformv1alpha1.Promise, logger logr.Logger) bool {
 	_, ok := r.StartedDynamicControllers[promise.GetDynamicControllerName(logger)]
 	return ok
 }
 
-func (r *PromiseReconciler) stopDynamicControllerForDeletedPromise(ctx context.Context, promise *v1alpha1.Promise, logger logr.Logger) error {
+func (r *PromiseReconciler) stopDynamicControllerForDeletedPromise(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) error {
 	controllerName := promise.GetDynamicControllerName(logger)
 	dynamicController, exists := r.StartedDynamicControllers[controllerName]
 	if !exists {
@@ -1499,12 +1504,12 @@ func (r *PromiseReconciler) restartDynamicControllerWatch(dynamicController *Dyn
 // the resource lives in rather than the pipeline namespace the Work may be in.
 func WorkToResourceRequest(promiseName string) handler.MapFunc {
 	return func(_ context.Context, obj client.Object) []reconcile.Request {
-		work := obj.(*v1alpha1.Work)
-		rrName, labelExists := work.Labels[v1alpha1.ResourceNameLabel]
-		if !labelExists || work.Labels[v1alpha1.PromiseNameLabel] != promiseName {
+		work := obj.(*platformv1alpha1.Work)
+		rrName, labelExists := work.Labels[platformv1alpha1.ResourceNameLabel]
+		if !labelExists || work.Labels[platformv1alpha1.PromiseNameLabel] != promiseName {
 			return nil
 		}
-		if work.Labels[v1alpha1.DryRunSummaryLabel] == "true" {
+		if work.Labels[platformv1alpha1.DryRunSummaryLabel] == "true" {
 			return nil
 		}
 
@@ -1521,13 +1526,13 @@ func WorkToResourceRequest(promiseName string) handler.MapFunc {
 // belongs to, so adding or removing a placement recomputes its expected health records.
 func WorkPlacementToResourceRequest(reader client.Reader, promiseName string) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		placement := obj.(*v1alpha1.WorkPlacement)
+		placement := obj.(*platformv1alpha1.WorkPlacement)
 		if placement.Spec.PromiseName != promiseName || placement.Spec.ResourceName == "" {
 			return nil
 		}
 		// Read the parent Work, not the Promise: the mapper outlives Promise updates.
 		namespace := placement.Namespace
-		work := &v1alpha1.Work{}
+		work := &platformv1alpha1.Work{}
 		workKey := types.NamespacedName{Namespace: placement.Namespace, Name: placement.Labels[workLabelKey]}
 		if err := reader.Get(ctx, workKey, work); err == nil {
 			namespace = workResourceNamespace(work)
@@ -1540,16 +1545,16 @@ func WorkPlacementToResourceRequest(reader client.Reader, promiseName string) ha
 
 // jobEventHandler creates a handler that processes Job events and triggers reconciliation
 // of the associated resource when Jobs change status or are deleted.
-func (r *PromiseReconciler) jobEventHandler(promise *v1alpha1.Promise) handler.MapFunc {
+func (r *PromiseReconciler) jobEventHandler(promise *platformv1alpha1.Promise) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		job := obj.(*batchv1.Job)
 
 		// Extract resource information from Job annotations
 		annotations := job.GetAnnotations()
-		resourceNamespace, hasNamespace := annotations[v1alpha1.JobResourceNamespaceAnnotation]
-		resourceName, hasName := annotations[v1alpha1.JobResourceNameAnnotation]
-		_, hasKind := annotations[v1alpha1.JobResourceKindAnnotation]
-		_, hasAPIVersion := annotations[v1alpha1.JobResourceAPIVersionAnnotation]
+		resourceNamespace, hasNamespace := annotations[platformv1alpha1.JobResourceNamespaceAnnotation]
+		resourceName, hasName := annotations[platformv1alpha1.JobResourceNameAnnotation]
+		_, hasKind := annotations[platformv1alpha1.JobResourceKindAnnotation]
+		_, hasAPIVersion := annotations[platformv1alpha1.JobResourceAPIVersionAnnotation]
 
 		// Only process Jobs that have the required annotations
 		if !hasNamespace || !hasName || !hasKind || !hasAPIVersion {
@@ -1558,12 +1563,12 @@ func (r *PromiseReconciler) jobEventHandler(promise *v1alpha1.Promise) handler.M
 
 		// Check if this Job belongs to a resource managed by this promise
 		jobLabels := job.GetLabels()
-		if jobLabels == nil || jobLabels[v1alpha1.PromiseNameLabel] != promise.GetName() {
+		if jobLabels == nil || jobLabels[platformv1alpha1.PromiseNameLabel] != promise.GetName() {
 			return nil
 		}
 
 		// Only process resource workflow Jobs (not promise workflow Jobs)
-		if jobLabels[v1alpha1.WorkflowTypeLabel] != string(v1alpha1.WorkflowTypeResource) {
+		if jobLabels[platformv1alpha1.WorkflowTypeLabel] != string(platformv1alpha1.WorkflowTypeResource) {
 			return nil
 		}
 
@@ -1581,7 +1586,7 @@ func (r *PromiseReconciler) jobEventHandler(promise *v1alpha1.Promise) handler.M
 // fetch promise # maybe redundant?
 // fetch the promises CRDS
 // do the rest as is
-func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(ctx context.Context, promise *v1alpha1.Promise,
+func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(ctx context.Context, promise *platformv1alpha1.Promise,
 	rrCRD *apiextensionsv1.CustomResourceDefinition, rrGVK *schema.GroupVersionKind, logger logr.Logger) error {
 	cr := rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1616,7 +1621,7 @@ func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(c
 		crb.Subjects = []rbacv1.Subject{
 			{
 				Kind:      "ServiceAccount",
-				Namespace: v1alpha1.SystemNamespace,
+				Namespace: platformv1alpha1.SystemNamespace,
 				Name:      "kratix-platform-controller-manager",
 			},
 		}
@@ -1639,14 +1644,14 @@ func (r *PromiseReconciler) createResourcesForDynamicControllerIfTheyDontExist(c
 }
 
 // createPromiseAggregationRoles writes <promise>-promise-view and -edit, labelled so other ClusterRoles can aggregate them.
-func (r *PromiseReconciler) createPromiseAggregationRoles(ctx context.Context, promise *v1alpha1.Promise,
+func (r *PromiseReconciler) createPromiseAggregationRoles(ctx context.Context, promise *platformv1alpha1.Promise,
 	group, plural string, logger logr.Logger) error {
 	roles := []struct {
 		suffix, label string
 		verbs         []string
 	}{
-		{"-promise-view", v1alpha1.AggregateToViewLabel, []string{"get", "list", "watch"}},
-		{"-promise-edit", v1alpha1.AggregateToEditLabel, []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
+		{"-promise-view", platformv1alpha1.AggregateToViewLabel, []string{"get", "list", "watch"}},
+		{"-promise-edit", platformv1alpha1.AggregateToEditLabel, []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
 	}
 
 	for _, role := range roles {
@@ -1664,7 +1669,7 @@ func (r *PromiseReconciler) createPromiseAggregationRoles(ctx context.Context, p
 	return nil
 }
 
-func (r *PromiseReconciler) ensureCRDExists(ctx context.Context, promise *v1alpha1.Promise, rrCRD *apiextensionsv1.CustomResourceDefinition, logger logr.Logger) (*ctrl.Result, error) {
+func (r *PromiseReconciler) ensureCRDExists(ctx context.Context, promise *platformv1alpha1.Promise, rrCRD *apiextensionsv1.CustomResourceDefinition, logger logr.Logger) (*ctrl.Result, error) {
 
 	_, err := r.ApiextensionsClient.
 		CustomResourceDefinitions().
@@ -1727,7 +1732,7 @@ func (r *PromiseReconciler) ensureCRDExists(ctx context.Context, promise *v1alph
 	return &fastRequeue, nil
 }
 
-func (r *PromiseReconciler) updateStatus(promise *v1alpha1.Promise, kind, group, version string) (bool, error) {
+func (r *PromiseReconciler) updateStatus(promise *platformv1alpha1.Promise, kind, group, version string) (bool, error) {
 	apiVersion := strings.ToLower(group + "/" + version)
 
 	if promise.Status.Kind == kind &&
@@ -1744,7 +1749,7 @@ func (r *PromiseReconciler) updateStatus(promise *v1alpha1.Promise, kind, group,
 	return true, r.Client.Status().Update(context.TODO(), promise)
 }
 
-func (r *PromiseReconciler) deletePromise(o opts, promise *v1alpha1.Promise) (ctrl.Result, error) {
+func (r *PromiseReconciler) deletePromise(o opts, promise *platformv1alpha1.Promise) (ctrl.Result, error) {
 	logging.Debug(o.logger, "finalizers existing", "finalizers", promise.GetFinalizers())
 	if resourceutil.FinalizersAreDeleted(promise, promiseFinalizers) {
 		logging.Debug(o.logger, "finalizers all deleted")
@@ -1756,6 +1761,15 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *v1alpha1.Promise) (ct
 			return *result, err
 		}
 
+		if isWrittenAsV1(promise) {
+			finished, err := r.runPromiseDeleteSteps(o, promise)
+			if err != nil || !finished {
+				return ctrl.Result{}, err
+			}
+			controllerutil.RemoveFinalizer(promise, runDeleteWorkflowsFinalizer)
+			return ctrl.Result{}, r.Client.Update(o.ctx, promise)
+		}
+
 		if handled, result, err := r.handleSuspendedDeleteWorkflow(o, promise); handled {
 			return result, err
 		}
@@ -1765,7 +1779,7 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *v1alpha1.Promise) (ct
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		pipelines, err := promise.GeneratePromisePipelines(v1alpha1.WorkflowActionDelete, o.logger)
+		pipelines, err := promise.GeneratePromisePipelines(platformv1alpha1.WorkflowActionDelete, o.logger)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1776,7 +1790,7 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *v1alpha1.Promise) (ct
 		requeue, err := reconcileDelete(jobOpts)
 		// The workflow writes status through the unstructured copy. Sync it back
 		// so the writes below do not use a stale resourceVersion.
-		synced := &v1alpha1.Promise{}
+		synced := &platformv1alpha1.Promise{}
 		if convErr := runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredPromise.Object, synced); convErr != nil {
 			return ctrl.Result{}, convErr
 		}
@@ -1862,13 +1876,13 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *v1alpha1.Promise) (ct
 	return fastRequeue, nil
 }
 
-func (r *PromiseReconciler) handleSuspendedDeleteWorkflow(o opts, promise *v1alpha1.Promise) (bool, ctrl.Result, error) {
+func (r *PromiseReconciler) handleSuspendedDeleteWorkflow(o opts, promise *platformv1alpha1.Promise) (bool, ctrl.Result, error) {
 	shouldRequeue, result, err := r.reconcileSuspendedWorkflow(o, promise, false)
 	if !shouldRequeue && result == nil && err == nil {
 		return false, ctrl.Result{}, nil
 	}
 
-	if err == nil && promise.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true" {
+	if err == nil && promise.GetLabels()[platformv1alpha1.WorkflowSuspendedLabel] == "true" {
 		if setErr := r.setDeleteWorkflowSuspendedCondition(o, promise); setErr != nil {
 			return true, ctrl.Result{}, setErr
 		}
@@ -1879,7 +1893,7 @@ func (r *PromiseReconciler) handleSuspendedDeleteWorkflow(o opts, promise *v1alp
 	return true, ctrl.Result{}, err
 }
 
-func (r *PromiseReconciler) handlePromiseDeletePipelineFailure(o opts, promise *v1alpha1.Promise, err error) {
+func (r *PromiseReconciler) handlePromiseDeletePipelineFailure(o opts, promise *platformv1alpha1.Promise, err error) {
 	if !stderrors.Is(err, workflow.ErrDeletePipelineFailed) {
 		return
 	}
@@ -1899,11 +1913,11 @@ func (r *PromiseReconciler) handlePromiseDeletePipelineFailure(o opts, promise *
 	}
 }
 
-func (r *PromiseReconciler) waitForResourceConfigureJobs(o opts, promise *v1alpha1.Promise) (*ctrl.Result, error) {
+func (r *PromiseReconciler) waitForResourceConfigureJobs(o opts, promise *platformv1alpha1.Promise) (*ctrl.Result, error) {
 	jobLabels := map[string]string{
-		v1alpha1.WorkflowTypeLabel:   string(v1alpha1.WorkflowTypeResource),
-		v1alpha1.WorkflowActionLabel: string(v1alpha1.WorkflowActionConfigure),
-		v1alpha1.PromiseNameLabel:    promise.GetName(),
+		platformv1alpha1.WorkflowTypeLabel:   string(platformv1alpha1.WorkflowTypeResource),
+		platformv1alpha1.WorkflowActionLabel: string(platformv1alpha1.WorkflowActionConfigure),
+		platformv1alpha1.PromiseNameLabel:    promise.GetName(),
 	}
 	selector, err := labels.Parse(labels.FormatLabels(jobLabels))
 	if err != nil {
@@ -1925,7 +1939,7 @@ func (r *PromiseReconciler) waitForResourceConfigureJobs(o opts, promise *v1alph
 	return nil, nil
 }
 
-func (r *PromiseReconciler) deletePromiseWorkflowJobs(o opts, promise *v1alpha1.Promise, finalizer string) error {
+func (r *PromiseReconciler) deletePromiseWorkflowJobs(o opts, promise *platformv1alpha1.Promise, finalizer string) error {
 	jobGVK := schema.GroupVersionKind{
 		Group:   batchv1.SchemeGroupVersion.Group,
 		Version: batchv1.SchemeGroupVersion.Version,
@@ -1933,8 +1947,8 @@ func (r *PromiseReconciler) deletePromiseWorkflowJobs(o opts, promise *v1alpha1.
 	}
 
 	jobLabels := map[string]string{
-		v1alpha1.PromiseNameLabel:  promise.GetName(),
-		v1alpha1.WorkflowTypeLabel: string(v1alpha1.WorkflowTypePromise),
+		platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+		platformv1alpha1.WorkflowTypeLabel: string(platformv1alpha1.WorkflowTypePromise),
 	}
 
 	resourcesRemaining, err := deleteAllResourcesWithKindMatchingLabel(o, &jobGVK, jobLabels)
@@ -1952,7 +1966,7 @@ func (r *PromiseReconciler) deletePromiseWorkflowJobs(o opts, promise *v1alpha1.
 	return nil
 }
 
-func (r *PromiseReconciler) deleteDynamicControllerAndWorkflowResources(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) deleteDynamicControllerAndWorkflowResources(o opts, promise *platformv1alpha1.Promise) error {
 	resourcesToDelete := map[schema.GroupVersion][]string{
 		rbacv1.SchemeGroupVersion: {"ClusterRoleBinding", "ClusterRole", "RoleBinding", "Role"},
 		v1.SchemeGroupVersion:     {"ServiceAccount", "ConfigMap"},
@@ -1980,7 +1994,7 @@ func (r *PromiseReconciler) deleteDynamicControllerAndWorkflowResources(o opts, 
 	return r.Client.Update(o.ctx, promise)
 }
 
-func (r *PromiseReconciler) deleteResourceRequests(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) deleteResourceRequests(o opts, promise *platformv1alpha1.Promise) error {
 	rrCRD, rrGVK, err := generateCRDAndGVK(promise, o.logger)
 	if err != nil {
 		return err
@@ -1988,7 +2002,16 @@ func (r *PromiseReconciler) deleteResourceRequests(o opts, promise *v1alpha1.Pro
 
 	requestList := &unstructured.UnstructuredList{}
 	requestList.SetGroupVersionKind(*rrGVK)
-	if err := o.client.List(o.ctx, requestList); err != nil {
+	if isWrittenAsV1(promise) {
+		// Another Promise can share the kind, and its CRD may be gone, which a cached List would wait on forever.
+		err = r.APIReader.List(o.ctx, requestList, client.MatchingLabels{platformv1alpha1.PromiseNameLabel: promise.GetName()})
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			err = nil
+		}
+	} else {
+		err = o.client.List(o.ctx, requestList)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -2017,7 +2040,7 @@ func (r *PromiseReconciler) deleteResourceRequests(o opts, promise *v1alpha1.Pro
 	return nil
 }
 
-func (r *PromiseReconciler) deleteCRDs(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) deleteCRDs(o opts, promise *platformv1alpha1.Promise) error {
 	_, rrCRD, err := promise.GetAPI()
 	if err != nil {
 		logging.Error(o.logger, err, "Failed unmarshalling CRD, skipping deletion")
@@ -2040,8 +2063,8 @@ func (r *PromiseReconciler) deleteCRDs(o opts, promise *v1alpha1.Promise) error 
 		Delete(o.ctx, rrCRD.GetName(), metav1.DeleteOptions{})
 }
 
-func (r *PromiseReconciler) deleteRevisions(o opts, promise *v1alpha1.Promise) error {
-	revisionList := &v1alpha1.PromiseRevisionList{}
+func (r *PromiseReconciler) deleteRevisions(o opts, promise *platformv1alpha1.Promise) error {
+	revisionList := &platformv1alpha1.PromiseRevisionList{}
 	if err := o.client.List(o.ctx, revisionList, &client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(promise.GenerateSharedLabels()),
 	}); err != nil {
@@ -2059,10 +2082,10 @@ func (r *PromiseReconciler) deleteRevisions(o opts, promise *v1alpha1.Promise) e
 	return r.Client.Update(o.ctx, promise)
 }
 
-func (r *PromiseReconciler) deleteWork(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) deleteWork(o opts, promise *platformv1alpha1.Promise) error {
 	workGVK := schema.GroupVersionKind{
-		Group:   v1alpha1.GroupVersion.Group,
-		Version: v1alpha1.GroupVersion.Version,
+		Group:   platformv1alpha1.GroupVersion.Group,
+		Version: platformv1alpha1.GroupVersion.Version,
 		Kind:    "Work",
 	}
 
@@ -2097,12 +2120,12 @@ func (r *PromiseReconciler) deleteWork(o opts, promise *v1alpha1.Promise) error 
 // a revision for it appears. Requirements resolve against revisions, so revisions — not just
 // Promises — are an input to the RequirementsFulfilled condition.
 func (r *PromiseReconciler) PromisesRequiringRevision(ctx context.Context, obj client.Object) []reconcile.Request {
-	promiseName := obj.GetLabels()[v1alpha1.PromiseNameLabel]
+	promiseName := obj.GetLabels()[platformv1alpha1.PromiseNameLabel]
 	if promiseName == "" {
 		return nil
 	}
 
-	promise := &v1alpha1.Promise{}
+	promise := &platformv1alpha1.Promise{}
 	if err := r.Client.Get(ctx, types.NamespacedName{Name: promiseName}, promise); err != nil {
 		if !apierrors.IsNotFound(err) {
 			logging.Error(r.Log, err, "failed to get Promise for PromiseRevision", "promise", promiseName)
@@ -2125,7 +2148,7 @@ func (r *PromiseReconciler) PromisesRequiringRevision(ctx context.Context, obj c
 // guarantee. That makes the spec field the more dependable route, even though nothing - no CEL
 // rule, no update check - stops either one from being repointed after creation.
 func promiseForRevision(_ context.Context, obj client.Object) []reconcile.Request {
-	revision, ok := obj.(*v1alpha1.PromiseRevision)
+	revision, ok := obj.(*platformv1alpha1.PromiseRevision)
 	if !ok {
 		return nil
 	}
@@ -2145,8 +2168,8 @@ func promiseRevisionAnnotationChangedPredicate() predicate.Funcs {
 			return false
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldValue := e.ObjectOld.GetAnnotations()[v1alpha1.ReconciliationIntervalAnnotation]
-			newValue := e.ObjectNew.GetAnnotations()[v1alpha1.ReconciliationIntervalAnnotation]
+			oldValue := e.ObjectOld.GetAnnotations()[platformv1alpha1.ReconciliationIntervalAnnotation]
+			newValue := e.ObjectNew.GetAnnotations()[platformv1alpha1.ReconciliationIntervalAnnotation]
 			oldDuration, oldErr := time.ParseDuration(oldValue)
 			newDuration, newErr := time.ParseDuration(newValue)
 			if oldErr != nil && newErr != nil {
@@ -2166,12 +2189,12 @@ func promiseRevisionAnnotationChangedPredicate() predicate.Funcs {
 // SetupWithManager sets up the controller with the Manager.
 func (r *PromiseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.Promise{}).
+		For(&platformv1alpha1.Promise{}).
 		Owns(&batchv1.Job{}).
 		Watches(
-			&v1alpha1.Promise{},
+			&platformv1alpha1.Promise{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-				promise := obj.(*v1alpha1.Promise)
+				promise := obj.(*platformv1alpha1.Promise)
 				var resources []reconcile.Request
 				for _, req := range promise.Status.RequiredBy {
 					resources = append(resources, reconcile.Request{NamespacedName: types.NamespacedName{Name: req.Promise.Name}})
@@ -2180,11 +2203,11 @@ func (r *PromiseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}),
 		).
 		Watches(
-			&v1alpha1.PromiseRevision{},
+			&platformv1alpha1.PromiseRevision{},
 			handler.EnqueueRequestsFromMapFunc(r.PromisesRequiringRevision),
 		).
 		Watches(
-			&v1alpha1.PromiseRevision{},
+			&platformv1alpha1.PromiseRevision{},
 			handler.EnqueueRequestsFromMapFunc(promiseForRevision),
 			builder.WithPredicates(promiseRevisionAnnotationChangedPredicate()),
 		).
@@ -2192,13 +2215,13 @@ func (r *PromiseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// This triggers the Promise reconciliation when a Work resource changes to update the "Reconciled" and
 		// "WorksSucceeded" conditions on the Promise's status.
 		Watches(
-			&v1alpha1.Work{},
+			&platformv1alpha1.Work{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 				// Read the Promise name from the Work label that links Work -> Promise.
-				work := obj.(*v1alpha1.Work)
-				promiseName, exists := work.Labels[v1alpha1.PromiseNameLabel]
+				work := obj.(*platformv1alpha1.Work)
+				promiseName, exists := work.Labels[platformv1alpha1.PromiseNameLabel]
 
-				// Ignore Works where v1alpha1.PromiseNameLabel is missing or empty, i.e., Works that are not associated
+				// Ignore Works where platformv1alpha1.PromiseNameLabel is missing or empty, i.e., Works that are not associated
 				// with any Promise.
 				if !exists || promiseName == "" {
 					return nil
@@ -2213,7 +2236,7 @@ func (r *PromiseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *PromiseReconciler) promiseFinalizers(promise *v1alpha1.Promise) []string {
+func (r *PromiseReconciler) promiseFinalizers(promise *platformv1alpha1.Promise) []string {
 	if promise == nil {
 		return nil
 	}
@@ -2231,7 +2254,7 @@ func (r *PromiseReconciler) promiseFinalizers(promise *v1alpha1.Promise) []strin
 		desired[crdCleanupFinalizer] = struct{}{}
 	}
 
-	if promise.HasPipeline(v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowActionDelete) {
+	if promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) {
 		desired[runDeleteWorkflowsFinalizer] = struct{}{}
 	}
 
@@ -2244,7 +2267,7 @@ func (r *PromiseReconciler) promiseFinalizers(promise *v1alpha1.Promise) []strin
 	return finalizers
 }
 
-func generateCRDAndGVK(promise *v1alpha1.Promise, logger logr.Logger) (*apiextensionsv1.CustomResourceDefinition, *schema.GroupVersionKind, error) {
+func generateCRDAndGVK(promise *platformv1alpha1.Promise, logger logr.Logger) (*apiextensionsv1.CustomResourceDefinition, *schema.GroupVersionKind, error) {
 	rrGVK, rrCRD, err := promise.GetAPI()
 	if err != nil {
 		logging.Error(logger, err, "Failed unmarshalling CRD")
@@ -2253,7 +2276,7 @@ func generateCRDAndGVK(promise *v1alpha1.Promise, logger logr.Logger) (*apiexten
 	rrCRD.Labels = labels.Merge(rrCRD.Labels, promise.GenerateSharedLabels())
 
 	setStatusFieldsOnCRD(rrCRD)
-	if _, ok := promise.GetAnnotations()[v1alpha1.V1SpecAnnotation]; ok {
+	if _, ok := promise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; ok {
 		addStepsStatusToCRD(rrCRD)
 	}
 
@@ -2401,20 +2424,20 @@ func addStepsStatusToCRD(rrCRD *apiextensionsv1.CustomResourceDefinition) {
 	}
 }
 
-func (r *PromiseReconciler) applyWorkForStaticDependencies(o opts, promise *v1alpha1.Promise) error {
+func (r *PromiseReconciler) applyWorkForStaticDependencies(o opts, promise *platformv1alpha1.Promise) error {
 	name := objectutil.GenerateObjectName(promise.GetName() + "-static-deps")
-	work, err := v1alpha1.NewPromiseDependenciesWork(promise, name)
+	work, err := platformv1alpha1.NewPromiseDependenciesWork(promise, name)
 	if err != nil {
 		return err
 	}
 	work.SetLabels(
 		labels.Merge(
 			work.GetLabels(),
-			resourceutil.GetWorkLabels(promise.GetName(), "", "", "", v1alpha1.WorkTypeStaticDependency),
+			resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypeStaticDependency),
 		),
 	)
 
-	existingWork, err := resourceutil.GetWork(r.Client, v1alpha1.SystemNamespace, work.GetLabels())
+	existingWork, err := resourceutil.GetWork(r.Client, platformv1alpha1.SystemNamespace, work.GetLabels())
 	if err != nil {
 		return err
 	}
@@ -2444,7 +2467,7 @@ func (r *PromiseReconciler) applyWorkForStaticDependencies(o opts, promise *v1al
 	return nil
 }
 
-func setLastUpdatedAt(work *v1alpha1.Work) {
+func setLastUpdatedAt(work *platformv1alpha1.Work) {
 	ann := work.GetAnnotations()
 	if ann == nil {
 		ann = map[string]string{}
@@ -2453,10 +2476,10 @@ func setLastUpdatedAt(work *v1alpha1.Work) {
 	work.SetAnnotations(ann)
 }
 
-func (r *PromiseReconciler) deleteWorkForStaticDependencies(o opts, promise *v1alpha1.Promise) error {
-	labels := resourceutil.GetWorkLabels(promise.GetName(), "", "", "", v1alpha1.WorkTypeStaticDependency)
+func (r *PromiseReconciler) deleteWorkForStaticDependencies(o opts, promise *platformv1alpha1.Promise) error {
+	labels := resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypeStaticDependency)
 
-	existingWork, err := resourceutil.GetWork(r.Client, v1alpha1.SystemNamespace, labels)
+	existingWork, err := resourceutil.GetWork(r.Client, platformv1alpha1.SystemNamespace, labels)
 	if err != nil {
 		return err
 	}
@@ -2469,9 +2492,9 @@ func (r *PromiseReconciler) deleteWorkForStaticDependencies(o opts, promise *v1a
 	return r.Client.Delete(o.ctx, existingWork)
 }
 
-func (r *PromiseReconciler) markRequiredPromiseAsRequired(ctx context.Context, version string, promise, requiredPromise *v1alpha1.Promise) {
-	requiredBy := v1alpha1.RequiredBy{
-		Promise: v1alpha1.PromiseSummary{
+func (r *PromiseReconciler) markRequiredPromiseAsRequired(ctx context.Context, version string, promise, requiredPromise *platformv1alpha1.Promise) {
+	requiredBy := platformv1alpha1.RequiredBy{
+		Promise: platformv1alpha1.PromiseSummary{
 			Name:    promise.Name,
 			Version: promise.Status.Version,
 		},
@@ -2496,7 +2519,7 @@ func (r *PromiseReconciler) markRequiredPromiseAsRequired(ctx context.Context, v
 	}
 }
 
-func (r *PromiseReconciler) updatePromiseStatus(ctx context.Context, promise *v1alpha1.Promise) (ctrl.Result, error) {
+func (r *PromiseReconciler) updatePromiseStatus(ctx context.Context, promise *platformv1alpha1.Promise) (ctrl.Result, error) {
 	logging.Debug(r.Log, "updating Promise status", "promise", promise.Name, "status", promise.Status.Kratix.Status)
 	err := r.Client.Status().Update(ctx, promise)
 	if apierrors.IsConflict(err) {
@@ -2506,8 +2529,8 @@ func (r *PromiseReconciler) updatePromiseStatus(ctx context.Context, promise *v1
 	return ctrl.Result{}, err
 }
 
-func (r *PromiseReconciler) getWorkflowsCount(promise *v1alpha1.Promise) int64 {
-	if !promise.HasPipeline(v1alpha1.WorkflowTypePromise, v1alpha1.WorkflowActionConfigure) {
+func (r *PromiseReconciler) getWorkflowsCount(promise *platformv1alpha1.Promise) int64 {
+	if !promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionConfigure) {
 		return int64(0)
 	}
 	return int64(len(promise.Spec.Workflows.Promise.Configure))
@@ -2526,24 +2549,24 @@ func updateConditionNotFulfilled(condition *metav1.Condition, reason, message st
 // the condition reason to report. An empty reason means the requirement is fulfilled.
 // It uses promise revisions to resolve versions.
 func (r *PromiseReconciler) evaluateRequirementAgainstRevisions(
-	ctx context.Context, req v1alpha1.RequiredPromise, required *v1alpha1.Promise,
+	ctx context.Context, req platformv1alpha1.RequiredPromise, required *platformv1alpha1.Promise,
 ) (state, reason string) {
 	exists, err := r.requiredRevisionExists(ctx, req, required)
 	switch {
 	case err != nil:
 		logging.Error(r.Log, err, "failed to look up PromiseRevision for requirement",
 			"requirement", req.Name, "version", req.Version)
-		return requirementUnknownInstallationState, v1alpha1.PromiseRequirementsNotInstalledReason
+		return requirementUnknownInstallationState, platformv1alpha1.PromiseRequirementsNotInstalledReason
 
 	case !exists:
-		return requirementStateNotInstalledAtSpecifiedVersion, v1alpha1.PromiseRequirementsNotInstalledReason
+		return requirementStateNotInstalledAtSpecifiedVersion, platformv1alpha1.PromiseRequirementsNotInstalledReason
 
 	// Availability is a property of the Promise, not of a version: an Unavailable Promise
 	// cannot serve a request at any version, pinned or not, because the dynamic controller
 	// refuses to fulfil requests while its Promise is Unavailable. So it gates whatever
 	// version the requirement asks for.
 	// TODO: we should consider adding availability status to PromiseRevisions.
-	case required.Status.Status != v1alpha1.PromiseStatusAvailable:
+	case required.Status.Status != platformv1alpha1.PromiseStatusAvailable:
 		return requirementStateNotAvailable, "RequirementsNotAvailable"
 
 	default:
@@ -2554,7 +2577,7 @@ func (r *PromiseReconciler) evaluateRequirementAgainstRevisions(
 // requiredRevisionExists reports whether the required Promise has a PromiseRevision
 // satisfying the requirement.
 func (r *PromiseReconciler) requiredRevisionExists(
-	ctx context.Context, req v1alpha1.RequiredPromise, required *v1alpha1.Promise,
+	ctx context.Context, req platformv1alpha1.RequiredPromise, required *platformv1alpha1.Promise,
 ) (bool, error) {
 	// No version pinned means any version will do, and callers only reach here if the
 	// required Promise is confirmed installed, so nothing left for us to check.
@@ -2572,7 +2595,7 @@ func (r *PromiseReconciler) requiredRevisionExists(
 	return true, nil
 }
 
-func addPromiseSpanAttributes(traceCtx *reconcileTrace, promise *v1alpha1.Promise) {
+func addPromiseSpanAttributes(traceCtx *reconcileTrace, promise *platformv1alpha1.Promise) {
 	traceCtx.AddAttributes(
 		attribute.String("kratix.promise.name", promise.GetName()),
 		attribute.Int64("kratix.promise.generation", promise.GetGeneration()),
@@ -2594,7 +2617,7 @@ func promiseWorkflowCompletedWithFailure(completedCond *metav1.Condition) bool {
 		completedCond.Reason == resourceutil.ConfigureWorkflowCompletedFailedReason
 }
 
-func nextRetryAt(promise v1alpha1.Promise) (time.Time, error) {
+func nextRetryAt(promise platformv1alpha1.Promise) (time.Time, error) {
 	var retryTime time.Time
 	var err error
 	workflowKey := "configure"
@@ -2602,7 +2625,7 @@ func nextRetryAt(promise v1alpha1.Promise) (time.Time, error) {
 		workflowKey = "delete"
 	}
 	for _, pipeline := range promise.Status.Kratix.Workflows[workflowKey].Pipelines {
-		if pipeline.Phase == v1alpha1.WorkflowPhaseSuspended && pipeline.NextRetryAt != "" {
+		if pipeline.Phase == platformv1alpha1.WorkflowPhaseSuspended && pipeline.NextRetryAt != "" {
 			retryTime, err = time.Parse(time.RFC3339, pipeline.NextRetryAt)
 			if err != nil {
 				return time.Time{}, fmt.Errorf("unable to parse NextRetryAt for pipeline %s", pipeline.Name)
@@ -2616,7 +2639,7 @@ func nextRetryAt(promise v1alpha1.Promise) (time.Time, error) {
 func (r *PromiseReconciler) restartOnReconciliationInterval(
 	ctx context.Context,
 	logger logr.Logger,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	completedCond *metav1.Condition,
 	forcePipelineRun bool,
 ) (bool, error) {

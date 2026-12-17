@@ -30,6 +30,23 @@ func oneStepJobNames() []string {
 		"-o=jsonpath={.items[*].metadata.name}"))
 }
 
+func oneStepDeleteJobNames() []string {
+	GinkgoHelper()
+	return strings.Fields(platform.Kubectl("get", "jobs", "--namespace=default",
+		"--selector=kratix.io/promise-name="+oneStepPromiseName+
+			",kratix.io/resource-name="+oneStepRequestName+
+			",kratix.io/step="+oneStepStepID+
+			",kratix.io/workflow-action=delete",
+		"-o=jsonpath={.items[*].metadata.name}"))
+}
+
+func oneStepRequestExists() bool {
+	GinkgoHelper()
+	output := platform.Kubectl("get", oneStepRequestKind, oneStepRequestName, "--namespace=default",
+		"--ignore-not-found", "-o=name")
+	return strings.TrimSpace(output) != ""
+}
+
 type oneStepRequestStatus struct {
 	Status struct {
 		Conditions []metav1.Condition `json:"conditions"`
@@ -106,10 +123,20 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 		Eventually(oneStepWorkNames).ShouldNot(BeEmpty())
 	})
 
-	It("removes the step's Job and the Works when the request is deleted", func() {
-		platform.EventuallyKubectlDelete(oneStepRequestKind, oneStepRequestName, "--namespace=default")
+	It("carries one finalizer", func() {
+		Expect(platform.Kubectl("get", oneStepRequestKind, oneStepRequestName, "--namespace=default",
+			"-o=jsonpath={.metadata.finalizers}")).To(Equal(`["kratix.io/steps-cleanup"]`))
+	})
 
-		Eventually(oneStepJobNames).Should(BeEmpty())
-		Eventually(oneStepWorkNames).Should(BeEmpty())
+	It("runs the delete step when the request is deleted, then removes the step's Jobs, the Works and the request", func() {
+		platform.Kubectl("delete", oneStepRequestKind, oneStepRequestName, "--namespace=default", "--wait=false")
+
+		Eventually(oneStepDeleteJobNames).Should(ConsistOf(HavePrefix(oneStepRequestName + "-" + oneStepStepID + "-")))
+		Expect(oneStepRequestExists()).To(BeTrue())
+		Expect(oneStepWorkNames()).NotTo(BeEmpty())
+
+		Eventually(oneStepRequestExists).Should(BeFalse())
+		Expect(oneStepJobNames()).To(BeEmpty())
+		Expect(oneStepWorkNames()).To(BeEmpty())
 	})
 })
