@@ -44,10 +44,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	jobs := &batchv1.JobList{}
 	if err := r.Client.List(ctx, jobs,
 		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
-		client.MatchingLabels{
-			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
-			platformv1alpha1.ResourceNameLabel: rr.GetName(),
-		},
+		requestJobLabels(promise, rr),
 		client.HasLabels{steps.StepLabel},
 	); err != nil {
 		return ctrl.Result{}, err
@@ -238,10 +235,7 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, promise *platf
 	jobs := &batchv1.JobList{}
 	if err := r.APIReader.List(o.ctx, jobs,
 		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
-		client.MatchingLabels{
-			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
-			platformv1alpha1.ResourceNameLabel: rr.GetName(),
-		},
+		requestJobLabels(promise, rr),
 		client.HasLabels{steps.StepLabel},
 	); err != nil {
 		return false, err
@@ -296,12 +290,13 @@ func (r *DynamicResourceRequestController) removeRequestObjects(o opts, promise 
 		}
 	}
 
+	jobLabels := requestJobLabels(promise, rr)
+	jobLabels[platformv1alpha1.WorkflowTypeLabel] = string(platformv1alpha1.WorkflowTypeResource)
 	jobs := &batchv1.JobList{}
-	if err := r.APIReader.List(o.ctx, jobs, client.MatchingLabels{
-		platformv1alpha1.PromiseNameLabel:  promise.GetName(),
-		platformv1alpha1.ResourceNameLabel: rr.GetName(),
-		platformv1alpha1.WorkflowTypeLabel: string(platformv1alpha1.WorkflowTypeResource),
-	}); err != nil {
+	if err := r.APIReader.List(o.ctx, jobs,
+		client.InNamespace(promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), false)),
+		jobLabels,
+	); err != nil {
 		return nil, false, err
 	}
 	for i := range jobs.Items {
@@ -322,4 +317,15 @@ func (r *DynamicResourceRequestController) removeRequestObjects(o opts, promise 
 	}
 
 	return works, len(jobs.Items) > 0 || binding != nil, nil
+}
+
+func requestJobLabels(promise *platformv1alpha1.Promise, rr *unstructured.Unstructured) client.MatchingLabels {
+	jobLabels := client.MatchingLabels{
+		platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+		platformv1alpha1.ResourceNameLabel: rr.GetName(),
+	}
+	if promise.ResourceWorkflowNamespaceSetFor(false) {
+		jobLabels[platformv1alpha1.ResourceNamespaceLabel] = rr.GetNamespace()
+	}
+	return jobLabels
 }

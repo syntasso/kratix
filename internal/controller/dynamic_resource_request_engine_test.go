@@ -134,6 +134,24 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		return bindings.Items
 	}
 
+	createRunningStepJobOfSameNamedRequest := func(jobNamespace string, extraLabels map[string]string) {
+		GinkgoHelper()
+		jobLabels := map[string]string{
+			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+			platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+			platformv1alpha1.WorkflowTypeLabel: string(platformv1alpha1.WorkflowTypeResource),
+			steps.StepLabel:                    stepID,
+		}
+		for key, value := range extraLabels {
+			jobLabels[key] = value
+		}
+		Expect(fakeK8sClient.Create(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name:      resReq.GetName() + "-" + stepID + "-other",
+			Namespace: jobNamespace,
+			Labels:    jobLabels,
+		}})).To(Succeed())
+	}
+
 	BeforeEach(func() {
 		ctx = context.Background()
 		promise = createPromise(promisePath)
@@ -293,6 +311,69 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				Expect(requestWorks()).To(BeEmpty())
 				Expect(bindingsOfRequest()).To(BeEmpty())
 			})
+
+			It("leaves the Jobs of a request with the same name in another namespace", func() {
+				createRunningStepJobOfSameNamedRequest("other-namespace", nil)
+				reconcile()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+				Expect(stepJobs()).To(ConsistOf(HaveField("Namespace", "other-namespace")))
+			})
+		})
+	})
+
+	When("the Promise runs request pipelines in a shared namespace", func() {
+		const sharedNamespace = "request-pipelines"
+
+		BeforeEach(func() {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API: promise.Spec.API,
+					Resource: platformv1.StepsSpec{
+						StepDefaults: &platformv1.StepDefaults{
+							Pipeline: &platformv1.PipelineDefaults{Namespace: sharedNamespace},
+						},
+						Steps: []platformv1.Step{{
+							ID: stepID,
+							Pipeline: &platformv1.PipelineStep{
+								Configure: &platformv1alpha1.PipelineSpec{
+									Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
+								},
+							},
+						}},
+					},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			createRunningStepJobOfSameNamedRequest(sharedNamespace, map[string]string{
+				platformv1alpha1.ResourceNamespaceLabel: "team-b",
+			})
+		})
+
+		It("runs its own step while a request with the same name from another namespace has a Job running", func() {
+			reconcile()
+
+			Expect(stepJobs()).To(HaveLen(2))
+			Expect(stepJobs()).To(ContainElement(SatisfyAll(
+				HaveField("Namespace", sharedNamespace),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, resReq.GetNamespace())),
+			)))
+		})
+
+		It("leaves the other request's Job when the request is deleted", func() {
+			reconcile()
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "team-b"))))
 		})
 	})
 

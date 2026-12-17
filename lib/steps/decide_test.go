@@ -208,15 +208,29 @@ var _ = Describe("Decide", func() {
 		})
 
 		It("fits in 63 characters and keeps the whole hash for a long request name", func() {
-			spec := map[string]any{"size": "small"}
-			short := jobNameFor(graph, request("my-db", spec))
-			hash := short[len(short)-10:]
-
-			long := jobNameFor(graph, request("a-very-long-request-name-that-goes-on-and-on-and-on-and-on", spec))
+			long := jobNameFor(graph, request("a-very-long-request-name-that-goes-on-and-on-and-on-and-on", map[string]any{"size": "small"}))
 
 			Expect(len(long)).To(BeNumerically("<=", 63))
-			Expect(long).To(HaveSuffix("-" + hash))
+			Expect(long).To(MatchRegexp(`-[0-9a-f]{10}$`))
 			Expect(long).To(MatchRegexp(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`))
+		})
+
+		It("differs for two long request names that only differ after the shortened part", func() {
+			spec := map[string]any{"size": "small"}
+			first := jobNameFor(graph, request("a-very-long-team-database-name-for-the-payments-service-prod-1", spec))
+			second := jobNameFor(graph, request("a-very-long-team-database-name-for-the-payments-service-prod-2", spec))
+
+			Expect(first).NotTo(Equal(second))
+		})
+
+		It("differs for requests with the same name in different namespaces", func() {
+			spec := map[string]any{"size": "small"}
+			inTeamA := request("my-db", spec)
+			inTeamA.SetNamespace("team-a")
+			inTeamB := request("my-db", spec)
+			inTeamB.SetNamespace("team-b")
+
+			Expect(jobNameFor(graph, inTeamA)).NotTo(Equal(jobNameFor(graph, inTeamB)))
 		})
 	})
 

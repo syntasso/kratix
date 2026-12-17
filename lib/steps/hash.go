@@ -16,12 +16,14 @@ const (
 )
 
 func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action) (string, error) {
-	input := map[string]any{"spec": obj.Object["spec"], "generation": obj.GetGeneration(), "step": step}
-	// Configure leaves it out, so its hash matches the one requests already record in status.
-	if action != platformv1alpha1.WorkflowActionConfigure {
-		input["action"] = action
-	}
-	data, err := json.Marshal(input)
+	data, err := json.Marshal(map[string]any{
+		"name":       obj.GetName(),
+		"namespace":  obj.GetNamespace(),
+		"spec":       obj.Object["spec"],
+		"generation": obj.GetGeneration(),
+		"step":       step,
+		"action":     action,
+	})
 	if err != nil {
 		return "", err
 	}
