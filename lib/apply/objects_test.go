@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/apply"
 )
 
@@ -97,6 +98,44 @@ var _ = Describe("Objects", func() {
 		after, err := get("existing")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+	})
+
+	Describe("a Work that already exists", func() {
+		work := func(content string) *platformv1alpha1.Work {
+			return &platformv1alpha1.Work{
+				ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: namespace, Labels: map[string]string{"step": "manifests"}},
+				Spec: platformv1alpha1.WorkSpec{
+					PromiseName: "redis",
+					WorkloadGroups: []platformv1alpha1.WorkloadGroup{{
+						ID:        "group",
+						Workloads: []platformv1alpha1.Workload{{Filepath: "app.yaml", Content: content}},
+					}},
+				},
+			}
+		}
+
+		getWork := func() *platformv1alpha1.Work {
+			w := &platformv1alpha1.Work{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "existing"}, w)).To(Succeed())
+			return w
+		}
+
+		It("updates its spec when the spec has changed", func() {
+			Expect(k8sClient.Create(ctx, work("old"))).To(Succeed())
+
+			Expect(apply.Objects(ctx, k8sClient, []client.Object{work("new")})).To(Succeed())
+
+			Expect(getWork().Spec.WorkloadGroups[0].Workloads[0].Content).To(Equal("new"))
+		})
+
+		It("does not write it when nothing has changed", func() {
+			Expect(k8sClient.Create(ctx, work("same"))).To(Succeed())
+			before := getWork()
+
+			Expect(apply.Objects(ctx, k8sClient, []client.Object{work("same")})).To(Succeed())
+
+			Expect(getWork().ResourceVersion).To(Equal(before.ResourceVersion))
+		})
 	})
 
 	It("stops at the first failed create and names the object", func() {

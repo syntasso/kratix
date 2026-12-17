@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -11,6 +12,8 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 )
 
 var (
@@ -24,7 +27,12 @@ func TestApply(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	testEnv = &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{thingCRD()}}
+	Expect(platformv1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())
+	testEnv = &envtest.Environment{
+		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{thingCRD()},
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases", "platform.kratix.io_works.yaml")},
+		ErrorIfCRDPathMissing: true,
+	}
 	cfg, err := testEnv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
