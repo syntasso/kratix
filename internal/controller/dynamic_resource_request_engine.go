@@ -34,6 +34,17 @@ func isWrittenAsV1(promise *platformv1alpha1.Promise) bool {
 func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logger logr.Logger, opts opts,
 	promise *platformv1alpha1.Promise, rr *unstructured.Unstructured, bindingVersion string, promiseRevisionUsed *platformv1alpha1.PromiseRevision,
 ) (ctrl.Result, error) {
+	// The Promise sets this label to bring its requests back when it changes. Left in place, setting
+	// it again on the next change would not update the request, and the request would not come back.
+	if _, ok := rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel]; ok {
+		labels := rr.GetLabels()
+		delete(labels, resourceutil.WorkflowRunFromStartLabel)
+		rr.SetLabels(labels)
+		if err := r.Client.Update(ctx, rr); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")

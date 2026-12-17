@@ -228,7 +228,7 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	logging.Info(logger, "resource contains configure workflow(s); reconciling workflows")
 	completedCond := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 	reconciliationInterval, _ := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
-	// The engine reruns a step only when its input changes, and never reads or clears these labels.
+	// The engine reruns a step only when its input changes; it clears run-from-start without acting on it.
 	forcePipelineRun := !isWrittenAsV1(promise) &&
 		shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
 		rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel] != "true"

@@ -185,6 +185,19 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(workflowReconcileCalled).To(BeFalse())
 		})
 
+		It("clears the run-from-start label the Promise sets, so the next Promise change reaches the request", func() {
+			reconcile()
+			labels := latestRequest().GetLabels()
+			labels[resourceutil.WorkflowRunFromStartLabel] = "true"
+			resReq.SetLabels(labels)
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+
+			reconcile()
+
+			Expect(latestRequest().GetLabels()).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
 		It("does not create a second Job when reconciled again", func() {
 			reconcile()
 			reconcile()
