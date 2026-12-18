@@ -239,15 +239,8 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
-	if resourceutil.HasReconcilePausedCondition(rr) {
-		logging.Info(logger, "Resource request unpaused; forcing reconciliation")
-		if !isWrittenAsV1(promise) {
-			if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		resourceutil.MarkReconciledPending(rr, "Unpaused")
-		return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
+	if handled, result, err := r.reconcileUnpausedResourceRequest(ctx, logger, promise, rr); handled {
+		return result, err
 	}
 
 	if isWrittenAsV1(promise) {
@@ -261,22 +254,11 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 
 	r.removeUnversionedPipelineResources(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
 
-	namespace := promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.isDryRun(rr))
-	if promise.ResourceWorkflowNamespaceSetFor(r.isDryRun(rr)) {
-		// Uncached read: a cached Get would start a cluster-wide Namespace informer
-		// the controller has no RBAC to list or watch, which would stall reconciliation.
-		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: namespace}, &v1.Namespace{}); apierrors.IsNotFound(err) {
-			logging.Warn(logger, "configured resource pipeline namespace does not exist; holding the run until it is created", "namespace", namespace)
-			r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, "PipelineNamespaceMissing", "PipelineNamespaceMissing",
-				"resource pipeline namespace %q does not exist; create it so resource workflows can run", namespace)
-			// Hold the run rather than create the workflow in a namespace that does not
-			// exist: those creates would fail every reconcile and bury the cause under
-			// repeated controller-runtime error logs. Requeue without an error so the
-			// run proceeds once the namespace is created; the Warning above is the
-			// single, legible record of why it is waiting.
-			return defaultRequeue, nil
-		}
+	namespace, holdForMissingNamespace := r.resolveResourcePipelineNamespace(ctx, logger, promise, rr)
+	if holdForMissingNamespace {
+		return defaultRequeue, nil
 	}
+
 	jobOpts := workflow.NewOpts(
 		ctx,
 		r.Client,
@@ -521,6 +503,60 @@ func (r *DynamicResourceRequestController) listUnscheduledWorkNames(
 	}
 	slices.Sort(unscheduledWorkNames)
 	return unscheduledWorkNames, nil
+}
+
+// reconcileUnpausedResourceRequest forces a fresh run when a resource request has just been
+// unpaused. It returns handled=true, with the result and error the caller should return, when
+// the request was paused and has now been marked for reconciliation; handled=false means there
+// was nothing to do and the caller should carry on.
+func (r *DynamicResourceRequestController) reconcileUnpausedResourceRequest(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (handled bool, result ctrl.Result, err error) {
+	if !resourceutil.HasReconcilePausedCondition(rr) {
+		return false, ctrl.Result{}, nil
+	}
+
+	logging.Info(logger, "Resource request unpaused; forcing reconciliation")
+	if !isWrittenAsV1(promise) {
+		if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
+			return true, ctrl.Result{}, err
+		}
+	}
+	resourceutil.MarkReconciledPending(rr, "Unpaused")
+	return true, ctrl.Result{}, r.Client.Status().Update(ctx, rr)
+}
+
+// resolveResourcePipelineNamespace returns the namespace resource workflows run in.
+// When a dedicated pipeline namespace is configured but does not yet exist, it records a
+// Warning and returns hold=true so the caller requeues without creating the workflow in a
+// missing namespace — those creates would fail every reconcile and bury the cause under
+// repeated controller-runtime error logs. The Warning is the single, legible record of why
+// the run is waiting; it proceeds once the namespace is created. Any non-NotFound read
+// error falls through to the normal path, preserving the prior behaviour.
+func (r *DynamicResourceRequestController) resolveResourcePipelineNamespace(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (namespace string, hold bool) {
+	namespace = promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.isDryRun(rr))
+	if !promise.ResourceWorkflowNamespaceSetFor(r.isDryRun(rr)) {
+		return namespace, false
+	}
+
+	// Uncached read: a cached Get would start a cluster-wide Namespace informer
+	// the controller has no RBAC to list or watch, which would stall reconciliation.
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: namespace}, &v1.Namespace{}); apierrors.IsNotFound(err) {
+		logging.Warn(logger, "configured resource pipeline namespace does not exist; holding the run until it is created", "namespace", namespace)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, "PipelineNamespaceMissing", "PipelineNamespaceMissing",
+			"resource pipeline namespace %q does not exist; create it so resource workflows can run", namespace)
+		return namespace, true
+	}
+
+	return namespace, false
 }
 
 func (r *DynamicResourceRequestController) reconcileIfPaused(
