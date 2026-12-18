@@ -58,9 +58,29 @@ var _ = Describe("Promise conversion", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(v1Promise).To(Equal(readExample[platformv1.Promise](example + "-v1.yaml")))
 		},
-		Entry("delete pipelines in a different order from configure: v1 has one order", "delete-order"),
+		Entry("delete pipelines in the same order as configure: v1 deletes in reverse of needs", "delete-same-order"),
 		Entry("one step's configure and delete pipelines with different labels: v1 keeps configure's", "step-metadata"),
 		Entry("a top-level pipelineNamespace with a per-side override: v1 keeps where each side runs", "pipeline-namespace"),
+	)
+
+	It("orders pipelines with needs: each configure pipeline needs the one before, and each delete pipeline the one after", func() {
+		v1Promise, err := toV1(readExample[platformv1alpha1.Promise]("delete-order-v1alpha1.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(v1Promise).To(Equal(readExample[platformv1.Promise]("delete-order-v1.yaml")))
+
+		stored, err := toV1alpha1(v1Promise)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stored.Spec).To(Equal(readExample[platformv1alpha1.Promise]("delete-order-v1alpha1.yaml").Spec))
+	})
+
+	DescribeTable("stores a v1 Promise's pipelines in v1alpha1",
+		func(example string) {
+			stored, err := toV1alpha1(readExample[platformv1.Promise](example + "-v1.yaml"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stored.Spec).To(Equal(readExample[platformv1alpha1.Promise](example + "-v1alpha1.yaml").Spec))
+		},
+		Entry("in an order that follows needs: configure after what a step needs, delete before it", "needs-order"),
+		Entry("in written order when steps need each other in a loop, so the webhook can refuse it", "needs-loop"),
 	)
 
 	It("refuses a v1 version rule v1alpha1 can't hold", func() {

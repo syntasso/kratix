@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -302,7 +303,46 @@ func stepsFromWorkflows(triggers platformv1alpha1.WorkflowTriggers) ([]platformv
 			Pipeline: &platformv1.PipelineStep{Metadata: metadata, Delete: spec},
 		})
 	}
+
+	for i := 1; i < len(triggers.Configure); i++ {
+		addNeed(steps, triggers.Configure[i].GetName(), triggers.Configure[i-1].GetName())
+	}
+	// Steps are deleted before the steps they need, so a delete pipeline needs the one after it.
+	// Where that would make a loop with the configure order, the configure order wins.
+	for i := 0; i+1 < len(triggers.Delete); i++ {
+		addNeed(steps, triggers.Delete[i].GetName(), triggers.Delete[i+1].GetName())
+	}
 	return steps, nil
+}
+
+func addNeed(steps []platformv1.Step, id, needed string) {
+	step := stepWithID(steps, id)
+	if step == nil || id == needed || slices.Contains(step.Needs, needed) || needs(steps, needed, id) {
+		return
+	}
+	step.Needs = append(step.Needs, needed)
+}
+
+func needs(steps []platformv1.Step, id, target string) bool {
+	step := stepWithID(steps, id)
+	if step == nil {
+		return false
+	}
+	for _, needed := range step.Needs {
+		if needed == target || needs(steps, needed, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func stepWithID(steps []platformv1.Step, id string) *platformv1.Step {
+	for i := range steps {
+		if steps[i].ID == id {
+			return &steps[i]
+		}
+	}
+	return nil
 }
 
 func configureStepWithoutDelete(steps []platformv1.Step, id string) *platformv1.Step {
@@ -337,24 +377,27 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1al
 
 func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTriggers, error) {
 	var triggers platformv1alpha1.WorkflowTriggers
-	for _, step := range steps {
-		if step.Pipeline == nil {
+	// The webhook refuses a loop with a clear message; failing here would leave it no Promise to refuse.
+	configureOrder, _ := platformv1.ConfigureOrder(steps)
+	for _, step := range configureOrder {
+		if step.Pipeline == nil || step.Pipeline.Configure == nil {
 			continue
 		}
-		if step.Pipeline.Configure != nil {
-			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure)
-			if err != nil {
-				return platformv1alpha1.WorkflowTriggers{}, err
-			}
-			triggers.Configure = append(triggers.Configure, pipeline)
+		pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure)
+		if err != nil {
+			return platformv1alpha1.WorkflowTriggers{}, err
 		}
-		if step.Pipeline.Delete != nil {
-			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete)
-			if err != nil {
-				return platformv1alpha1.WorkflowTriggers{}, err
-			}
-			triggers.Delete = append(triggers.Delete, pipeline)
+		triggers.Configure = append(triggers.Configure, pipeline)
+	}
+	for _, step := range platformv1.DeleteOrder(steps) {
+		if step.Pipeline == nil || step.Pipeline.Delete == nil {
+			continue
 		}
+		pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete)
+		if err != nil {
+			return platformv1alpha1.WorkflowTriggers{}, err
+		}
+		triggers.Delete = append(triggers.Delete, pipeline)
 	}
 	return triggers, nil
 }
