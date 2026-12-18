@@ -11,7 +11,6 @@ import (
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	webhookconversion "sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 	"sigs.k8s.io/yaml"
@@ -74,35 +73,15 @@ var _ = Describe("Promise conversion", func() {
 		Expect(stored.Spec).To(Equal(readExample[platformv1alpha1.Promise]("delete-order-v1alpha1.yaml").Spec))
 	})
 
-	It("stores the pipelines of a Promise written as v1 in an order that follows needs", func() {
-		written := &platformv1.Promise{
-			ObjectMeta: metav1.ObjectMeta{Name: "database"},
-			Spec: platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: []platformv1.Step{
-				{ID: "db", Needs: []string{"network"}, Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("db"), Delete: pipelineSpec("db-delete")}},
-				{ID: "network", Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("network"), Delete: pipelineSpec("network-delete")}},
-			}}},
-		}
-
-		stored, err := toV1alpha1(written)
-		Expect(err).NotTo(HaveOccurred())
-
-		Expect(pipelineNames(stored.Spec.Workflows.Resource.Configure)).To(Equal([]string{"network", "db"}))
-		Expect(pipelineNames(stored.Spec.Workflows.Resource.Delete)).To(Equal([]string{"db", "network"}))
-	})
-
-	It("stores a Promise whose steps need each other in a loop, so the webhook can refuse it", func() {
-		written := &platformv1.Promise{
-			ObjectMeta: metav1.ObjectMeta{Name: "database"},
-			Spec: platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: []platformv1.Step{
-				{ID: "a", Needs: []string{"b"}, Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("a")}},
-				{ID: "b", Needs: []string{"a", "missing"}, Pipeline: &platformv1.PipelineStep{Configure: pipelineSpec("b")}},
-			}}},
-		}
-
-		stored, err := toV1alpha1(written)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(pipelineNames(stored.Spec.Workflows.Resource.Configure)).To(Equal([]string{"a", "b"}))
-	})
+	DescribeTable("stores a v1 Promise's pipelines in v1alpha1",
+		func(example string) {
+			stored, err := toV1alpha1(readExample[platformv1.Promise](example + "-v1.yaml"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stored.Spec).To(Equal(readExample[platformv1alpha1.Promise](example + "-v1alpha1.yaml").Spec))
+		},
+		Entry("in an order that follows needs: configure after what a step needs, delete before it", "needs-order"),
+		Entry("in written order when steps need each other in a loop, so the webhook can refuse it", "needs-loop"),
+	)
 
 	It("refuses a v1 version rule v1alpha1 can't hold", func() {
 		_, err := toV1alpha1(readExample[platformv1.Promise]("version-range-v1.yaml"))
@@ -225,12 +204,4 @@ func readExample[T any](name string) *T {
 
 func pipelineSpec(containerName string) *platformv1alpha1.PipelineSpec {
 	return &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: containerName, Image: "ghcr.io/acme/" + containerName + ":1.0"}}}
-}
-
-func pipelineNames(pipelines []unstructured.Unstructured) []string {
-	var names []string
-	for _, pipeline := range pipelines {
-		names = append(names, pipeline.GetName())
-	}
-	return names
 }

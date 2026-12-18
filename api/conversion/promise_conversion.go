@@ -377,7 +377,9 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1al
 
 func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTriggers, error) {
 	var triggers platformv1alpha1.WorkflowTriggers
-	for _, step := range platformv1.ConfigureOrder(steps) {
+	// The webhook refuses a loop with a clear message; failing here would leave it no Promise to refuse.
+	configureOrder, _ := platformv1.ConfigureOrder(steps)
+	for _, step := range configureOrder {
 		if step.Pipeline == nil || step.Pipeline.Configure == nil {
 			continue
 		}
