@@ -562,7 +562,7 @@ func (p *PipelineFactory) role() ([]rbacv1.Role, error) {
 			Rules: append(rules, rbacv1.PolicyRule{
 				APIGroups: []string{GroupVersion.Group},
 				Resources: []string{"works"},
-				Verbs:     []string{"*"},
+				Verbs:     []string{"get", "list", "update", "create", "patch"},
 			}),
 		})
 	}
