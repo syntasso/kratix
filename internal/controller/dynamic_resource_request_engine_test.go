@@ -185,6 +185,19 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(workflowReconcileCalled).To(BeFalse())
 		})
 
+		It("clears the run-from-start label the Promise sets, so the next Promise change reaches the request", func() {
+			reconcile()
+			labels := latestRequest().GetLabels()
+			labels[resourceutil.WorkflowRunFromStartLabel] = "true"
+			resReq.SetLabels(labels)
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+
+			reconcile()
+
+			Expect(latestRequest().GetLabels()).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
 		It("does not create a second Job when reconciled again", func() {
 			reconcile()
 			reconcile()
@@ -198,7 +211,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			job := stepJobs()[0]
 			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
 				HaveKeyWithValue("id", stepID),
-				HaveKeyWithValue("job", job.Name),
+				HaveKeyWithValue("pipeline", HaveKeyWithValue("job", job.Name)),
 				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseRunning)),
 				HaveKeyWithValue("hash", Not(BeEmpty())),
 			)))
@@ -530,12 +543,13 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(inCompressedContents(work.Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-config"))).To(BeTrue())
 		})
 
-		It("records the manifests step as Succeeded with no Job, and runs the pipeline step alongside it", func() {
+		It("records the manifests step as Succeeded with its Work, and runs the pipeline step alongside it", func() {
 			Expect(stepStatuses()).To(ContainElement(SatisfyAll(
 				HaveKeyWithValue("id", manifestsStepID),
 				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseSucceeded)),
 				HaveKeyWithValue("hash", Not(BeEmpty())),
-				Not(HaveKey("job")),
+				Not(HaveKey("pipeline")),
+				HaveKeyWithValue("manifests", HaveKeyWithValue("work", resReq.GetName()+"-"+manifestsStepID)),
 			)))
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
 		})

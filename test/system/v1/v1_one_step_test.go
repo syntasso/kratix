@@ -52,9 +52,15 @@ type oneStepRequestStatus struct {
 		Conditions []metav1.Condition `json:"conditions"`
 		Kratix     struct {
 			Steps []struct {
-				ID    string `json:"id"`
-				Job   string `json:"job"`
-				Phase string `json:"phase"`
+				ID       string `json:"id"`
+				Phase    string `json:"phase"`
+				Pipeline *struct {
+					Job  string `json:"job"`
+					Work string `json:"work"`
+				} `json:"pipeline"`
+				Manifests *struct {
+					Work string `json:"work"`
+				} `json:"manifests"`
 			} `json:"steps"`
 		} `json:"kratix"`
 	} `json:"status"`
@@ -114,7 +120,8 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 			g.Expect(request.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", oneStepStepID),
 				HaveField("Phase", "Succeeded"),
-				HaveField("Job", HavePrefix(oneStepRequestName+"-"+oneStepStepID+"-")),
+				HaveField("Pipeline.Job", HavePrefix(oneStepRequestName+"-"+oneStepStepID+"-")),
+				HaveField("Pipeline.Work", HavePrefix(oneStepPromiseName+"-"+oneStepRequestName+"-"+oneStepStepID+"-")),
 			)))
 		}).Should(Succeed())
 	})

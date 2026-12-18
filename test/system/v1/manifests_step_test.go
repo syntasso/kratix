@@ -45,7 +45,7 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 		platform.EventuallyKubectl("apply", "-f", filepath.Join(manifestsStepAssetsPath, "request.yaml"))
 	})
 
-	It("writes the manifests step as a Work, updates it in place, and removes it with the request", func() {
+	It("writes the manifests step as a Work, updates it in place, and removes it when the step or the request goes", func() {
 		By("writing the manifests step as one Work, scheduled to a Destination")
 		Eventually(manifestsStepWorkNames).Should(Equal(manifestsStepWorkName))
 		Eventually(func() string {
@@ -54,13 +54,14 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 		}).ShouldNot(BeEmpty())
 		Eventually(manifestsStepWorkContent).Should(ContainSubstring("blue"))
 
-		By("reporting the manifests step as succeeded with no Job, and becoming Ready")
+		By("reporting the manifests step as succeeded with its Work and no Job, and becoming Ready")
 		Eventually(func(g Gomega) {
 			request := manifestsStepRequest(g)
 			g.Expect(request.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", manifestsStepStepID),
 				HaveField("Phase", "Succeeded"),
-				HaveField("Job", BeEmpty()),
+				HaveField("Pipeline", BeNil()),
+				HaveField("Manifests.Work", manifestsStepWorkName),
 			)))
 			g.Expect(meta.FindStatusCondition(request.Status.Conditions, "Ready")).
 				To(HaveField("Status", metav1.ConditionTrue))
@@ -74,9 +75,17 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 		Expect(manifestsStepWorkUID()).To(Equal(uidBefore))
 		Expect(strings.Fields(manifestsStepWorkNames())).To(ConsistOf(manifestsStepWorkName))
 
-		By("removing the manifests step's Work when the request is deleted")
-		platform.EventuallyKubectlDelete(manifestsStepRequestKind, manifestsStepRequestName, "--namespace=default")
+		By("removing the manifests step's Work when a second Promise change removes the step")
+		applyV1Promise(filepath.Join(manifestsStepAssetsPath, "promise-without-manifests-step.yaml"))
 		Eventually(manifestsStepWorkNames).Should(BeEmpty())
+		Eventually(func(g Gomega) {
+			g.Expect(manifestsStepRequest(g).Status.Kratix.Steps).NotTo(ContainElement(HaveField("ID", manifestsStepStepID)))
+		}).Should(Succeed())
+
+		By("removing the request's Works when the request is deleted")
+		Expect(manifestsStepRequestWorkNames()).NotTo(BeEmpty())
+		platform.EventuallyKubectlDelete(manifestsStepRequestKind, manifestsStepRequestName, "--namespace=default")
+		Eventually(manifestsStepRequestWorkNames).Should(BeEmpty())
 	})
 })
 
@@ -87,6 +96,13 @@ func manifestsStepWorkNames() string {
 			",kratix.io/work-type=resource"+
 			",kratix.io/pipeline-name="+manifestsStepStepID+
 			",kratix.io/resource-name="+manifestsStepRequestName,
+		"--ignore-not-found", "-o=jsonpath={.items[*].metadata.name}")
+}
+
+func manifestsStepRequestWorkNames() string {
+	GinkgoHelper()
+	return platform.Kubectl("get", "works", "--namespace=default",
+		"--selector=kratix.io/promise-name="+manifestsStepPromiseName+",kratix.io/resource-name="+manifestsStepRequestName,
 		"--ignore-not-found", "-o=jsonpath={.items[*].metadata.name}")
 }
 

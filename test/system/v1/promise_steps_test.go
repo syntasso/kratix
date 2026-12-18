@@ -26,9 +26,15 @@ type promiseStepsStatus struct {
 		Conditions []metav1.Condition `json:"conditions"`
 		Kratix     struct {
 			Steps []struct {
-				ID    string `json:"id"`
-				Job   string `json:"job"`
-				Phase string `json:"phase"`
+				ID       string `json:"id"`
+				Phase    string `json:"phase"`
+				Pipeline *struct {
+					Job  string `json:"job"`
+					Work string `json:"work"`
+				} `json:"pipeline"`
+				Manifests *struct {
+					Work string `json:"work"`
+				} `json:"manifests"`
 			} `json:"steps"`
 		} `json:"kratix"`
 	} `json:"status"`
@@ -110,7 +116,8 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 			g.Expect(promiseWithSteps(g, promiseStepsName).Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", promiseManifestsStepID),
 				HaveField("Phase", "Succeeded"),
-				HaveField("Job", BeEmpty()),
+				HaveField("Pipeline", BeNil()),
+				HaveField("Manifests.Work", workName),
 			)))
 		}).Should(Succeed())
 
@@ -182,7 +189,7 @@ var _ = Describe("Deleting one of two v1 Promises", Serial, Ordered, func() {
 		Eventually(func(g Gomega) {
 			steps := keepRequest(g).Status.Kratix.Steps
 			g.Expect(steps).To(HaveLen(1))
-			jobBefore = steps[0].Job
+			jobBefore = steps[0].Pipeline.Job
 		}).Should(Succeed())
 
 		platform.Kubectl("patch", keepRequestKind, keepRequestName, "--namespace=default",
@@ -191,7 +198,7 @@ var _ = Describe("Deleting one of two v1 Promises", Serial, Ordered, func() {
 		Eventually(func(g Gomega) {
 			request := keepRequest(g)
 			g.Expect(request.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
-				HaveField("Job", Not(Equal(jobBefore))),
+				HaveField("Pipeline.Job", Not(Equal(jobBefore))),
 				HaveField("Phase", "Succeeded"),
 			)))
 			g.Expect(meta.FindStatusCondition(request.Status.Conditions, "Ready")).

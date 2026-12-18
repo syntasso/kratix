@@ -990,15 +990,33 @@ spec:
                           type: string
                         id:
                           type: string
-                        job:
-                          type: string
                         lastTransitionTime:
                           format: date-time
                           type: string
+                        manifests:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
                         message:
                           type: string
                         phase:
                           type: string
+                        pipeline:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
                       required:
                       - hash
                       - id
@@ -1406,15 +1424,33 @@ spec:
                           type: string
                         id:
                           type: string
-                        job:
-                          type: string
                         lastTransitionTime:
                           format: date-time
                           type: string
+                        manifests:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
                         message:
                           type: string
                         phase:
                           type: string
+                        pipeline:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
                       required:
                       - hash
                       - id

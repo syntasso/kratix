@@ -34,6 +34,17 @@ func isWrittenAsV1(promise *platformv1alpha1.Promise) bool {
 func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logger logr.Logger, opts opts,
 	promise *platformv1alpha1.Promise, rr *unstructured.Unstructured, bindingVersion string, promiseRevisionUsed *platformv1alpha1.PromiseRevision,
 ) (ctrl.Result, error) {
+	// The Promise sets this label to bring its requests back when it changes. Left in place, setting
+	// it again on the next change would not update the request, and the request would not come back.
+	if _, ok := rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel]; ok {
+		labels := rr.GetLabels()
+		delete(labels, resourceutil.WorkflowRunFromStartLabel)
+		rr.SetLabels(labels)
+		if err := r.Client.Update(ctx, rr); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")
@@ -49,15 +60,20 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs.Items}, time.Now())
+	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, false)
+	works := &platformv1alpha1.WorkList{}
+	if err := r.Client.List(ctx, works, client.InNamespace(namespaceOrSystem(worksNamespace)), client.MatchingLabels(workLabels)); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs.Items, Works: works.Items}, time.Now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := apply.Objects(ctx, r.Client, decision.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
-	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, false)
-	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, namespaceOrSystem(worksNamespace), workLabels); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, works.Items); err != nil {
 		return ctrl.Result{}, err
 	}
 

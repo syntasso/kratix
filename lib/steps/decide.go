@@ -13,7 +13,8 @@ import (
 
 // Seen is what exists now, read from the cache by the caller.
 type Seen struct {
-	Jobs []batchv1.Job
+	Jobs  []batchv1.Job
+	Works []platformv1alpha1.Work
 }
 
 // Decision is what should exist. Objects are created if missing, in order.
@@ -67,13 +68,20 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 		}
 		name := jobName(obj.GetName(), step.ID, hash)
 
+		pipelineStatus := &platformv1alpha1.StepOutputs{Job: name}
+		if action == platformv1alpha1.WorkflowActionConfigure {
+			pipelineStatus.Work = pipelineWorkName(seen, step.ID)
+		}
+
 		lastObservedStepStatus := findStepStatusWithHash(lastObservedStepStatuses, step.ID, hash)
 		if lastObservedStepStatus != nil && hasFinished(*lastObservedStepStatus) {
-			decision.Steps = append(decision.Steps, *lastObservedStepStatus)
+			stepStatus := *lastObservedStepStatus
+			stepStatus.Pipeline = pipelineStatus
+			decision.Steps = append(decision.Steps, stepStatus)
 			continue
 		}
 
-		stepStatus := platformv1alpha1.StepStatus{ID: step.ID, Hash: hash, Job: name, Phase: platformv1alpha1.StepPhaseRunning}
+		stepStatus := platformv1alpha1.StepStatus{ID: step.ID, Hash: hash, Phase: platformv1alpha1.StepPhaseRunning, Pipeline: pipelineStatus}
 		if job := findJobNamed(seen, name); job != nil {
 			stepStatus.Phase, stepStatus.Message = jobPhase(*job)
 		} else if otherJobOfStepIsRunning(seen, step.ID, name) {
@@ -119,6 +127,17 @@ func findJobNamed(seen Seen, name string) *batchv1.Job {
 		}
 	}
 	return nil
+}
+
+// pipelineWorkName finds the Work a step's pipeline writes. The pipeline keeps one Work, updated on
+// each run, labelled with the step's id as its pipeline name.
+func pipelineWorkName(seen Seen, stepID string) string {
+	for _, work := range seen.Works {
+		if work.Labels[platformv1alpha1.PipelineNameLabel] == stepID && work.Labels[StepLabel] == "" {
+			return work.Name
+		}
+	}
+	return ""
 }
 
 func otherJobOfStepIsRunning(seen Seen, stepID, name string) bool {

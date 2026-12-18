@@ -54,13 +54,14 @@ var _ = Describe("Decide for a manifests step", func() {
 			Expect(work.Labels).To(HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "default"))
 		})
 
-		It("records the step as Succeeded with a hash and no Job", func() {
+		It("records the step as Succeeded with a hash and its Work", func() {
 			decision := decide(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
 			Expect(decision.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", "dependencies"),
 				HaveField("Hash", MatchRegexp(`^[0-9a-f]{10}$`)),
-				HaveField("Job", BeEmpty()),
+				HaveField("Pipeline", BeNil()),
+				HaveField("Manifests.Work", "my-db-dependencies"),
 				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
 			)))
 		})

@@ -252,8 +252,9 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 			Expect(steps.Items.Schema).NotTo(BeNil())
 			Expect(steps.Items.Schema.Type).To(Equal("object"))
 			Expect(steps.Items.Schema.Properties).To(SatisfyAll(
-				HaveKey("id"), HaveKey("hash"), HaveKey("job"),
-				HaveKey("phase"), HaveKey("message"), HaveKey("lastTransitionTime"),
+				HaveKey("id"), HaveKey("hash"), HaveKey("phase"), HaveKey("message"), HaveKey("lastTransitionTime"),
+				HaveKeyWithValue("pipeline", HaveField("Properties", SatisfyAll(HaveKey("job"), HaveKey("work")))),
+				HaveKeyWithValue("manifests", HaveField("Properties", SatisfyAll(HaveKey("job"), HaveKey("work")))),
 			))
 		})
 
