@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,51 +15,51 @@ import (
 // It can be used to filter works belonging to a particular workflow.
 func GetWorkLabels(promiseName, resourceName, resourceNamespace, pipelineName, workType string) map[string]string {
 	l := map[string]string{}
-	l[v1alpha1.PromiseNameLabel] = promiseName
-	l[v1alpha1.WorkTypeLabel] = workType
+	l[platformv1alpha1.PromiseNameLabel] = promiseName
+	l[platformv1alpha1.WorkTypeLabel] = workType
 
 	if pipelineName != "" {
-		l[v1alpha1.PipelineNameLabel] = pipelineName
+		l[platformv1alpha1.PipelineNameLabel] = pipelineName
 	}
 
 	if resourceName != "" {
-		l[v1alpha1.ResourceNameLabel] = resourceName
+		l[platformv1alpha1.ResourceNameLabel] = resourceName
 	}
 
 	if resourceNamespace != "" {
-		l[v1alpha1.ResourceNamespaceLabel] = resourceNamespace
+		l[platformv1alpha1.ResourceNamespaceLabel] = resourceNamespace
 	}
 	return l
 }
 
 // GetAllWorksForResource returns the works in worksNamespace written for the
 // resource request requestNamespace/resourceName.
-func GetAllWorksForResource(k8sClient client.Client, worksNamespace, promiseName, resourceName, requestNamespace string) ([]v1alpha1.Work, error) {
+func GetAllWorksForResource(k8sClient client.Reader, worksNamespace, promiseName, resourceName, requestNamespace string) ([]platformv1alpha1.Work, error) {
 	workLabels := map[string]string{
-		v1alpha1.PromiseNameLabel:  promiseName,
-		v1alpha1.ResourceNameLabel: resourceName,
+		platformv1alpha1.PromiseNameLabel:  promiseName,
+		platformv1alpha1.ResourceNameLabel: resourceName,
 	}
 	addResourceNamespaceLabel(workLabels, worksNamespace, requestNamespace)
 	return getExistingWorks(k8sClient, worksNamespace, workLabels)
 }
 
 // GetWorksByType returns the works for the specified workflow type.
-func GetWorksByType(k8sClient client.Client, workflowType v1alpha1.Type, obj *unstructured.Unstructured, pipelineNamespace string) ([]v1alpha1.Work, error) {
+func GetWorksByType(k8sClient client.Client, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured, pipelineNamespace string) ([]platformv1alpha1.Work, error) {
 	l := map[string]string{
-		v1alpha1.WorkTypeLabel: string(workflowType),
+		platformv1alpha1.WorkTypeLabel: string(workflowType),
 	}
 	promiseName := obj.GetName()
-	if workflowType == v1alpha1.WorkflowTypeResource {
-		promiseName = obj.GetLabels()[v1alpha1.PromiseNameLabel]
-		l[v1alpha1.ResourceNameLabel] = obj.GetName()
+	if workflowType == platformv1alpha1.WorkflowTypeResource {
+		promiseName = obj.GetLabels()[platformv1alpha1.PromiseNameLabel]
+		l[platformv1alpha1.ResourceNameLabel] = obj.GetName()
 		addResourceNamespaceLabel(l, pipelineNamespace, obj.GetNamespace())
 	}
-	l[v1alpha1.PromiseNameLabel] = promiseName
+	l[platformv1alpha1.PromiseNameLabel] = promiseName
 	return getExistingWorks(k8sClient, pipelineNamespace, l)
 }
 
 // GetWork returns a Work object based on the provided inputs.
-func GetWork(k8sClient client.Client, namespace string, labels map[string]string) (*v1alpha1.Work, error) {
+func GetWork(k8sClient client.Client, namespace string, labels map[string]string) (*platformv1alpha1.Work, error) {
 	works, err := getExistingWorks(k8sClient, namespace, labels)
 	if err != nil {
 		return nil, err
@@ -82,17 +82,17 @@ func GetWork(k8sClient client.Client, namespace string, labels map[string]string
 // namespaces can write works too.
 func addResourceNamespaceLabel(workLabels map[string]string, worksNamespace, requestNamespace string) {
 	if worksNamespace != requestNamespace {
-		workLabels[v1alpha1.ResourceNamespaceLabel] = requestNamespace
+		workLabels[platformv1alpha1.ResourceNamespaceLabel] = requestNamespace
 	}
 }
 
-func getExistingWorks(k8sClient client.Client, namespace string, workLabels map[string]string) ([]v1alpha1.Work, error) {
+func getExistingWorks(k8sClient client.Reader, namespace string, workLabels map[string]string) ([]platformv1alpha1.Work, error) {
 	workSelectorLabel := labels.FormatLabels(workLabels)
 	selector, err := labels.Parse(workSelectorLabel)
 	if err != nil {
 		return nil, err
 	}
-	works := v1alpha1.WorkList{}
+	works := platformv1alpha1.WorkList{}
 	err = k8sClient.List(context.Background(), &works, &client.ListOptions{
 		LabelSelector: selector,
 		Namespace:     namespace,

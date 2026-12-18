@@ -4,36 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-type Phase string
-
-const (
-	PhasePending   Phase = "Pending"
-	PhaseRunning   Phase = "Running"
-	PhaseSucceeded Phase = "Succeeded"
-	PhaseFailed    Phase = "Failed"
-)
-
-// StepStatus is one entry of the request's status.kratix.steps.
-type StepStatus struct {
-	ID                 string      `json:"id"`
-	Hash               string      `json:"hash"`
-	Job                string      `json:"job"`
-	Phase              Phase       `json:"phase"`
-	Message            string      `json:"message,omitempty"`
-	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
-}
-
-func (s StepStatus) hasFinished() bool {
-	return s.Phase == PhaseSucceeded || s.Phase == PhaseFailed
-}
-
-// ReadStatus returns the request's status.kratix.steps.
-func ReadStatus(request *unstructured.Unstructured) ([]StepStatus, error) {
-	raw, found, err := unstructured.NestedFieldNoCopy(request.Object, "status", "kratix", "steps")
+// ReadStatus returns obj's status.kratix.steps.
+func ReadStatus(obj *unstructured.Unstructured) ([]platformv1alpha1.StepStatus, error) {
+	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, "status", "kratix", "steps")
 	if err != nil || !found {
 		return nil, err
 	}
@@ -41,7 +18,7 @@ func ReadStatus(request *unstructured.Unstructured) ([]StepStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []StepStatus
+	var entries []platformv1alpha1.StepStatus
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("reading status.kratix.steps: %w", err)
 	}

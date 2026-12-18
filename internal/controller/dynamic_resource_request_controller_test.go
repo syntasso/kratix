@@ -4184,6 +4184,7 @@ func newResourceRequestReconciler(eventRecorder *events.FakeRecorder) *controlle
 	return &controller.DynamicResourceRequestController{
 		CanCreateResources:     ptr.True(),
 		Client:                 fakeK8sClient,
+		APIReader:              fakeK8sClient,
 		Scheme:                 scheme.Scheme,
 		GVK:                    rrGVK,
 		CRD:                    rrCRD,

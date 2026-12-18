@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -14,20 +15,25 @@ const (
 	maxNameLength = 63
 )
 
-func inputHash(request *unstructured.Unstructured, step Step) (string, error) {
-	input, err := json.Marshal(map[string]any{
-		"spec": request.Object["spec"], "generation": request.GetGeneration(), "step": step,
+func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action) (string, error) {
+	data, err := json.Marshal(map[string]any{
+		"name":       obj.GetName(),
+		"namespace":  obj.GetNamespace(),
+		"spec":       obj.Object["spec"],
+		"generation": obj.GetGeneration(),
+		"step":       step,
+		"action":     action,
 	})
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(input)
+	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])[:hashLength], nil
 }
 
-// jobName shortens the request and step part, never the hash, so the name always says which input it ran.
-func jobName(requestName, stepID, hash string) string {
-	prefix := requestName + "-" + stepID
+// jobName shortens the object and step part, never the hash, so the name always says which input it ran.
+func jobName(objName, stepID, hash string) string {
+	prefix := objName + "-" + stepID
 	if limit := maxNameLength - len(hash) - 1; len(prefix) > limit {
 		prefix = strings.TrimRight(prefix[:limit], "-.")
 	}

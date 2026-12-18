@@ -2,7 +2,9 @@ package steps_test
 
 import (
 	"context"
+	"encoding/json"
 
+	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -45,6 +47,27 @@ func storedPromise(steps ...platformv1.Step) *platformv1alpha1.Promise {
 	return promise
 }
 
+func storedPromiseWithPromiseSteps(steps ...platformv1.Step) *platformv1alpha1.Promise {
+	v1 := v1Promise()
+	v1.Spec.Promise.Steps = steps
+	promise := &platformv1alpha1.Promise{}
+	Expect(convertPromiseFromV1(v1, promise)).To(Succeed())
+	promise.SetUID("promise-uid")
+	return promise
+}
+
+func manifestsStep() platformv1.Step {
+	return platformv1.Step{ID: "dependencies", Manifests: []runtime.RawExtension{{
+		Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"databases"}}`),
+	}}}
+}
+
+func promiseObject(promise *platformv1alpha1.Promise) *unstructured.Unstructured {
+	obj, err := promise.ToUnstructured()
+	Expect(err).NotTo(HaveOccurred())
+	return obj
+}
+
 func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
 	promiseScheme := runtime.NewScheme()
 	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {
@@ -74,4 +97,13 @@ func request(name string, spec map[string]any) *unstructured.Unstructured {
 
 func jobNamed(name string) *batchv1.Job {
 	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+}
+
+func setStepStatus(obj *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) {
+	GinkgoHelper()
+	raw, err := json.Marshal(stepStatuses)
+	Expect(err).NotTo(HaveOccurred())
+	var entries []any
+	Expect(json.Unmarshal(raw, &entries)).To(Succeed())
+	Expect(unstructured.SetNestedSlice(obj.Object, entries, "status", "kratix", "steps")).To(Succeed())
 }

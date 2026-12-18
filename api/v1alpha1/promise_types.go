@@ -255,6 +255,36 @@ type KratixPromiseStatus struct {
 
 	// The Promise generation for which all resource requests were last reconciled
 	ResourcesLastReconciledAtGeneration int64 `json:"resourcesLastReconciledAtGeneration,omitempty"`
+
+	// The Promise's own steps, for a Promise written as v1
+	Steps []StepStatus `json:"steps,omitempty"`
+}
+
+type StepPhase string
+
+const (
+	StepPhasePending   StepPhase = "Pending"
+	StepPhaseRunning   StepPhase = "Running"
+	StepPhaseSucceeded StepPhase = "Succeeded"
+	StepPhaseFailed    StepPhase = "Failed"
+)
+
+// StepStatus is how a step last ran.
+type StepStatus struct {
+	ID                 string       `json:"id"`
+	Hash               string       `json:"hash"`
+	Phase              StepPhase    `json:"phase"`
+	Message            string       `json:"message,omitempty"`
+	LastTransitionTime metav1.Time  `json:"lastTransitionTime"`
+	Pipeline           *StepOutputs `json:"pipeline,omitempty"`
+	Manifests          *StepOutputs `json:"manifests,omitempty"`
+}
+
+// StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+// pipeline has written it; a manifests step has no Job.
+type StepOutputs struct {
+	Job  string `json:"job,omitempty"`
+	Work string `json:"work,omitempty"`
 }
 
 type WorkflowStatuses map[string]WorkflowStatus

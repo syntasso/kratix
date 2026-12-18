@@ -30,14 +30,37 @@ func oneStepJobNames() []string {
 		"-o=jsonpath={.items[*].metadata.name}"))
 }
 
+func oneStepDeleteJobNames() []string {
+	GinkgoHelper()
+	return strings.Fields(platform.Kubectl("get", "jobs", "--namespace=default",
+		"--selector=kratix.io/promise-name="+oneStepPromiseName+
+			",kratix.io/resource-name="+oneStepRequestName+
+			",kratix.io/step="+oneStepStepID+
+			",kratix.io/workflow-action=delete",
+		"-o=jsonpath={.items[*].metadata.name}"))
+}
+
+func oneStepRequestExists() bool {
+	GinkgoHelper()
+	output := platform.Kubectl("get", oneStepRequestKind, oneStepRequestName, "--namespace=default",
+		"--ignore-not-found", "-o=name")
+	return strings.TrimSpace(output) != ""
+}
+
 type oneStepRequestStatus struct {
 	Status struct {
 		Conditions []metav1.Condition `json:"conditions"`
 		Kratix     struct {
 			Steps []struct {
-				ID    string `json:"id"`
-				Job   string `json:"job"`
-				Phase string `json:"phase"`
+				ID       string `json:"id"`
+				Phase    string `json:"phase"`
+				Pipeline *struct {
+					Job  string `json:"job"`
+					Work string `json:"work"`
+				} `json:"pipeline"`
+				Manifests *struct {
+					Work string `json:"work"`
+				} `json:"manifests"`
 			} `json:"steps"`
 		} `json:"kratix"`
 	} `json:"status"`
@@ -97,7 +120,8 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 			g.Expect(request.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", oneStepStepID),
 				HaveField("Phase", "Succeeded"),
-				HaveField("Job", HavePrefix(oneStepRequestName+"-"+oneStepStepID+"-")),
+				HaveField("Pipeline.Job", HavePrefix(oneStepRequestName+"-"+oneStepStepID+"-")),
+				HaveField("Pipeline.Work", HavePrefix(oneStepPromiseName+"-"+oneStepRequestName+"-"+oneStepStepID+"-")),
 			)))
 		}).Should(Succeed())
 	})
@@ -106,10 +130,20 @@ var _ = Describe("A request for a v1 Promise with one step", Serial, Ordered, fu
 		Eventually(oneStepWorkNames).ShouldNot(BeEmpty())
 	})
 
-	It("removes the step's Job and the Works when the request is deleted", func() {
-		platform.EventuallyKubectlDelete(oneStepRequestKind, oneStepRequestName, "--namespace=default")
+	It("carries one finalizer", func() {
+		Expect(platform.Kubectl("get", oneStepRequestKind, oneStepRequestName, "--namespace=default",
+			"-o=jsonpath={.metadata.finalizers}")).To(Equal(`["kratix.io/steps-cleanup"]`))
+	})
 
-		Eventually(oneStepJobNames).Should(BeEmpty())
-		Eventually(oneStepWorkNames).Should(BeEmpty())
+	It("runs the delete step when the request is deleted, then removes the step's Jobs, the Works and the request", func() {
+		platform.Kubectl("delete", oneStepRequestKind, oneStepRequestName, "--namespace=default", "--wait=false")
+
+		Eventually(oneStepDeleteJobNames).Should(ConsistOf(HavePrefix(oneStepRequestName + "-" + oneStepStepID + "-")))
+		Expect(oneStepRequestExists()).To(BeTrue())
+		Expect(oneStepWorkNames()).NotTo(BeEmpty())
+
+		Eventually(oneStepRequestExists).Should(BeFalse())
+		Expect(oneStepJobNames()).To(BeEmpty())
+		Expect(oneStepWorkNames()).To(BeEmpty())
 	})
 })

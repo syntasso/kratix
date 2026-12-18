@@ -8,7 +8,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1 "github.com/syntasso/kratix/api/v1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
@@ -33,7 +34,7 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 		BeforeEach(func() {
 			installRequiredPromise("kafka", "v1.2.0", "Available")
 			promise = createPromise(promiseWithWorkflowPath)
-			promise.Spec.RequiredPromises = []v1alpha1.RequiredPromise{{Name: "kafka", Version: "v1.2.0"}}
+			promise.Spec.RequiredPromises = []platformv1alpha1.RequiredPromise{{Name: "kafka", Version: "v1.2.0"}}
 			promise.SetGeneration(1)
 			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 
@@ -148,10 +149,10 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			createAndUpdateWork(&v1alpha1.Work{
+			createAndUpdateWork(&platformv1alpha1.Work{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "failing-work",
-					Namespace: v1alpha1.SystemNamespace,
+					Namespace: platformv1alpha1.SystemNamespace,
 					Labels: map[string]string{
 						"kratix.io/promise-name": promise.GetName(),
 						"kratix.io/work-type":    "promise",
@@ -240,7 +241,8 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 
 		It("has steps when the Promise has a v1 spec", func() {
 			promise = createPromise(promisePath)
-			promise.SetAnnotations(map[string]string{v1alpha1.V1SpecAnnotation: "spec"})
+			v1Promise := &platformv1.Promise{ObjectMeta: promise.ObjectMeta, Spec: platformv1.PromiseSpec{API: promise.Spec.API}}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 
 			steps, ok := kratixStatusSchema().Properties["steps"]
@@ -250,8 +252,9 @@ var _ = Describe("PromiseController", Label("v1"), func() {
 			Expect(steps.Items.Schema).NotTo(BeNil())
 			Expect(steps.Items.Schema.Type).To(Equal("object"))
 			Expect(steps.Items.Schema.Properties).To(SatisfyAll(
-				HaveKey("id"), HaveKey("hash"), HaveKey("job"),
-				HaveKey("phase"), HaveKey("message"), HaveKey("lastTransitionTime"),
+				HaveKey("id"), HaveKey("hash"), HaveKey("phase"), HaveKey("message"), HaveKey("lastTransitionTime"),
+				HaveKeyWithValue("pipeline", HaveField("Properties", SatisfyAll(HaveKey("job"), HaveKey("work")))),
+				HaveKeyWithValue("manifests", HaveField("Properties", SatisfyAll(HaveKey("job"), HaveKey("work")))),
 			))
 		})
 

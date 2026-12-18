@@ -29,8 +29,9 @@ import (
 
 var _ = Describe("DynamicResourceRequestController with a Promise written as v1", Label("v1"), func() {
 	const (
-		stepID    = "make-redis"
-		stepImage = "ghcr.io/syntasso/make-redis:v1"
+		stepID      = "make-redis"
+		stepImage   = "ghcr.io/syntasso/make-redis:v1"
+		deleteImage = "ghcr.io/syntasso/remove-redis:v1"
 	)
 
 	var (
@@ -39,17 +40,21 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		workflowReconcileCalled bool
 	)
 
-	writePromiseAsV1 := func() {
+	writePromiseAsV1 := func(deletePipeline *platformv1alpha1.PipelineSpec) {
 		GinkgoHelper()
+		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
 		v1Promise := &platformv1.Promise{
 			ObjectMeta: promise.ObjectMeta,
 			Spec: platformv1.PromiseSpec{
 				API: promise.Spec.API,
 				Resource: platformv1.StepsSpec{Steps: []platformv1.Step{{
 					ID: stepID,
-					Pipeline: &platformv1.PipelineStep{Configure: &platformv1alpha1.PipelineSpec{
-						Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
-					}},
+					Pipeline: &platformv1.PipelineStep{
+						Configure: &platformv1alpha1.PipelineSpec{
+							Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
+						},
+						Delete: deletePipeline,
+					},
 				}}},
 			},
 		}
@@ -102,6 +107,52 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		return resourceutil.GetCondition(latestRequest(), conditionType)
 	}
 
+	createRequestWork := func() {
+		GinkgoHelper()
+		Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+			Name:      "example-work",
+			Namespace: resReq.GetNamespace(),
+			Labels: map[string]string{
+				platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+				platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+				platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
+				platformv1alpha1.PipelineNameLabel: stepID,
+			},
+		}})).To(Succeed())
+	}
+
+	requestWorks := func() []platformv1alpha1.Work {
+		GinkgoHelper()
+		works := &platformv1alpha1.WorkList{}
+		Expect(fakeK8sClient.List(ctx, works, client.MatchingLabels{platformv1alpha1.ResourceNameLabel: resReq.GetName()})).To(Succeed())
+		return works.Items
+	}
+
+	bindingsOfRequest := func() []platformv1alpha1.ResourceBinding {
+		GinkgoHelper()
+		bindings := &platformv1alpha1.ResourceBindingList{}
+		Expect(fakeK8sClient.List(ctx, bindings, client.MatchingLabels{platformv1alpha1.ResourceNameLabel: resReq.GetName()})).To(Succeed())
+		return bindings.Items
+	}
+
+	createRunningStepJobOfSameNamedRequest := func(jobNamespace string, extraLabels map[string]string) {
+		GinkgoHelper()
+		jobLabels := map[string]string{
+			platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+			platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+			platformv1alpha1.WorkflowTypeLabel: string(platformv1alpha1.WorkflowTypeResource),
+			steps.StepLabel:                    stepID,
+		}
+		for key, value := range extraLabels {
+			jobLabels[key] = value
+		}
+		Expect(fakeK8sClient.Create(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name:      resReq.GetName() + "-" + stepID + "-other",
+			Namespace: jobNamespace,
+			Labels:    jobLabels,
+		}})).To(Succeed())
+	}
+
 	BeforeEach(func() {
 		ctx = context.Background()
 		promise = createPromise(promisePath)
@@ -116,7 +167,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 
 	When("the Promise is written as v1", func() {
 		BeforeEach(func() {
-			writePromiseAsV1()
+			writePromiseAsV1(nil)
 			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
 			resReq = createResourceRequest()
 			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
@@ -134,6 +185,19 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(workflowReconcileCalled).To(BeFalse())
 		})
 
+		It("clears the run-from-start label the Promise sets, so the next Promise change reaches the request", func() {
+			reconcile()
+			labels := latestRequest().GetLabels()
+			labels[resourceutil.WorkflowRunFromStartLabel] = "true"
+			resReq.SetLabels(labels)
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+
+			reconcile()
+
+			Expect(latestRequest().GetLabels()).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
 		It("does not create a second Job when reconciled again", func() {
 			reconcile()
 			reconcile()
@@ -147,8 +211,8 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			job := stepJobs()[0]
 			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
 				HaveKeyWithValue("id", stepID),
-				HaveKeyWithValue("job", job.Name),
-				HaveKeyWithValue("phase", string(steps.PhaseRunning)),
+				HaveKeyWithValue("pipeline", HaveKeyWithValue("job", job.Name)),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseRunning)),
 				HaveKeyWithValue("hash", Not(BeEmpty())),
 			)))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
@@ -163,7 +227,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			finishJob(batchv1.JobComplete, "")
 			reconcile()
 
-			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", string(steps.PhaseSucceeded))))
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseSucceeded))))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
 				HaveField("Status", metav1.ConditionTrue),
 				HaveField("Reason", resourceutil.PipelinesExecutedSuccessfully),
@@ -178,7 +242,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 
 			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
-				HaveKeyWithValue("phase", string(steps.PhaseFailed)),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseFailed)),
 				HaveKeyWithValue("message", ContainSubstring("BackoffLimitExceeded")),
 			)))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
@@ -238,32 +302,305 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(err).To(MatchError(ContainSubstring("cannot create job")))
 		})
 
-		It("removes the step's Job and the request's Works when the request is deleted", func() {
+		It("gives the request one finalizer", func() {
 			reconcile()
-			Expect(stepJobs()).To(HaveLen(1))
 
-			work := &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
-				Name:      "example-work",
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+		})
+
+		When("the request is deleted", func() {
+			BeforeEach(func() {
+				reconcile()
+				Expect(stepJobs()).To(HaveLen(1))
+				createRequestWork()
+				Expect(bindingsOfRequest()).To(HaveLen(1))
+				Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			})
+
+			It("removes the request's Jobs, Works and ResourceBinding, then the request", func() {
+				reconcile()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+				Expect(stepJobs()).To(BeEmpty())
+				Expect(requestWorks()).To(BeEmpty())
+				Expect(bindingsOfRequest()).To(BeEmpty())
+			})
+
+			It("leaves the Jobs of a request with the same name in another namespace", func() {
+				createRunningStepJobOfSameNamedRequest("other-namespace", nil)
+				reconcile()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+				Expect(stepJobs()).To(ConsistOf(HaveField("Namespace", "other-namespace")))
+			})
+		})
+	})
+
+	When("the Promise runs request pipelines in a shared namespace", func() {
+		const sharedNamespace = "request-pipelines"
+
+		BeforeEach(func() {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API: promise.Spec.API,
+					Resource: platformv1.StepsSpec{
+						StepDefaults: &platformv1.StepDefaults{
+							Pipeline: &platformv1.PipelineDefaults{Namespace: sharedNamespace},
+						},
+						Steps: []platformv1.Step{{
+							ID: stepID,
+							Pipeline: &platformv1.PipelineStep{
+								Configure: &platformv1alpha1.PipelineSpec{
+									Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
+								},
+							},
+						}},
+					},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			createRunningStepJobOfSameNamedRequest(sharedNamespace, map[string]string{
+				platformv1alpha1.ResourceNamespaceLabel: "team-b",
+			})
+		})
+
+		It("runs its own step while a request with the same name from another namespace has a Job running", func() {
+			reconcile()
+
+			Expect(stepJobs()).To(HaveLen(2))
+			Expect(stepJobs()).To(ContainElement(SatisfyAll(
+				HaveField("Namespace", sharedNamespace),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, resReq.GetNamespace())),
+			)))
+		})
+
+		It("leaves the other request's Job when the request is deleted", func() {
+			reconcile()
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "team-b"))))
+		})
+	})
+
+	When("the Promise is written as v1 with a delete pipeline", func() {
+		BeforeEach(func() {
+			writePromiseAsV1(&platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "main", Image: deleteImage}},
+			})
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+
+			reconcile()
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+			createRequestWork()
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+		})
+
+		deleteJobs := func() []batchv1.Job {
+			GinkgoHelper()
+			var found []batchv1.Job
+			for _, job := range stepJobs() {
+				if job.Labels[platformv1alpha1.WorkflowActionLabel] == string(platformv1alpha1.WorkflowActionDelete) {
+					found = append(found, job)
+				}
+			}
+			return found
+		}
+
+		finishDeleteJob := func(conditionType batchv1.JobConditionType) {
+			GinkgoHelper()
+			jobs := deleteJobs()
+			Expect(jobs).To(HaveLen(1))
+			job := jobs[0]
+			job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: conditionType, Status: corev1.ConditionTrue})
+			Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+		}
+
+		It("runs the delete pipeline first, and keeps the request and its Works while it runs", func() {
+			Expect(deleteJobs()).To(ConsistOf(SatisfyAll(
+				HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID)),
+				HaveField("Spec.Template.Spec.InitContainers", ContainElement(HaveField("Image", deleteImage))),
+			)))
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+			Expect(requestWorks()).To(HaveLen(1))
+			Expect(condition(resourceutil.DeleteWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", resourceutil.PipelinesInProgressReason),
+			))
+		})
+
+		It("removes the Works of a pipeline that is not waiting on a delete step while the delete pipeline runs", func() {
+			Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+				Name:      "work-of-a-removed-step",
 				Namespace: resReq.GetNamespace(),
 				Labels: map[string]string{
 					platformv1alpha1.PromiseNameLabel:  promise.GetName(),
 					platformv1alpha1.ResourceNameLabel: resReq.GetName(),
 					platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
+					platformv1alpha1.PipelineNameLabel: "removed-step",
 				},
-			}}
-			Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+			}})).To(Succeed())
+			reconcile()
 
-			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(Succeed())
-			Expect(resReq.GetFinalizers()).NotTo(BeEmpty())
-			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
-			setReconcileDeleteWorkflowToReturnFinished(resReq)
+			Expect(requestWorks()).To(ConsistOf(HaveField("Name", "example-work")))
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+		})
+
+		It("removes everything and then the request once the delete pipeline has finished", func() {
+			finishDeleteJob(batchv1.JobComplete)
 			reconcile()
 
 			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
 			Expect(stepJobs()).To(BeEmpty())
-			works := &platformv1alpha1.WorkList{}
-			Expect(fakeK8sClient.List(ctx, works)).To(Succeed())
-			Expect(works.Items).To(BeEmpty())
+			Expect(requestWorks()).To(BeEmpty())
+			Expect(bindingsOfRequest()).To(BeEmpty())
+		})
+
+		It("keeps the request when the delete pipeline fails", func() {
+			finishDeleteJob(batchv1.JobFailed)
+			reconcile()
+
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+			Expect(requestWorks()).To(HaveLen(1))
+			Expect(condition(resourceutil.DeleteWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", resourceutil.DeleteWorkflowCompletedFailedReason),
+			))
+			Expect(deleteJobs()).To(HaveLen(1))
+		})
+	})
+
+	When("the Promise has a request manifests step", func() {
+		const manifestsStepID = "config"
+
+		configMapName := "redis-config"
+
+		writeManifestsStepAsV1 := func(withManifestsStep bool) {
+			GinkgoHelper()
+			resourceSteps := []platformv1.Step{{ID: stepID, Pipeline: &platformv1.PipelineStep{
+				Configure: &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}}},
+			}}}
+			if withManifestsStep {
+				resourceSteps = append(resourceSteps, platformv1.Step{ID: manifestsStepID, Manifests: []runtime.RawExtension{{
+					Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + configMapName + `"}}`),
+				}}})
+			}
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API:                  promise.Spec.API,
+					DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}},
+					Resource:             platformv1.StepsSpec{Steps: resourceSteps},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			configMapName = "redis-config"
+			writeManifestsStepAsV1(true)
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			reconcile()
+		})
+
+		It("writes the manifests as one Work named after the request and the step", func() {
+			works := requestWorks()
+			Expect(works).To(HaveLen(1))
+			work := works[0]
+			Expect(work.Name).To(Equal(resReq.GetName() + "-" + manifestsStepID))
+			Expect(work.Namespace).To(Equal(resReq.GetNamespace()))
+			Expect(work.Labels).To(SatisfyAll(
+				HaveKeyWithValue(platformv1alpha1.PromiseNameLabel, promise.GetName()),
+				HaveKeyWithValue(platformv1alpha1.ResourceNameLabel, resReq.GetName()),
+				HaveKeyWithValue(platformv1alpha1.WorkTypeLabel, platformv1alpha1.WorkTypeResource),
+				HaveKeyWithValue(platformv1alpha1.PipelineNameLabel, manifestsStepID),
+				HaveKeyWithValue(steps.StepLabel, manifestsStepID),
+			))
+			Expect(work.Spec.PromiseName).To(Equal(promise.GetName()))
+			Expect(work.Spec.ResourceName).To(Equal(resReq.GetName()))
+			Expect(work.Spec.WorkloadGroups).To(HaveLen(1))
+			Expect(work.Spec.WorkloadGroups[0].DestinationSelectors).To(ConsistOf(SatisfyAll(
+				HaveField("MatchLabels", Equal(map[string]string{"env": "dev"})),
+				HaveField("Source", "promise"),
+			)))
+			Expect(inCompressedContents(work.Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-config"))).To(BeTrue())
+		})
+
+		It("records the manifests step as Succeeded with its Work, and runs the pipeline step alongside it", func() {
+			Expect(stepStatuses()).To(ContainElement(SatisfyAll(
+				HaveKeyWithValue("id", manifestsStepID),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseSucceeded)),
+				HaveKeyWithValue("hash", Not(BeEmpty())),
+				Not(HaveKey("pipeline")),
+				HaveKeyWithValue("manifests", HaveKeyWithValue("work", resReq.GetName()+"-"+manifestsStepID)),
+			)))
+			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
+		})
+
+		It("updates the same Work when the manifests change", func() {
+			configMapName = "redis-config-v2"
+			writeManifestsStepAsV1(true)
+			reconcile()
+
+			works := requestWorks()
+			Expect(works).To(ConsistOf(HaveField("Name", resReq.GetName()+"-"+manifestsStepID)))
+			Expect(inCompressedContents(works[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-config-v2"))).To(BeTrue())
+		})
+
+		It("deletes the step's Work once the step is removed", func() {
+			writeManifestsStepAsV1(false)
+			reconcile()
+
+			Expect(requestWorks()).To(BeEmpty())
+		})
+
+		It("removes the step's Work when the request is deleted", func() {
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+			Expect(requestWorks()).To(BeEmpty())
+		})
+	})
+
+	When("a request has the workflow finalizers and its Promise is re-applied as v1", func() {
+		BeforeEach(func() {
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			reconcile()
+			Expect(latestRequest().GetFinalizers()).To(ContainElements(
+				"kratix.io/work-cleanup", "kratix.io/workflows-cleanup", "kratix.io/resource-binding-cleanup",
+			))
+
+			writePromiseAsV1(nil)
+			createRequestWork()
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+		})
+
+		It("cleans up through the engine and clears every finalizer", func() {
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+			Expect(requestWorks()).To(BeEmpty())
+			Expect(bindingsOfRequest()).To(BeEmpty())
 		})
 	})
 
