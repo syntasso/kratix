@@ -12,6 +12,13 @@ data:
         windowsOptions:
           runAsUserName: "setInKratixConfig"
       reconcileAfterFailure: true
+      # resourcePipelineNamespace runs every resource workflow in this namespace
+      # unless the Promise sets its own (spec.workflows.config.pipelineNamespace
+      # still wins). Leave it unset to run each resource workflow in its request's
+      # namespace. You must create and configure the namespace yourself, including
+      # its RBAC; Kratix does not create it. Loaded at controller startup, so
+      # restart the Kratix controller pod after changing this value.
+      # resourcePipelineNamespace: kratix-workflows
     telemetry:
       traces:
         enabled: true

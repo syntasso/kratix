@@ -101,6 +101,10 @@ var (
 	DefaultImagePullPolicy                       corev1.PullPolicy
 	DefaultJobBackoffLimit                       *int32
 	KratixConfigJobTTLSecondsAfterFinished       *int32
+	// DefaultResourcePipelineNamespace is the platform-wide namespace that resource
+	// workflows run in when a Promise sets none of its own. Empty keeps each resource
+	// workflow in its request's namespace. Set once at startup from the Kratix config.
+	DefaultResourcePipelineNamespace string
 )
 
 // PipelineSpec defines the desired state of Pipeline.

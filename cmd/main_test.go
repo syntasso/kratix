@@ -202,3 +202,18 @@ var _ = Describe("getKratixConfigJobTTLSecondsAfterFinished", func() {
 		Expect(*jobTTL).To(Equal(int32(120)))
 	})
 })
+
+var _ = Describe("getResourcePipelineNamespace", func() {
+	It("returns empty when config is nil", func() {
+		Expect(getResourcePipelineNamespace(nil)).To(Equal(""))
+	})
+
+	It("returns empty when the namespace is not set", func() {
+		Expect(getResourcePipelineNamespace(&KratixConfig{})).To(Equal(""))
+	})
+
+	It("returns the configured namespace", func() {
+		config := &KratixConfig{Workflows: Workflows{ResourcePipelineNamespace: "kratix-workflows"}}
+		Expect(getResourcePipelineNamespace(config)).To(Equal("kratix-workflows"))
+	})
+})
