@@ -239,8 +239,8 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
-	if handled, result, err := r.reconcileUnpausedResourceRequest(ctx, logger, promise, rr); handled {
-		return result, err
+	if handled, err := r.reconcileUnpausedResourceRequest(ctx, logger, promise, rr); handled {
+		return ctrl.Result{}, err
 	}
 
 	if isWrittenAsV1(promise) {
@@ -506,27 +506,27 @@ func (r *DynamicResourceRequestController) listUnscheduledWorkNames(
 }
 
 // reconcileUnpausedResourceRequest forces a fresh run when a resource request has just been
-// unpaused. It returns handled=true, with the result and error the caller should return, when
-// the request was paused and has now been marked for reconciliation; handled=false means there
-// was nothing to do and the caller should carry on.
+// unpaused. It returns handled=true, with the error the caller should return, when the request
+// was paused and has now been marked for reconciliation; handled=false means there was nothing
+// to do and the caller should carry on.
 func (r *DynamicResourceRequestController) reconcileUnpausedResourceRequest(
 	ctx context.Context,
 	logger logr.Logger,
 	promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
-) (handled bool, result ctrl.Result, err error) {
+) (handled bool, err error) {
 	if !resourceutil.HasReconcilePausedCondition(rr) {
-		return false, ctrl.Result{}, nil
+		return false, nil
 	}
 
 	logging.Info(logger, "Resource request unpaused; forcing reconciliation")
 	if !isWrittenAsV1(promise) {
 		if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
-			return true, ctrl.Result{}, err
+			return true, err
 		}
 	}
 	resourceutil.MarkReconciledPending(rr, "Unpaused")
-	return true, ctrl.Result{}, r.Client.Status().Update(ctx, rr)
+	return true, r.Client.Status().Update(ctx, rr)
 }
 
 // resolveResourcePipelineNamespace returns the namespace resource workflows run in.
