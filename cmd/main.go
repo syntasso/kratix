@@ -127,6 +127,10 @@ type Workflows struct {
 	DefaultContainerResources       *corev1.ResourceRequirements `json:"defaultContainerResources,omitempty"`
 	JobOptions                      JobOptions                   `json:"jobOptions,omitempty"`
 	ReconcileAfterFailure           *bool                        `json:"reconcileAfterFailure,omitempty"`
+	// ResourcePipelineNamespace runs every resource workflow in this namespace unless the
+	// Promise sets its own. Empty keeps each resource workflow in its request's namespace.
+	// The namespace must already exist; Kratix does not create it.
+	ResourcePipelineNamespace string `json:"resourcePipelineNamespace,omitempty"`
 }
 
 type JobOptions struct {
@@ -244,6 +248,7 @@ func main() {
 		}
 	}
 	platformv1alpha1.KratixConfigJobTTLSecondsAfterFinished = getKratixConfigJobTTLSecondsAfterFinished(kratixConfig)
+	platformv1alpha1.DefaultResourcePipelineNamespace = getResourcePipelineNamespace(kratixConfig)
 
 	podTTLAfterFinished := getPodTTLAfterFinished(kratixConfig)
 	resourceBindingDefaultVersion := getResourceBindingDefaultVersion(kratixConfig)
@@ -685,6 +690,13 @@ func getReconcileAfterFailure(kratixConfig *KratixConfig) bool {
 		return true
 	}
 	return *kratixConfig.Workflows.ReconcileAfterFailure
+}
+
+func getResourcePipelineNamespace(kratixConfig *KratixConfig) string {
+	if kratixConfig == nil {
+		return ""
+	}
+	return kratixConfig.Workflows.ResourcePipelineNamespace
 }
 
 func telemetryConfigFromKratixConfig(cfg *KratixConfig) *telemetry.Config {

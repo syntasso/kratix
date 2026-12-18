@@ -234,19 +234,17 @@ var ErrPathOutsideRepository = fmt.Errorf("workload path is outside the git repo
 
 // WriteFiles writes each workload under dir in the clone and stages it.
 func WriteFiles(runner GitExecutor, dir string, workloads []v1alpha1.Workload, logger logr.Logger) error {
-	localDir := runner.Root()
-
 	filesToAdd := make([]string, 0, len(workloads))
 	for _, file := range workloads {
 		log := logger.WithValues("filepath", file.Filepath)
 
-		absoluteFilePath := filepath.Join(dir, file.Filepath)
-
-		// filepath.Join resolves `..`, so the result must still sit inside the clone.
-		if !strings.HasPrefix(absoluteFilePath, localDir) {
+		// Anchor containment at the destination directory (dir), not the clone
+		// root, so a path cannot resolve into a sibling destination directory.
+		absoluteFilePath, ok := pathWithinDir(dir, file.Filepath)
+		if !ok {
 			logging.Warn(log,
-				"path of file to write is not located within the git repository",
-				"absolutePath", absoluteFilePath, "tmpDir", localDir)
+				"path of file to write is outside its destination directory",
+				"destinationDir", dir, "filepath", file.Filepath)
 			return ErrPathOutsideRepository
 		}
 
