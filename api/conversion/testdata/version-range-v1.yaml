@@ -1,0 +1,9 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: database
+spec:
+  requiredPromises:
+    - name: postgres
+      version:
+        ranges: ["^1.2"]

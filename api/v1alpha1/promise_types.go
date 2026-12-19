@@ -49,6 +49,7 @@ const (
 	PromiseWorksSucceededCondition        = "WorksSucceeded"
 	PromiseReconciledCondition            = "Reconciled"
 	PromiseRequirementsFulfilledCondition = "RequirementsFulfilled"
+	PromiseRequirementsNotInstalledReason = "RequirementsNotInstalled"
 	WorkflowSuspendedLabel                = KratixPrefix + "workflow-suspended"
 	// MaxResourceNameLength is the maximum length of a resource name
 	MaxResourceNameLength int64 = 63
@@ -99,10 +100,27 @@ type Workflows struct {
 type WorkflowConfig struct {
 	// Namespace for all workflow jobs (promise and resource) to run in; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+	// Settings that apply only to Promise workflows
+	Promise *WorkflowTypeConfig `json:"promise,omitempty"`
+	// Settings that apply only to resource workflows
+	Resource *WorkflowTypeConfig `json:"resource,omitempty"`
 	// Interval at which all workflows (promise and resource) defined in this Promise are reconciled; if not set, defaults to the platform-wide reconciliation interval
 	ReconciliationInterval *metav1.Duration `json:"reconciliationInterval,omitempty"`
 	// DryRun configures whether this Promise's resource workflows can be run as a preview.
 	DryRun *DryRunWorkflowConfig `json:"dryRun,omitempty"`
+}
+
+// WorkflowTypeConfig holds settings for one type of workflow (promise or resource)
+type WorkflowTypeConfig struct {
+	// Namespace for this type of workflow's jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+}
+
+func (c *WorkflowTypeConfig) pipelineNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.PipelineNamespace
 }
 
 // DryRunWorkflowConfig declares support for previewing a Promise resource pipeline.
@@ -111,6 +129,8 @@ type DryRunWorkflowConfig struct {
 	// side effects while still producing its normal desired output.
 	// +kubebuilder:default=false
 	Supported bool `json:"supported,omitempty"`
+	// Namespace for dry-run resource workflow jobs to run in; when unset they run in the request's namespace; needs to be an existing namespace
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
 }
 
 // SupportsDryRun reports whether dry-run support is explicitly enabled.
@@ -232,6 +252,39 @@ type KratixPromiseStatus struct {
 
 	// Status of the Workflow execution
 	Workflows WorkflowStatuses `json:"workflows,omitempty"`
+
+	// The Promise generation for which all resource requests were last reconciled
+	ResourcesLastReconciledAtGeneration int64 `json:"resourcesLastReconciledAtGeneration,omitempty"`
+
+	// The Promise's own steps, for a Promise written as v1
+	Steps []StepStatus `json:"steps,omitempty"`
+}
+
+type StepPhase string
+
+const (
+	StepPhasePending   StepPhase = "Pending"
+	StepPhaseRunning   StepPhase = "Running"
+	StepPhaseSucceeded StepPhase = "Succeeded"
+	StepPhaseFailed    StepPhase = "Failed"
+)
+
+// StepStatus is how a step last ran.
+type StepStatus struct {
+	ID                 string       `json:"id"`
+	Hash               string       `json:"hash"`
+	Phase              StepPhase    `json:"phase"`
+	Message            string       `json:"message,omitempty"`
+	LastTransitionTime metav1.Time  `json:"lastTransitionTime"`
+	Pipeline           *StepOutputs `json:"pipeline,omitempty"`
+	Manifests          *StepOutputs `json:"manifests,omitempty"`
+}
+
+// StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+// pipeline has written it; a manifests step has no Job.
+type StepOutputs struct {
+	Job  string `json:"job,omitempty"`
+	Work string `json:"work,omitempty"`
 }
 
 type WorkflowStatuses map[string]WorkflowStatus
@@ -314,7 +367,9 @@ type RequiredPromiseStatus struct {
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:scope=Cluster,path=promises,categories=kratix
+//+kubebuilder:storageversion
 //+kubebuilder:printcolumn:JSONPath=".status.status",name="Status",type=string
+//+kubebuilder:printcolumn:JSONPath=".status.conditions[?(@.type==\"Ready\")].status",name="Ready",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.kind",name=Kind,type=string
 //+kubebuilder:printcolumn:JSONPath=".status.apiVersion",name="API Version",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.version",name="Version",type=string
@@ -415,12 +470,67 @@ func GenerateSharedLabelsForPromise(promiseName string) map[string]string {
 	}
 }
 
-func (p *Promise) WorkflowPipelineNamespace() string {
-	return p.Spec.Workflows.Config.PipelineNamespace
+func (p *Promise) PromiseWorkflowNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Promise.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return SystemNamespace
 }
 
-func (p *Promise) WorkflowPipelineNamespaceSet() bool {
-	return p.Spec.Workflows.Config.PipelineNamespace != ""
+// ResourceWorkflowNamespaceSet reports whether resource workflows run in a configured
+// namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSet() bool {
+	return p.resourcePipelineNamespace() != ""
+}
+
+func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
+	if ns := p.resourcePipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+// ResourceWorkflowNamespaceFor returns the namespace resource workflows run in for a request
+// in requestNamespace. Dry runs ignore the live pipeline namespaces.
+func (p *Promise) ResourceWorkflowNamespaceFor(requestNamespace string, dryRun bool) string {
+	if !dryRun {
+		return p.ResourceWorkflowNamespace(requestNamespace)
+	}
+	if ns := p.dryRunPipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+// ResourceWorkflowNamespaceSetFor reports whether resource workflows for a live or dry-run
+// request run in a configured namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSetFor(dryRun bool) bool {
+	if !dryRun {
+		return p.ResourceWorkflowNamespaceSet()
+	}
+	return p.dryRunPipelineNamespace() != ""
+}
+
+func (p *Promise) dryRunPipelineNamespace() string {
+	if dryRun := p.Spec.Workflows.Config.DryRun; dryRun != nil {
+		return dryRun.PipelineNamespace
+	}
+	return ""
+}
+
+func (p *Promise) resourcePipelineNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Resource.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return DefaultResourcePipelineNamespace
 }
 
 func (p *Promise) GetControllerResourceName() string {
@@ -532,7 +642,9 @@ func (p *Promise) GetWorkloadGroupScheduling() []WorkloadGroupScheduling {
 	return workloadGroupScheduling
 }
 
-func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, logger logr.Logger) ([]PipelineJobResources, error) {
+func (p *Promise) generatePipelinesObjects(
+	workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
 	promisePipelines, err := NewPipelinesMap(p, logger)
 	if err != nil {
 		return nil, err
@@ -551,7 +663,7 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 		var factory *PipelineFactory
 		switch workflowType {
 		case WorkflowTypeResource:
-			factory = pipe.ForResource(p, promiseVersion, workflowAction, resourceRequest)
+			factory = pipe.ForResource(p, promiseVersion, workflowAction, resourceRequest, dryRun)
 		case WorkflowTypePromise:
 			factory = pipe.ForPromise(p, workflowAction)
 		}
@@ -571,11 +683,13 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 // GeneratePromisePipelines takes the version from the Promise's own label, which is
 // authoritative for Promise workflows.
 func (p *Promise) GeneratePromisePipelines(workflowAction Action, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, p.GetLabels()[PromiseVersionLabel], logger)
+	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, p.GetLabels()[PromiseVersionLabel], false, logger)
 }
 
-func (p *Promise) GenerateResourcePipelines(workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, promiseVersion, logger)
+func (p *Promise) GenerateResourcePipelines(
+	workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
+	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, promiseVersion, dryRun, logger)
 }
 
 func (p *Promise) HasPipeline(workflowType Type, workflowAction Action) bool {

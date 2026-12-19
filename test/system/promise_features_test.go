@@ -221,4 +221,111 @@ var _ = Describe("Promise Features", Ordered, func() {
 			})
 		})
 	})
+
+	Describe("spec.workflows.config.promise and resource pipelineNamespace", func() {
+		var (
+			kubePublicNs        = "kube-public"
+			kubeNodeLeaseNs     = "kube-node-lease"
+			requestNs           = "default"
+			promiseFile         = "assets/promise-features/promise-namespaced-workflow-promise.yaml"
+			resourceRequestFile = "assets/promise-features/promise-namespaced-workflow-resource-request.yaml"
+			promiseName         = "split-ns-promise"
+		)
+
+		promisePipelineLabels := strings.Join([]string{
+			"kratix.io/workflow-type=promise",
+			"kratix.io/workflow-action=configure",
+			"kratix.io/promise-name=" + promiseName,
+			"kratix.io/pipeline-name=promise-configure",
+		}, ",")
+		resourcePipelineLabels := strings.Join([]string{
+			"kratix.io/workflow-type=resource",
+			"kratix.io/workflow-action=configure",
+			"kratix.io/promise-name=" + promiseName,
+			"kratix.io/pipeline-name=resource-configure",
+		}, ",")
+		promiseWorkLabels := strings.Join([]string{
+			"kratix.io/pipeline-name=promise-configure",
+			"kratix.io/promise-name=" + promiseName,
+			"kratix.io/work-type=promise",
+		}, ",")
+		resourceWorkLabels := strings.Join([]string{
+			"kratix.io/pipeline-name=resource-configure",
+			"kratix.io/promise-name=" + promiseName,
+			"kratix.io/work-type=resource",
+			"kratix.io/resource-name=test-request",
+			"kratix.io/resource-namespace=" + requestNs,
+		}, ",")
+
+		BeforeEach(func() {
+			SetDefaultEventuallyTimeout(2 * time.Minute)
+			SetDefaultEventuallyPollingInterval(2 * time.Second)
+			kubeutils.SetTimeoutAndInterval(2*time.Minute, 2*time.Second)
+		})
+
+		AfterEach(func() {
+			platform.Kubectl("delete", "-f", promiseFile, "--ignore-not-found")
+		})
+
+		It("runs Promise and resource workflows in their own namespaces", func() {
+			platform.Kubectl("apply", "-f", promiseFile)
+
+			By("running the Promise workflow in the Promise pipeline namespace", func() {
+				Eventually(func() string {
+					return platform.Kubectl("get", "jobs", "--namespace", kubePublicNs, "--selector", promisePipelineLabels)
+				}).Should(ContainSubstring("kratix-" + promiseName + "-promise"))
+			})
+
+			By("writing the Promise's Works to the Promise pipeline namespace", func() {
+				Eventually(func() string {
+					return platform.KubectlAllowFail("get", "works", "--namespace", kubePublicNs, "--selector", promiseWorkLabels,
+						"-o=jsonpath={.items[0].metadata.name}")
+				}).Should(ContainSubstring(promiseName + "-promise"))
+			})
+
+			platform.EventuallyKubectl("apply", "-f", resourceRequestFile)
+
+			By("running the resource workflow in the resource pipeline namespace", func() {
+				Eventually(func() string {
+					return platform.Kubectl("get", "jobs", "--namespace", kubeNodeLeaseNs, "--selector", resourcePipelineLabels)
+				}).Should(ContainSubstring("kratix-" + promiseName + "-test-request"))
+				for _, ns := range []string{requestNs, kubePublicNs} {
+					Expect(platform.Kubectl("get", "jobs", "--namespace", ns, "--selector", resourcePipelineLabels)).
+						To(ContainSubstring("No resources found"))
+				}
+			})
+
+			By("writing the resource Works to the resource pipeline namespace", func() {
+				Eventually(func() string {
+					return platform.KubectlAllowFail("get", "works", "--namespace", kubeNodeLeaseNs, "--selector", resourceWorkLabels,
+						"-o=jsonpath={.items[0].metadata.name}")
+				}).Should(ContainSubstring(promiseName + "-test-request"))
+				for _, ns := range []string{requestNs, kubePublicNs} {
+					Expect(platform.Kubectl("get", "works", "--namespace", ns, "--selector", resourceWorkLabels)).
+						To(ContainSubstring("No resources found"))
+				}
+			})
+
+			By("reconciling the resource request", func() {
+				Eventually(func() string {
+					return platform.Kubectl("get", "promisenamespacepromises", "test-request", "--namespace", requestNs,
+						`-o=jsonpath={.status.conditions[?(@.type=="Reconciled")].status}`)
+				}).Should(Equal("True"))
+			})
+
+			By("removing the resource Works when the request is deleted", func() {
+				platform.Kubectl("delete", "-f", resourceRequestFile, "--ignore-not-found")
+				Eventually(func() string {
+					return platform.Kubectl("get", "works", "--namespace", kubeNodeLeaseNs, "--selector", resourceWorkLabels)
+				}).Should(ContainSubstring("No resources found in %s namespace", kubeNodeLeaseNs))
+			})
+
+			By("removing the Promise's Works when the Promise is deleted", func() {
+				platform.Kubectl("delete", "-f", promiseFile, "--ignore-not-found")
+				Eventually(func() string {
+					return platform.Kubectl("get", "works", "--namespace", kubePublicNs, "--selector", promiseWorkLabels)
+				}).Should(ContainSubstring("No resources found in %s namespace", kubePublicNs))
+			})
+		})
+	})
 })

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bradleyfalzon/ghinstallation/v2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -34,7 +35,12 @@ const fixtureRepoAPI = "https://api.github.com/repos/syntasso/testing-git-writer
 // may already be days old.
 const staleBranchAge = 24 * time.Hour
 
+// fixtureClient calls the API as the GitHub App, not the PAT: the PAT's user is shared
+// with other CI jobs and its hourly API limit runs out ("API rate limit exceeded").
+var fixtureClient *http.Client
+
 var _ = BeforeSuite(func() {
+	fixtureClient = newFixtureClient()
 	deleteStaleRunBranches()
 	testBranch = runBranchName()
 	fixtureAPICreateBranch(testBranch, fixtureAPIGetMainSHA())
@@ -43,6 +49,9 @@ var _ = BeforeSuite(func() {
 var _ = AfterSuite(func() {
 	// Best effort: if the process dies before this runs, the janitor in the
 	// next run's BeforeSuite removes the leftover branch.
+	if testBranch == "" {
+		return
+	}
 	fixtureAPIDeleteBranch(testBranch)
 })
 
@@ -52,6 +61,18 @@ func runBranchName() string {
 		suffix = fmt.Sprintf("%s-%s", runID, os.Getenv("GITHUB_RUN_ATTEMPT"))
 	}
 	return fmt.Sprintf("ci-%d-%s", time.Now().Unix(), suffix)
+}
+
+func newFixtureClient() *http.Client {
+	GinkgoHelper()
+
+	appID, err := strconv.ParseInt(os.Getenv("TEST_GIT_WRITER_GITHUB_APP_ID"), 10, 64)
+	Expect(err).ToNot(HaveOccurred())
+	installationID, err := strconv.ParseInt(os.Getenv("TEST_GIT_WRITER_GITHUB_APP_INSTALLATION_ID"), 10, 64)
+	Expect(err).ToNot(HaveOccurred())
+	transport, err := ghinstallation.New(http.DefaultTransport, appID, installationID, getGithubAppPrivateKey())
+	Expect(err).ToNot(HaveOccurred())
+	return &http.Client{Transport: transport}
 }
 
 func deleteStaleRunBranches() {
@@ -119,10 +140,9 @@ func fixtureAPIDo(method, path string, body io.Reader) (int, []byte) {
 
 	req, err := http.NewRequest(method, fixtureRepoAPI+path, body)
 	Expect(err).ToNot(HaveOccurred())
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("TEST_GIT_WRITER_GITHUB_HTTP_PAT"))
 	req.Header.Set("Accept", "application/vnd.github+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fixtureClient.Do(req)
 	Expect(err).ToNot(HaveOccurred())
 	defer resp.Body.Close()
 

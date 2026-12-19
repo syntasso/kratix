@@ -13,13 +13,12 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 )
 
 const (
-	ConfigureWorkflowCompletedCondition    = clusterv1.ConditionType("ConfigureWorkflowCompleted")
+	ConfigureWorkflowCompletedCondition    = "ConfigureWorkflowCompleted"
 	ConfigureWorkflowCompletedFailedReason = "ConfigureWorkflowFailed"
-	DeleteWorkflowCompletedCondition       = clusterv1.ConditionType("DeleteWorkflowCompleted")
+	DeleteWorkflowCompletedCondition       = "DeleteWorkflowCompleted"
 	DeleteWorkflowCompletedFailedReason    = "DeleteWorkflowFailed"
 	DeleteWorkflowSuspendedReason          = "DeleteWorkflowSuspended"
 	DeleteWorkflowSuspendedMessage         = "The delete workflow is suspended"
@@ -29,18 +28,22 @@ const (
 	ManualReconciliationLabel              = "kratix.io/manual-reconciliation"
 	WorkflowRunFromStartLabel              = "internal.workflows.kratix.io/run-from-start"
 	ReconcileResourcesLabel                = "kratix.io/reconcile-resources"
-	promiseAvailableCondition              = clusterv1.ConditionType("PromiseAvailable")
+	PromiseAvailableCondition              = "PromiseAvailable"
 	promiseRequirementsNotMetReason        = "PromiseRequirementsNotInstalled"
 	promiseRequirementsNotMetMessage       = "Promise Requirements are not installed"
 	promiseRequirementsMetReason           = "PromiseAvailable"
 	promiseRequirementsMetMessage          = "Promise Requirements are met"
-	WorksSucceededCondition                = clusterv1.ConditionType("WorksSucceeded")
-	ReconciledCondition                    = clusterv1.ConditionType("Reconciled")
-	pausedReconciliationReason             = "PausedReconciliation"
-	workflowSuspendedReason                = "WorkflowSuspended"
+	WorksSucceededCondition                = "WorksSucceeded"
+	ReconciledCondition                    = "Reconciled"
+	PausedReconciliationReason             = "PausedReconciliation"
+	WorkflowSuspendedReason                = "WorkflowSuspended"
 	DryRunWorksSucceededReason             = "DryRunSucceeded"
 
-	HealthChecksSucceededCondition      = clusterv1.ConditionType("HealthChecksSucceeded")
+	ReadyCondition       = "Ready"
+	ReconcilingCondition = "Reconciling"
+	StalledCondition     = "Stalled"
+
+	HealthChecksSucceededCondition      = "HealthChecksSucceeded"
 	HealthChecksAllRecordsHealthyReason = "AllRecordsHealthy"
 	HealthChecksNoHealthChecksReason    = "NoHealthChecks"
 	HealthChecksUnhealthyReason         = "Unhealthy"
@@ -48,29 +51,29 @@ const (
 	HealthChecksWaitingForRecordsReason = "WaitingForRecords"
 )
 
-func GetConfigureWorkflowCompletedConditionStatus(obj *unstructured.Unstructured) v1.ConditionStatus {
+func GetConfigureWorkflowCompletedConditionStatus(obj *unstructured.Unstructured) metav1.ConditionStatus {
 	condition := GetCondition(obj, ConfigureWorkflowCompletedCondition)
 	if condition == nil {
-		return v1.ConditionUnknown
+		return metav1.ConditionUnknown
 	}
 	return condition.Status
 }
 
 func MarkConfigureWorkflowAsRunning(logger logr.Logger, obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Pipelines are still in progress",
 		Reason:             PipelinesInProgressReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
-	logging.Info(logger, "marking configure workflow as running", "condition", ConfigureWorkflowCompletedCondition, "value", v1.ConditionFalse, "reason", PipelinesInProgressReason)
+	logging.Info(logger, "marking configure workflow as running", "condition", ConfigureWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", PipelinesInProgressReason)
 }
 
 func MarkConfigureWorkflowAsWaitingForPipelineOutput(obj *unstructured.Unstructured, message string) bool {
-	condition := clusterv1.Condition{
+	condition := metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            message,
 		Reason:             WaitingForPipelineOutputReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -81,9 +84,9 @@ func MarkConfigureWorkflowAsWaitingForPipelineOutput(obj *unstructured.Unstructu
 // MarkConfigureWorkflowAsCompleted marks the configure workflow as successfully completed. It
 // reports whether the condition changed. It is used for promises with no configure pipeline.
 func MarkConfigureWorkflowAsCompleted(obj *unstructured.Unstructured) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Pipelines completed",
 		Reason:             PipelinesExecutedSuccessfully,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -91,20 +94,20 @@ func MarkConfigureWorkflowAsCompleted(obj *unstructured.Unstructured) bool {
 }
 
 func MarkConfigureWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructured, failedPipeline string) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            fmt.Sprintf("A Configure Pipeline has failed: %s", failedPipeline),
 		Reason:             ConfigureWorkflowCompletedFailedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
-	logging.Warn(logger, "marking configure workflow as failed", "condition", ConfigureWorkflowCompletedCondition, "value", v1.ConditionFalse, "reason", ConfigureWorkflowCompletedFailedReason)
+	logging.Warn(logger, "marking configure workflow as failed", "condition", ConfigureWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", ConfigureWorkflowCompletedFailedReason)
 }
 
 func MarkResourceRequestAsWorksFailed(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            worksMessage("Some works associated with this resource failed", works, entries),
 		Reason:             "WorksFailing",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -112,9 +115,9 @@ func MarkResourceRequestAsWorksFailed(obj *unstructured.Unstructured, works []st
 }
 
 func MarkResourceRequestAsWorksMisplaced(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            worksMessage("Some works associated with this resource are misplaced", works, entries),
 		Reason:             "WorksMisplaced",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -122,9 +125,9 @@ func MarkResourceRequestAsWorksMisplaced(obj *unstructured.Unstructured, works [
 }
 
 func MarkResourceRequestAsWorksPending(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            worksMessage("Some works associated with this resource are not ready", works, entries),
 		Reason:             "WorksPending",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -132,9 +135,9 @@ func MarkResourceRequestAsWorksPending(obj *unstructured.Unstructured, works []s
 }
 
 func MarkResourceRequestAsWorksSucceeded(obj *unstructured.Unstructured) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "All works associated with this resource are ready",
 		Reason:             "WorksSucceeded",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -142,9 +145,9 @@ func MarkResourceRequestAsWorksSucceeded(obj *unstructured.Unstructured) bool {
 }
 
 func MarkReconciledAsDryRun(obj *unstructured.Unstructured) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Dry run completed",
 		Reason:             DryRunWorksSucceededReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -152,9 +155,9 @@ func MarkReconciledAsDryRun(obj *unstructured.Unstructured) bool {
 }
 
 func MarkReconciledPending(obj *unstructured.Unstructured, reason string) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Pending",
 		Reason:             reason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -162,9 +165,9 @@ func MarkReconciledPending(obj *unstructured.Unstructured, reason string) bool {
 }
 
 func MarkReconciledFailing(obj *unstructured.Unstructured, reason string) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Failing",
 		Reason:             reason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -172,9 +175,9 @@ func MarkReconciledFailing(obj *unstructured.Unstructured, reason string) bool {
 }
 
 func MarkReconciledTrue(obj *unstructured.Unstructured) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Reconciled",
 		Reason:             "Reconciled",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -182,21 +185,21 @@ func MarkReconciledTrue(obj *unstructured.Unstructured) bool {
 }
 
 func MarkReconciledPaused(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             PausedReconciliationReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
 func MarkReconciledSuspended(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             WorkflowSuspendedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
@@ -204,9 +207,9 @@ func MarkReconciledSuspended(obj *unstructured.Unstructured) {
 // MarkDeleteWorkflowAsFailed reports whether the condition changed, so callers only
 // announce the failure once rather than on every retried reconcile.
 func MarkDeleteWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructured) bool {
-	condition := clusterv1.Condition{
+	condition := metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "The Delete Pipeline has failed",
 		Reason:             DeleteWorkflowCompletedFailedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -219,22 +222,22 @@ func MarkDeleteWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructur
 }
 
 func MarkDeleteWorkflowAsRunning(logger logr.Logger, obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Pipelines are still in progress",
 		Reason:             PipelinesInProgressReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
-	logging.Info(logger, "marking delete workflow as running", "condition", DeleteWorkflowCompletedCondition, "value", v1.ConditionFalse, "reason", PipelinesInProgressReason)
+	logging.Info(logger, "marking delete workflow as running", "condition", DeleteWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", PipelinesInProgressReason)
 }
 
 // MarkDeleteWorkflowAsCompleted reports whether the condition changed, so callers
 // only write status when it did.
 func MarkDeleteWorkflowAsCompleted(obj *unstructured.Unstructured) bool {
-	return SetConditionIfChanged(obj, &clusterv1.Condition{
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Pipelines completed",
 		Reason:             PipelinesExecutedSuccessfully,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -242,9 +245,9 @@ func MarkDeleteWorkflowAsCompleted(obj *unstructured.Unstructured) bool {
 }
 
 func MarkDeleteWorkflowSuspended(logger logr.Logger, obj *unstructured.Unstructured) {
-	condition := clusterv1.Condition{
+	condition := metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            DeleteWorkflowSuspendedMessage,
 		Reason:             DeleteWorkflowSuspendedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -598,9 +601,9 @@ func GetResourceNames(items []unstructured.Unstructured) []string {
 func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger logr.Logger) {
 	SetStatus(obj, logger, "message", "Pending")
 
-	condition := &clusterv1.Condition{
-		Type:               promiseAvailableCondition,
-		Status:             v1.ConditionFalse,
+	condition := &metav1.Condition{
+		Type:               PromiseAvailableCondition,
+		Status:             metav1.ConditionFalse,
 		Reason:             promiseRequirementsNotMetReason,
 		Message:            promiseRequirementsNotMetMessage,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -610,9 +613,9 @@ func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger l
 }
 
 func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr.Logger) {
-	condition := &clusterv1.Condition{
-		Type:               promiseAvailableCondition,
-		Status:             v1.ConditionTrue,
+	condition := &metav1.Condition{
+		Type:               PromiseAvailableCondition,
+		Status:             metav1.ConditionTrue,
 		Reason:             promiseRequirementsMetReason,
 		Message:            promiseRequirementsMetMessage,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -622,12 +625,12 @@ func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr
 }
 
 func IsPromiseMarkedAsUnavailable(obj *unstructured.Unstructured) bool {
-	condition := GetCondition(obj, promiseAvailableCondition)
+	condition := GetCondition(obj, PromiseAvailableCondition)
 	if condition == nil {
 		return false
 	}
 
-	return condition.Status == v1.ConditionFalse
+	return condition.Status == metav1.ConditionFalse
 }
 
 func SetKratixWorkflowsStatus(rr *unstructured.Unstructured, key, value string) error {

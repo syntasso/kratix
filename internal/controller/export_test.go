@@ -8,6 +8,8 @@ import (
 	"github.com/syntasso/kratix/lib/delivery"
 	"github.com/syntasso/kratix/lib/workflow"
 	"github.com/syntasso/kratix/lib/writers"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -65,7 +67,13 @@ func WithTrace(logger logr.Logger, reconcileFunc func() (ctrl.Result, error)) (c
 
 var DryRunWorksFailure = worksFailure
 
+var ResourceWorksNamespaceAndLabels = resourceWorksNamespaceAndLabels
+
 const DryRunWorksTimeout = dryRunWorksTimeout
+
+const DryRunFinalizer = dryRunFinalizer
+
+var DryRunRequestName = dryRunRequestName
 
 func WorkPlacementsForStateStore(r *WorkPlacementReconciler, stateStoreKind string) func(context.Context, client.Object) []reconcile.Request {
 	return r.workPlacementsForStateStore(stateStoreKind)
@@ -75,12 +83,35 @@ func EnsureComponentDryRuns(
 	ctx context.Context,
 	r *DryRunReconciler,
 	dryRun *v1alpha1.DryRun,
-	promiseName, requestName, namespace string,
+	promise *v1alpha1.Promise,
+	requestName, namespace string,
 ) ([]string, []v1alpha1.DryRunComponentStatus, error) {
-	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, promiseName, requestName, namespace)
+	target := &dryRunTarget{promise: promise, request: types.NamespacedName{Name: requestName, Namespace: namespace}}
+	result, err := r.ensureComponentDryRuns(ctx, logr.Discard(), dryRun, target, namespace)
 	return result.ensured, result.unsupported, err
+}
+
+func WriteDryRunSummary(
+	ctx context.Context, r *DryRunReconciler, dryRun *v1alpha1.DryRun, promise, versionedPromise *v1alpha1.Promise, requestName string,
+) error {
+	target := &dryRunTarget{
+		promise:     versionedPromise,
+		request:     types.NamespacedName{Name: requestName, Namespace: dryRun.Namespace},
+		liveRequest: types.NamespacedName{Name: dryRun.Spec.ResourceRequestRef.Name, Namespace: liveRequestNamespace(dryRun)},
+	}
+	return r.writeSummary(ctx, logr.Discard(), dryRun, promise, target, dryRun.Namespace, nil, nil)
+}
+
+func EnsureDryRunSummary(
+	ctx context.Context, r *DynamicResourceRequestController, rr *unstructured.Unstructured, promise *v1alpha1.Promise,
+) error {
+	return r.ensureDryRunSummary(ctx, logr.Discard(), rr, promise)
 }
 
 func StateStoreObservedGenerationChangedPredicate() predicate.Funcs {
 	return stateStoreObservedGenerationChanged()
+}
+
+func StateStoreChangedPredicate() predicate.Funcs {
+	return stateStoreChangedPredicate()
 }

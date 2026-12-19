@@ -25,7 +25,7 @@ var _ = Describe("RemoveUnversionedPipelineRBAC", func() {
 
 	generate := func(version string) v1alpha1.PipelineJobResources {
 		GinkgoHelper()
-		resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+		resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 		Expect(err).NotTo(HaveOccurred())
 		return resources
 	}
@@ -247,7 +247,7 @@ var _ = Describe("RemoveUnversionedDestinationSelectors", func() {
 	generate := func(namespace, version string) v1alpha1.PipelineJobResources {
 		GinkgoHelper()
 		rr.SetNamespace(namespace)
-		resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+		resources, err := pipeline.ForResource(&promise, version, v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 		Expect(err).NotTo(HaveOccurred())
 		return resources
 	}
@@ -320,7 +320,7 @@ var _ = Describe("RemoveUnversionedDestinationSelectors", func() {
 		otherPipeline := pipeline.DeepCopy()
 		otherPipeline.SetName("other")
 		rr.SetNamespace("team-a")
-		resources, err := otherPipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr).Resources(nil)
+		resources, err := otherPipeline.ForResource(&promise, "", v1alpha1.WorkflowActionConfigure, rr, false).Resources(nil)
 		Expect(err).NotTo(HaveOccurred())
 		resources.Job.Status.Active = 1
 		Expect(fakeK8sClient.Create(ctx, resources.Job)).To(Succeed())

@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -278,6 +277,67 @@ var _ = Describe("HealthRecordController", func() {
 			Entry("it is degraded when one of the healthRecords is degraded", "degraded", "degraded"),
 			Entry("it is unknown when one of the healthRecords is unknown", "unknown", "unknown"),
 		)
+	})
+
+	When("one of several healthRecords changes without changing the overall state", func() {
+		var other *v1alpha1.HealthRecord
+
+		drainEvents := func() []string {
+			var events []string
+			for {
+				select {
+				case e := <-eventRecorder.Events:
+					events = append(events, e)
+				default:
+					return events
+				}
+			}
+		}
+
+		setState := func(record *v1alpha1.HealthRecord, state string) {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(record), record)).To(Succeed())
+			record.Data.State = state
+			Expect(fakeK8sClient.Update(ctx, record)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			other = &v1alpha1.HealthRecord{
+				TypeMeta: metav1.TypeMeta{
+					APIVersion: v1alpha1.GroupVersion.String(),
+					Kind:       "HealthRecord",
+				},
+				ObjectMeta: metav1.ObjectMeta{Name: "b-name", Namespace: "default"},
+				Data: v1alpha1.HealthRecordData{
+					PromiseRef:  v1alpha1.PromiseRef{Name: promise.GetName()},
+					ResourceRef: v1alpha1.ResourceRef{Name: resource.GetName(), Namespace: resource.GetNamespace()},
+					State:       "unknown",
+					LastRun:     now,
+					Details:     details,
+				},
+			}
+			Expect(fakeK8sClient.Create(ctx, other)).To(Succeed())
+
+			setState(healthRecord, "unhealthy")
+			reconcile()
+			drainEvents()
+		})
+
+		It("does not fire an event, nor report the state of the changed record", func() {
+			setState(other, "healthy")
+			healthRecord = other
+			status := getResourceStatus(reconcile())
+
+			Expect(getHealthStatusState(status)).To(Equal("unhealthy"))
+			Expect(drainEvents()).To(BeEmpty())
+		})
+
+		It("reports the new overall state when it does change", func() {
+			setState(healthRecord, "healthy")
+			status := getResourceStatus(reconcile())
+
+			Expect(getHealthStatusState(status)).To(Equal("unknown"))
+			Expect(drainEvents()).To(ConsistOf(ContainSubstring("Warning HealthRecord Health state is unknown")))
+		})
 	})
 
 	When("the healthRecords for a resource are listed in an arbitrary order", func() {
@@ -632,7 +692,7 @@ var _ = Describe("HealthRecordController", func() {
 
 		var anotherRecord func(name, namespace, state, promiseVersion string) *v1alpha1.HealthRecord
 
-		condition := func(r *unstructured.Unstructured) *clusterv1.Condition {
+		condition := func(r *unstructured.Unstructured) *metav1.Condition {
 			GinkgoHelper()
 			cond := resourceutil.GetCondition(r, resourceutil.HealthChecksSucceededCondition)
 			Expect(cond).NotTo(BeNil(), "HealthChecksSucceeded condition missing")
@@ -680,9 +740,32 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(records[0]).To(HaveKeyWithValue("promiseVersion", "v1.0.0"))
 
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("0 of 2 records have reported at v2.0.0"))
+			})
+
+			It("keeps the Ready, Reconciling and Stalled conditions and their observed generation when it writes the status", func() {
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Reconciling", Status: metav1.ConditionFalse, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
+				resourceutil.SetCondition(resource, &metav1.Condition{Type: "Stalled", Status: metav1.ConditionFalse, Reason: "ReconciliationSucceeded", ObservedGeneration: 4})
+				Expect(fakeK8sClient.Status().Update(ctx, resource)).To(Succeed())
+
+				updated := reconcile()
+
+				Expect(condition(updated).Status).To(Equal(metav1.ConditionUnknown))
+				Expect(resourceutil.GetCondition(updated, "Ready")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("ObservedGeneration", int64(4)),
+				))
+				Expect(resourceutil.GetCondition(updated, "Reconciling")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("ObservedGeneration", int64(4)),
+				))
+				Expect(resourceutil.GetCondition(updated, "Stalled")).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("ObservedGeneration", int64(4)),
+				))
 			})
 
 			It("waits for records when one of two has reported", func() {
@@ -692,7 +775,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(2)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
@@ -705,7 +788,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "healthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 			})
@@ -718,7 +801,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "unhealthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionFalse))
+				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksUnhealthyReason))
 				Expect(cond.Message).To(Equal("1 of 2 records at v2.0.0 is unhealthy"))
 			})
@@ -731,7 +814,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "degraded"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionFalse))
+				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksDegradedReason))
 				Expect(cond.Message).To(Equal("1 of 2 records at v2.0.0 is degraded"))
 			})
@@ -745,7 +828,7 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(healthStatus).To(HaveKeyWithValue("expectedRecords", int64(0)))
 				Expect(getHealthRecordsList(getResourceStatus(updated))).To(HaveLen(1))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksNoHealthChecksReason))
 				Expect(cond.Message).To(Equal("v2.0.0 ships no health checks"))
 			})
@@ -761,7 +844,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("state", "unhealthy"))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 			})
@@ -782,14 +865,14 @@ var _ = Describe("HealthRecordController", func() {
 				By("reconciling twice with the same inputs")
 				reconcile()
 				cond := condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Message).To(Equal("2 of 2 records have reported at v2.0.0"))
 				Expect(cond.LastTransitionTime.Time).To(BeTemporally("==", anHourAgo))
 
 				By("changing only the message")
 				anotherRecord("d-name", "default", "healthy", version)
 				cond = condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Message).To(Equal("3 of 2 records have reported at v2.0.0"))
 				Expect(cond.LastTransitionTime.Time).To(BeTemporally("==", anHourAgo))
 			})
@@ -800,7 +883,7 @@ var _ = Describe("HealthRecordController", func() {
 				anotherRecord("d-name", "default", "healthy", version)
 
 				cond := condition(reconcile())
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("3 of 2 records have reported at v2.0.0"))
 			})
@@ -816,7 +899,7 @@ var _ = Describe("HealthRecordController", func() {
 					"default/a-name", "default/b-name",
 				))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
 
@@ -825,7 +908,7 @@ var _ = Describe("HealthRecordController", func() {
 				deleted := anotherRecord("c-name", "default", "healthy", version)
 				_, err := t.reconcileUntilCompletion(reconciler, deleted)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(condition(reconcile()).Status).To(Equal(v1.ConditionTrue))
+				Expect(condition(reconcile()).Status).To(Equal(metav1.ConditionTrue))
 
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(deleted), deleted)).To(Succeed())
 				Expect(fakeK8sClient.Delete(ctx, deleted)).To(Succeed())
@@ -837,7 +920,7 @@ var _ = Describe("HealthRecordController", func() {
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resource), updated)).To(Succeed())
 				Expect(getHealthRecordsList(getResourceStatus(updated))).To(HaveLen(2))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
@@ -956,7 +1039,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(0)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksWaitingForRecordsReason))
 				Expect(cond.Message).To(Equal("health checks for v2.0.0 have not been placed on a destination yet"))
 			})
@@ -973,7 +1056,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(2)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionUnknown))
+				Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(cond.Message).To(Equal("1 of 2 records have reported at v2.0.0"))
 			})
 		})
@@ -990,7 +1073,7 @@ var _ = Describe("HealthRecordController", func() {
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
 				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
+				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 				Expect(cond.Message).To(Equal("1 of 1 records have reported at v2.0.0"))
 			})
@@ -1009,31 +1092,52 @@ var _ = Describe("HealthRecordController", func() {
 			})
 		})
 
-		When("the promise runs its pipelines in a dedicated namespace", func() {
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its resource pipelines in a dedicated namespace via "+field.name, func() {
+				BeforeEach(func() {
+					field.set(promise, "kratix-pipelines")
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				})
+
+				It("counts the works in the pipeline namespace that belong to this resource", func() {
+					work := createWorkForResource(promise, resource, "work-a", 1)
+					Expect(work.GetNamespace()).To(Equal("kratix-pipelines"))
+					placeWorkGroup(work, 0, "worker-1")
+					anotherRecord("b-name", "default", "healthy", version)
+
+					sameName := resource.DeepCopy()
+					sameName.SetNamespace("team-b")
+					sameName.SetResourceVersion("")
+					Expect(fakeK8sClient.Create(ctx, sameName)).To(Succeed())
+					other := createWorkForResource(promise, sameName, "work-b", 1)
+					placeWorkGroup(other, 0, "worker-1")
+
+					updated := reconcile()
+
+					Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
+					cond := condition(updated)
+					Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+					Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
+				})
+			})
+		}
+
+		When("only the Promise pipelines run in a dedicated namespace", func() {
 			BeforeEach(func() {
-				promise.Spec.Workflows.Config.PipelineNamespace = "kratix-pipelines"
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "kratix-pipelines"}
 				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
 			})
 
-			It("counts the works in the pipeline namespace that belong to this resource", func() {
+			It("counts the works in the resource namespace", func() {
 				work := createWorkForResource(promise, resource, "work-a", 1)
-				Expect(work.GetNamespace()).To(Equal("kratix-pipelines"))
+				Expect(work.GetNamespace()).To(Equal(resource.GetNamespace()))
 				placeWorkGroup(work, 0, "worker-1")
 				anotherRecord("b-name", "default", "healthy", version)
-
-				sameName := resource.DeepCopy()
-				sameName.SetNamespace("team-b")
-				sameName.SetResourceVersion("")
-				Expect(fakeK8sClient.Create(ctx, sameName)).To(Succeed())
-				other := createWorkForResource(promise, sameName, "work-b", 1)
-				placeWorkGroup(other, 0, "worker-1")
 
 				updated := reconcile()
 
 				Expect(getResourceHealthStatus(updated)).To(HaveKeyWithValue("expectedRecords", int64(1)))
-				cond := condition(updated)
-				Expect(cond.Status).To(Equal(v1.ConditionTrue))
-				Expect(cond.Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
+				Expect(condition(updated).Reason).To(Equal(resourceutil.HealthChecksAllRecordsHealthyReason))
 			})
 		})
 
@@ -1308,15 +1412,12 @@ func createWorkForResource(
 			Workloads: []v1alpha1.Workload{{Filepath: "health.yaml", Content: string(content)}},
 		})
 	}
-	namespace, resourceNamespace := resource.GetNamespace(), ""
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace, resourceNamespace = promise.WorkflowPipelineNamespace(), resource.GetNamespace()
-	}
+	namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resource, false)
 	work := &v1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels:    resourceutil.GetWorkLabels(promise.GetName(), resource.GetName(), resourceNamespace, "", v1alpha1.WorkTypeResource),
+			Labels:    workLabels,
 			Annotations: map[string]string{
 				v1alpha1.HealthDefinitionsVersionAnnotation: expectedPromiseVersion,
 				v1alpha1.HealthDefinitionsAnnotation:        strconv.Itoa(total),

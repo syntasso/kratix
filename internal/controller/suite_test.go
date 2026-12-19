@@ -105,6 +105,7 @@ var _ = BeforeEach(func() {
 		WithInterceptorFuncs(interceptorsFuncs).
 		WithScheme(scheme.Scheme).
 		WithIndex(&v1alpha1.HealthRecord{}, controller.HealthRecordResourceIndex, controller.HealthRecordResourceKeys).
+		WithIndex(&v1alpha1.Destination{}, v1alpha1.DestinationStateStoreRefIndex, controller.DestinationStateStoreRefKeys).
 		WithStatusSubresource(
 			&v1alpha1.DryRun{},
 			&v1alpha1.PromiseRelease{},

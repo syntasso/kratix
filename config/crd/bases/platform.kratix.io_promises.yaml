@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.16.5
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: promises.platform.kratix.io
 spec:
   group: platform.kratix.io
@@ -16,9 +16,1132 @@ spec:
     singular: promise
   scope: Cluster
   versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        description: Promise is the Schema for the promises API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PromiseSpec defines the desired state of Promise
+            properties:
+              api:
+                description: The CRD that defines what a request for this Promise
+                  looks like
+                type: object
+                x-kubernetes-embedded-resource: true
+                x-kubernetes-preserve-unknown-fields: true
+              destinationSelectors:
+                description: Which Destinations the Promise's workloads go to
+                items:
+                  description: DestinationSelector picks the Destinations workloads
+                    go to
+                  properties:
+                    matchLabels:
+                      additionalProperties:
+                        type: string
+                      description: Labels a Destination must have
+                      type: object
+                  type: object
+                type: array
+              promise:
+                description: What runs when the Promise is installed or updated
+                properties:
+                  dryRun:
+                    description: Whether these steps support dry runs, and where dry-run
+                      pipelines run
+                    properties:
+                      namespace:
+                        description: Namespace every dry-run pipeline runs in; when
+                          unset they run in the request's namespace
+                        type: string
+                      supported:
+                        default: false
+                        description: Every pipeline step avoids external side effects
+                          in a dry run while still producing its normal output
+                        type: boolean
+                    type: object
+                  stepDefaults:
+                    description: Values every step starts from
+                    properties:
+                      pipeline:
+                        description: Values every pipeline step starts from
+                        properties:
+                          namespace:
+                            description: Namespace the pipelines run in; needs to
+                              be an existing namespace
+                            type: string
+                          reconciliationInterval:
+                            description: How often configure pipelines run again;
+                              if not set, the platform-wide interval applies
+                            type: string
+                        type: object
+                    type: object
+                  steps:
+                    description: The work done
+                    items:
+                      description: Step is one piece of work a Promise does
+                      properties:
+                        id:
+                          description: 'The step''s name in this Promise: lowercase
+                            letters, digits and ''-'', up to 63 characters. It names
+                            and labels the step''s Kubernetes objects.'
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        manifests:
+                          description: Objects sent to Destinations without running
+                            a container
+                          items:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          type: array
+                        pipeline:
+                          description: Runs containers in a Kubernetes Job
+                          properties:
+                            configure:
+                              description: Runs when the request is created or updated
+                              properties:
+                                containers:
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
+                                  items:
+                                    description: Container defines a single pipeline
+                                      step container
+                                    properties:
+                                      args:
+                                        description: Arguments passed to the container
+                                          entrypoint
+                                        items:
+                                          type: string
+                                        type: array
+                                      command:
+                                        description: Entrypoint command; replaces
+                                          the image's default ENTRYPOINT
+                                        items:
+                                          type: string
+                                        type: array
+                                      env:
+                                        description: Environment variables to set
+                                          in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      envFrom:
+                                        description: Sources from which to populate
+                                          environment variables in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      image:
+                                        description: OCI image reference for this
+                                          container
+                                        type: string
+                                      imagePullPolicy:
+                                        description: Policy for pulling the container
+                                          image; defaults to IfNotPresent
+                                        type: string
+                                      name:
+                                        description: Name of the container; must be
+                                          unique within the pipeline
+                                        type: string
+                                      resources:
+                                        description: CPU and memory resource requests
+                                          and limits for this container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      securityContext:
+                                        description: Security context for this container,
+                                          overriding pod-level defaults
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      volumeMounts:
+                                        description: Volumes to mount into the container's
+                                          filesystem
+                                        x-kubernetes-preserve-unknown-fields: true
+                                    type: object
+                                  type: array
+                                imagePullSecrets:
+                                  description: References to Secrets in the same namespace
+                                    used for pulling container images
+                                  x-kubernetes-preserve-unknown-fields: true
+                                jobOptions:
+                                  description: Options for the Kubernetes Job that
+                                    runs this pipeline
+                                  properties:
+                                    backoffLimit:
+                                      description: Number of retries before marking
+                                        the pipeline Job as failed
+                                      format: int32
+                                      type: integer
+                                    ttlSecondsAfterFinished:
+                                      description: Number of seconds to retain the
+                                        pipeline Job after it finishes
+                                      format: int32
+                                      type: integer
+                                  type: object
+                                nodeSelector:
+                                  additionalProperties:
+                                    type: string
+                                  description: Node selector labels for scheduling
+                                    the pipeline Job Pod
+                                  type: object
+                                rbac:
+                                  description: RBAC configuration for the pipeline
+                                    ServiceAccount and additional permissions
+                                  properties:
+                                    permissions:
+                                      description: Additional RBAC permissions to
+                                        grant to the pipeline ServiceAccount
+                                      items:
+                                        description: Permission defines an additional
+                                          RBAC PolicyRule scoped to an optional namespace
+                                        properties:
+                                          apiGroups:
+                                            description: |-
+                                              APIGroups is the name of the APIGroup that contains the resources.  If multiple API groups are specified, any action requested against one of
+                                              the enumerated resources in any API group will be allowed. "" represents the core API group and "*" represents all API groups.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          nonResourceURLs:
+                                            description: |-
+                                              NonResourceURLs is a set of partial urls that a user should have access to.  *s are allowed, but only as the full, final step in the path
+                                              Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding.
+                                              Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"),  but not both.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNames:
+                                            description: ResourceNames is an optional
+                                              white list of names that the rule applies
+                                              to.  An empty set means that everything
+                                              is allowed.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNamespace:
+                                            description: Namespace in which this permission
+                                              applies. Use "*" for all namespaces
+                                            type: string
+                                          resources:
+                                            description: Resources is a list of resources
+                                              this rule applies to. '*' represents
+                                              all resources.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          verbs:
+                                            description: Verbs is a list of Verbs
+                                              that apply to ALL the ResourceKinds
+                                              contained in this rule. '*' represents
+                                              all verbs.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - verbs
+                                        type: object
+                                      type: array
+                                    serviceAccount:
+                                      description: Name of an existing ServiceAccount
+                                        to use for the pipeline Job. If empty, Kratix
+                                        creates one automatically
+                                      type: string
+                                  type: object
+                                restartPolicy:
+                                  description: Restart policy for the pipeline Job
+                                    Pod; defaults to OnFailure
+                                  type: string
+                                tolerations:
+                                  description: Tolerations applied to the pipeline
+                                    Job Pod for scheduling on tainted nodes
+                                  x-kubernetes-preserve-unknown-fields: true
+                                volumes:
+                                  description: Additional volumes to mount into pipeline
+                                    containers
+                                  x-kubernetes-preserve-unknown-fields: true
+                              type: object
+                            delete:
+                              description: Runs when the request is deleted
+                              properties:
+                                containers:
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
+                                  items:
+                                    description: Container defines a single pipeline
+                                      step container
+                                    properties:
+                                      args:
+                                        description: Arguments passed to the container
+                                          entrypoint
+                                        items:
+                                          type: string
+                                        type: array
+                                      command:
+                                        description: Entrypoint command; replaces
+                                          the image's default ENTRYPOINT
+                                        items:
+                                          type: string
+                                        type: array
+                                      env:
+                                        description: Environment variables to set
+                                          in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      envFrom:
+                                        description: Sources from which to populate
+                                          environment variables in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      image:
+                                        description: OCI image reference for this
+                                          container
+                                        type: string
+                                      imagePullPolicy:
+                                        description: Policy for pulling the container
+                                          image; defaults to IfNotPresent
+                                        type: string
+                                      name:
+                                        description: Name of the container; must be
+                                          unique within the pipeline
+                                        type: string
+                                      resources:
+                                        description: CPU and memory resource requests
+                                          and limits for this container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      securityContext:
+                                        description: Security context for this container,
+                                          overriding pod-level defaults
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      volumeMounts:
+                                        description: Volumes to mount into the container's
+                                          filesystem
+                                        x-kubernetes-preserve-unknown-fields: true
+                                    type: object
+                                  type: array
+                                imagePullSecrets:
+                                  description: References to Secrets in the same namespace
+                                    used for pulling container images
+                                  x-kubernetes-preserve-unknown-fields: true
+                                jobOptions:
+                                  description: Options for the Kubernetes Job that
+                                    runs this pipeline
+                                  properties:
+                                    backoffLimit:
+                                      description: Number of retries before marking
+                                        the pipeline Job as failed
+                                      format: int32
+                                      type: integer
+                                    ttlSecondsAfterFinished:
+                                      description: Number of seconds to retain the
+                                        pipeline Job after it finishes
+                                      format: int32
+                                      type: integer
+                                  type: object
+                                nodeSelector:
+                                  additionalProperties:
+                                    type: string
+                                  description: Node selector labels for scheduling
+                                    the pipeline Job Pod
+                                  type: object
+                                rbac:
+                                  description: RBAC configuration for the pipeline
+                                    ServiceAccount and additional permissions
+                                  properties:
+                                    permissions:
+                                      description: Additional RBAC permissions to
+                                        grant to the pipeline ServiceAccount
+                                      items:
+                                        description: Permission defines an additional
+                                          RBAC PolicyRule scoped to an optional namespace
+                                        properties:
+                                          apiGroups:
+                                            description: |-
+                                              APIGroups is the name of the APIGroup that contains the resources.  If multiple API groups are specified, any action requested against one of
+                                              the enumerated resources in any API group will be allowed. "" represents the core API group and "*" represents all API groups.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          nonResourceURLs:
+                                            description: |-
+                                              NonResourceURLs is a set of partial urls that a user should have access to.  *s are allowed, but only as the full, final step in the path
+                                              Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding.
+                                              Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"),  but not both.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNames:
+                                            description: ResourceNames is an optional
+                                              white list of names that the rule applies
+                                              to.  An empty set means that everything
+                                              is allowed.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNamespace:
+                                            description: Namespace in which this permission
+                                              applies. Use "*" for all namespaces
+                                            type: string
+                                          resources:
+                                            description: Resources is a list of resources
+                                              this rule applies to. '*' represents
+                                              all resources.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          verbs:
+                                            description: Verbs is a list of Verbs
+                                              that apply to ALL the ResourceKinds
+                                              contained in this rule. '*' represents
+                                              all verbs.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - verbs
+                                        type: object
+                                      type: array
+                                    serviceAccount:
+                                      description: Name of an existing ServiceAccount
+                                        to use for the pipeline Job. If empty, Kratix
+                                        creates one automatically
+                                      type: string
+                                  type: object
+                                restartPolicy:
+                                  description: Restart policy for the pipeline Job
+                                    Pod; defaults to OnFailure
+                                  type: string
+                                tolerations:
+                                  description: Tolerations applied to the pipeline
+                                    Job Pod for scheduling on tainted nodes
+                                  x-kubernetes-preserve-unknown-fields: true
+                                volumes:
+                                  description: Additional volumes to mount into pipeline
+                                    containers
+                                  x-kubernetes-preserve-unknown-fields: true
+                              type: object
+                            metadata:
+                              description: Labels and annotations Kratix adds to the
+                                pipeline's Job
+                              properties:
+                                annotations:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                                labels:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                              type: object
+                          type: object
+                      required:
+                      - id
+                      type: object
+                    type: array
+                type: object
+              requiredPromises:
+                description: The other Promises this one depends on
+                items:
+                  description: RequiredPromise is another Promise this one depends
+                    on
+                  properties:
+                    name:
+                      description: Name of the required Promise
+                      type: string
+                    version:
+                      description: Which versions of the required Promise are accepted;
+                        any version when empty
+                      properties:
+                        matches:
+                          description: Regular expressions a version must match, for
+                            Promises not versioned with semver
+                          items:
+                            type: string
+                          type: array
+                        ranges:
+                          description: Semver ranges, such as ^1.2 or >=1.2 <2
+                          items:
+                            type: string
+                          type: array
+                      type: object
+                  type: object
+                type: array
+              resource:
+                description: What runs for each request
+                properties:
+                  dryRun:
+                    description: Whether these steps support dry runs, and where dry-run
+                      pipelines run
+                    properties:
+                      namespace:
+                        description: Namespace every dry-run pipeline runs in; when
+                          unset they run in the request's namespace
+                        type: string
+                      supported:
+                        default: false
+                        description: Every pipeline step avoids external side effects
+                          in a dry run while still producing its normal output
+                        type: boolean
+                    type: object
+                  stepDefaults:
+                    description: Values every step starts from
+                    properties:
+                      pipeline:
+                        description: Values every pipeline step starts from
+                        properties:
+                          namespace:
+                            description: Namespace the pipelines run in; needs to
+                              be an existing namespace
+                            type: string
+                          reconciliationInterval:
+                            description: How often configure pipelines run again;
+                              if not set, the platform-wide interval applies
+                            type: string
+                        type: object
+                    type: object
+                  steps:
+                    description: The work done
+                    items:
+                      description: Step is one piece of work a Promise does
+                      properties:
+                        id:
+                          description: 'The step''s name in this Promise: lowercase
+                            letters, digits and ''-'', up to 63 characters. It names
+                            and labels the step''s Kubernetes objects.'
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        manifests:
+                          description: Objects sent to Destinations without running
+                            a container
+                          items:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          type: array
+                        pipeline:
+                          description: Runs containers in a Kubernetes Job
+                          properties:
+                            configure:
+                              description: Runs when the request is created or updated
+                              properties:
+                                containers:
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
+                                  items:
+                                    description: Container defines a single pipeline
+                                      step container
+                                    properties:
+                                      args:
+                                        description: Arguments passed to the container
+                                          entrypoint
+                                        items:
+                                          type: string
+                                        type: array
+                                      command:
+                                        description: Entrypoint command; replaces
+                                          the image's default ENTRYPOINT
+                                        items:
+                                          type: string
+                                        type: array
+                                      env:
+                                        description: Environment variables to set
+                                          in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      envFrom:
+                                        description: Sources from which to populate
+                                          environment variables in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      image:
+                                        description: OCI image reference for this
+                                          container
+                                        type: string
+                                      imagePullPolicy:
+                                        description: Policy for pulling the container
+                                          image; defaults to IfNotPresent
+                                        type: string
+                                      name:
+                                        description: Name of the container; must be
+                                          unique within the pipeline
+                                        type: string
+                                      resources:
+                                        description: CPU and memory resource requests
+                                          and limits for this container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      securityContext:
+                                        description: Security context for this container,
+                                          overriding pod-level defaults
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      volumeMounts:
+                                        description: Volumes to mount into the container's
+                                          filesystem
+                                        x-kubernetes-preserve-unknown-fields: true
+                                    type: object
+                                  type: array
+                                imagePullSecrets:
+                                  description: References to Secrets in the same namespace
+                                    used for pulling container images
+                                  x-kubernetes-preserve-unknown-fields: true
+                                jobOptions:
+                                  description: Options for the Kubernetes Job that
+                                    runs this pipeline
+                                  properties:
+                                    backoffLimit:
+                                      description: Number of retries before marking
+                                        the pipeline Job as failed
+                                      format: int32
+                                      type: integer
+                                    ttlSecondsAfterFinished:
+                                      description: Number of seconds to retain the
+                                        pipeline Job after it finishes
+                                      format: int32
+                                      type: integer
+                                  type: object
+                                nodeSelector:
+                                  additionalProperties:
+                                    type: string
+                                  description: Node selector labels for scheduling
+                                    the pipeline Job Pod
+                                  type: object
+                                rbac:
+                                  description: RBAC configuration for the pipeline
+                                    ServiceAccount and additional permissions
+                                  properties:
+                                    permissions:
+                                      description: Additional RBAC permissions to
+                                        grant to the pipeline ServiceAccount
+                                      items:
+                                        description: Permission defines an additional
+                                          RBAC PolicyRule scoped to an optional namespace
+                                        properties:
+                                          apiGroups:
+                                            description: |-
+                                              APIGroups is the name of the APIGroup that contains the resources.  If multiple API groups are specified, any action requested against one of
+                                              the enumerated resources in any API group will be allowed. "" represents the core API group and "*" represents all API groups.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          nonResourceURLs:
+                                            description: |-
+                                              NonResourceURLs is a set of partial urls that a user should have access to.  *s are allowed, but only as the full, final step in the path
+                                              Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding.
+                                              Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"),  but not both.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNames:
+                                            description: ResourceNames is an optional
+                                              white list of names that the rule applies
+                                              to.  An empty set means that everything
+                                              is allowed.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNamespace:
+                                            description: Namespace in which this permission
+                                              applies. Use "*" for all namespaces
+                                            type: string
+                                          resources:
+                                            description: Resources is a list of resources
+                                              this rule applies to. '*' represents
+                                              all resources.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          verbs:
+                                            description: Verbs is a list of Verbs
+                                              that apply to ALL the ResourceKinds
+                                              contained in this rule. '*' represents
+                                              all verbs.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - verbs
+                                        type: object
+                                      type: array
+                                    serviceAccount:
+                                      description: Name of an existing ServiceAccount
+                                        to use for the pipeline Job. If empty, Kratix
+                                        creates one automatically
+                                      type: string
+                                  type: object
+                                restartPolicy:
+                                  description: Restart policy for the pipeline Job
+                                    Pod; defaults to OnFailure
+                                  type: string
+                                tolerations:
+                                  description: Tolerations applied to the pipeline
+                                    Job Pod for scheduling on tainted nodes
+                                  x-kubernetes-preserve-unknown-fields: true
+                                volumes:
+                                  description: Additional volumes to mount into pipeline
+                                    containers
+                                  x-kubernetes-preserve-unknown-fields: true
+                              type: object
+                            delete:
+                              description: Runs when the request is deleted
+                              properties:
+                                containers:
+                                  description: Ordered list of OCI containers to execute
+                                    as part of this pipeline
+                                  items:
+                                    description: Container defines a single pipeline
+                                      step container
+                                    properties:
+                                      args:
+                                        description: Arguments passed to the container
+                                          entrypoint
+                                        items:
+                                          type: string
+                                        type: array
+                                      command:
+                                        description: Entrypoint command; replaces
+                                          the image's default ENTRYPOINT
+                                        items:
+                                          type: string
+                                        type: array
+                                      env:
+                                        description: Environment variables to set
+                                          in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      envFrom:
+                                        description: Sources from which to populate
+                                          environment variables in the container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      image:
+                                        description: OCI image reference for this
+                                          container
+                                        type: string
+                                      imagePullPolicy:
+                                        description: Policy for pulling the container
+                                          image; defaults to IfNotPresent
+                                        type: string
+                                      name:
+                                        description: Name of the container; must be
+                                          unique within the pipeline
+                                        type: string
+                                      resources:
+                                        description: CPU and memory resource requests
+                                          and limits for this container
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      securityContext:
+                                        description: Security context for this container,
+                                          overriding pod-level defaults
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      volumeMounts:
+                                        description: Volumes to mount into the container's
+                                          filesystem
+                                        x-kubernetes-preserve-unknown-fields: true
+                                    type: object
+                                  type: array
+                                imagePullSecrets:
+                                  description: References to Secrets in the same namespace
+                                    used for pulling container images
+                                  x-kubernetes-preserve-unknown-fields: true
+                                jobOptions:
+                                  description: Options for the Kubernetes Job that
+                                    runs this pipeline
+                                  properties:
+                                    backoffLimit:
+                                      description: Number of retries before marking
+                                        the pipeline Job as failed
+                                      format: int32
+                                      type: integer
+                                    ttlSecondsAfterFinished:
+                                      description: Number of seconds to retain the
+                                        pipeline Job after it finishes
+                                      format: int32
+                                      type: integer
+                                  type: object
+                                nodeSelector:
+                                  additionalProperties:
+                                    type: string
+                                  description: Node selector labels for scheduling
+                                    the pipeline Job Pod
+                                  type: object
+                                rbac:
+                                  description: RBAC configuration for the pipeline
+                                    ServiceAccount and additional permissions
+                                  properties:
+                                    permissions:
+                                      description: Additional RBAC permissions to
+                                        grant to the pipeline ServiceAccount
+                                      items:
+                                        description: Permission defines an additional
+                                          RBAC PolicyRule scoped to an optional namespace
+                                        properties:
+                                          apiGroups:
+                                            description: |-
+                                              APIGroups is the name of the APIGroup that contains the resources.  If multiple API groups are specified, any action requested against one of
+                                              the enumerated resources in any API group will be allowed. "" represents the core API group and "*" represents all API groups.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          nonResourceURLs:
+                                            description: |-
+                                              NonResourceURLs is a set of partial urls that a user should have access to.  *s are allowed, but only as the full, final step in the path
+                                              Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding.
+                                              Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"),  but not both.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNames:
+                                            description: ResourceNames is an optional
+                                              white list of names that the rule applies
+                                              to.  An empty set means that everything
+                                              is allowed.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          resourceNamespace:
+                                            description: Namespace in which this permission
+                                              applies. Use "*" for all namespaces
+                                            type: string
+                                          resources:
+                                            description: Resources is a list of resources
+                                              this rule applies to. '*' represents
+                                              all resources.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                          verbs:
+                                            description: Verbs is a list of Verbs
+                                              that apply to ALL the ResourceKinds
+                                              contained in this rule. '*' represents
+                                              all verbs.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - verbs
+                                        type: object
+                                      type: array
+                                    serviceAccount:
+                                      description: Name of an existing ServiceAccount
+                                        to use for the pipeline Job. If empty, Kratix
+                                        creates one automatically
+                                      type: string
+                                  type: object
+                                restartPolicy:
+                                  description: Restart policy for the pipeline Job
+                                    Pod; defaults to OnFailure
+                                  type: string
+                                tolerations:
+                                  description: Tolerations applied to the pipeline
+                                    Job Pod for scheduling on tainted nodes
+                                  x-kubernetes-preserve-unknown-fields: true
+                                volumes:
+                                  description: Additional volumes to mount into pipeline
+                                    containers
+                                  x-kubernetes-preserve-unknown-fields: true
+                              type: object
+                            metadata:
+                              description: Labels and annotations Kratix adds to the
+                                pipeline's Job
+                              properties:
+                                annotations:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                                labels:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                              type: object
+                          type: object
+                      required:
+                      - id
+                      type: object
+                    type: array
+                type: object
+            type: object
+          status:
+            description: PromiseStatus defines the observed state of Promise
+            properties:
+              apiVersion:
+                description: The API version of the Resource API defined by this Promise
+                  (e.g. "marketplace.kratix.io/v1alpha1")
+                type: string
+              conditions:
+                description: Current conditions of the Promise. Includes Available,
+                  WorksSucceeded, and Reconciled conditions
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              kind:
+                description: The Kind of the Resource API defined by this Promise
+                  (e.g. "Database")
+                type: string
+              kratix:
+                description: Kratix-managed status for this Promise. This field contains
+                  fields set by Kratix controllers.
+                properties:
+                  apiVersion:
+                    description: The API version of the Resource API defined by this
+                      Promise (e.g. "marketplace.kratix.io/v1alpha1")
+                    type: string
+                  kind:
+                    description: The Kind of the Resource API defined by this Promise
+                      (e.g. "Database")
+                    type: string
+                  lastAvailableTime:
+                    description: Timestamp of when this Promise was last in an Available
+                      state
+                    format: date-time
+                    type: string
+                  resourcesLastReconciledAtGeneration:
+                    description: The Promise generation for which all resource requests
+                      were last reconciled
+                    format: int64
+                    type: integer
+                  status:
+                    description: 'Overall status of the Promise: Available or Unavailable'
+                    type: string
+                  steps:
+                    description: The Promise's own steps, for a Promise written as
+                      v1
+                    items:
+                      description: StepStatus is how a step last ran.
+                      properties:
+                        hash:
+                          type: string
+                        id:
+                          type: string
+                        lastTransitionTime:
+                          format: date-time
+                          type: string
+                        manifests:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
+                        message:
+                          type: string
+                        phase:
+                          type: string
+                        pipeline:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
+                      required:
+                      - hash
+                      - id
+                      - lastTransitionTime
+                      - phase
+                      type: object
+                    type: array
+                  version:
+                    description: Version of the Promise, derived from the PromiseRelease
+                      if installed via one
+                    type: string
+                  workflows:
+                    additionalProperties:
+                      properties:
+                        lastSuccessfulConfigureWorkflowTime:
+                          type: string
+                        pipelines:
+                          description: Status of the Pipeline execution
+                          items:
+                            properties:
+                              attempts:
+                                format: int64
+                                type: integer
+                              hash:
+                                type: string
+                              job:
+                                type: string
+                              lastTransitionTime:
+                                description: Last transition time of the workflow
+                                format: date-time
+                                type: string
+                              message:
+                                description: Message from the suspended pipeline
+                                type: string
+                              name:
+                                description: Name of the workflow
+                                type: string
+                              nextRetryAt:
+                                type: string
+                              phase:
+                                description: Phase of the workflow
+                                type: string
+                            type: object
+                          type: array
+                        suspendedGeneration:
+                          description: Generation at which the workflow was suspended
+                          format: int64
+                          type: integer
+                      type: object
+                    description: Status of the Workflow execution
+                    type: object
+                type: object
+              lastAvailableTime:
+                description: Timestamp of when this Promise was last in an Available
+                  state
+                format: date-time
+                type: string
+              message:
+                description: Message set by Promise configure workflow
+                type: string
+              observedGeneration:
+                description: The generation last observed by the controller
+                format: int64
+                type: integer
+              requiredBy:
+                description: List of other Promises that depend on this Promise
+                items:
+                  description: RequiredBy indicates another Promise depends on this
+                    one
+                  properties:
+                    promise:
+                      description: The Promise that requires this Promise
+                      properties:
+                        name:
+                          description: Name of the Promise
+                          type: string
+                        version:
+                          description: Version of the Promise
+                          type: string
+                      type: object
+                    requiredVersion:
+                      description: The specific version required by the dependent
+                        Promise
+                      type: string
+                  type: object
+                type: array
+              requiredPromises:
+                description: Status of each required Promise dependency
+                items:
+                  description: RequiredPromiseStatus tracks the availability of a
+                    required Promise dependency
+                  properties:
+                    name:
+                      description: Name of the required Promise
+                      type: string
+                    state:
+                      description: Current state of the required Promise (e.g. "Available",
+                        "Unavailable")
+                      type: string
+                    version:
+                      description: Version of the required Promise that this Promise
+                        requires
+                      type: string
+                  type: object
+                type: array
+              status:
+                description: 'Overall status of the Promise: Available or Unavailable'
+                type: string
+              version:
+                description: Version of the Promise, derived from the PromiseRelease
+                  if installed via one
+                type: string
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        type: object
+    served: false
+    storage: false
+    subresources:
+      status: {}
   - additionalPrinterColumns:
     - jsonPath: .status.status
       name: Status
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
       type: string
     - jsonPath: .status.kind
       name: Kind
@@ -116,6 +1239,11 @@ spec:
                         description: DryRun configures whether this Promise's resource
                           workflows can be run as a preview.
                         properties:
+                          pipelineNamespace:
+                            description: Namespace for dry-run resource workflow jobs
+                              to run in; when unset they run in the request's namespace;
+                              needs to be an existing namespace
+                            type: string
                           supported:
                             default: false
                             description: |-
@@ -128,11 +1256,29 @@ spec:
                           resource) to run in; needs to be an existing namespace or
                           else workflow won't start
                         type: string
+                      promise:
+                        description: Settings that apply only to Promise workflows
+                        properties:
+                          pipelineNamespace:
+                            description: Namespace for this type of workflow's jobs
+                              to run in; overrides config.pipelineNamespace; needs
+                              to be an existing namespace or else workflow won't start
+                            type: string
+                        type: object
                       reconciliationInterval:
                         description: Interval at which all workflows (promise and
                           resource) defined in this Promise are reconciled; if not
                           set, defaults to the platform-wide reconciliation interval
                         type: string
+                      resource:
+                        description: Settings that apply only to resource workflows
+                        properties:
+                          pipelineNamespace:
+                            description: Namespace for this type of workflow's jobs
+                              to run in; overrides config.pipelineNamespace; needs
+                              to be an existing namespace or else workflow won't start
+                            type: string
+                        type: object
                     type: object
                   promise:
                     description: Pipelines triggered when the Promise itself is created,
@@ -260,9 +1406,58 @@ spec:
                       state
                     format: date-time
                     type: string
+                  resourcesLastReconciledAtGeneration:
+                    description: The Promise generation for which all resource requests
+                      were last reconciled
+                    format: int64
+                    type: integer
                   status:
                     description: 'Overall status of the Promise: Available or Unavailable'
                     type: string
+                  steps:
+                    description: The Promise's own steps, for a Promise written as
+                      v1
+                    items:
+                      description: StepStatus is how a step last ran.
+                      properties:
+                        hash:
+                          type: string
+                        id:
+                          type: string
+                        lastTransitionTime:
+                          format: date-time
+                          type: string
+                        manifests:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
+                        message:
+                          type: string
+                        phase:
+                          type: string
+                        pipeline:
+                          description: |-
+                            StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+                            pipeline has written it; a manifests step has no Job.
+                          properties:
+                            job:
+                              type: string
+                            work:
+                              type: string
+                          type: object
+                      required:
+                      - hash
+                      - id
+                      - lastTransitionTime
+                      - phase
+                      type: object
+                    type: array
                   version:
                     description: Version of the Promise, derived from the PromiseRelease
                       if installed via one

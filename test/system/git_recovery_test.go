@@ -54,8 +54,8 @@ var _ = Describe("GitStateStore writer recovery", Label("git-recovery"), Ordered
 	It("restores externally-deleted files and reports honest status", func() {
 		By("writing the resource's files to the state store", func() {
 			Eventually(func() string {
-				return platform.Kubectl("get", "gitrecovery", "example")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", "gitrecovery", "example", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			Eventually(gitRecoveryResourceFiles).Should(ContainElement("gitrecovery-configmap.yaml"))
 			Eventually(gitRecoveryConfigMapContent).Should(ContainSubstring("value: one"))

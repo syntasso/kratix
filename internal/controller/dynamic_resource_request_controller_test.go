@@ -10,12 +10,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
 	"github.com/syntasso/kratix/internal/controller"
 	"github.com/syntasso/kratix/internal/ptr"
+	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/objectutil"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -28,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -52,26 +56,10 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		ctx = context.Background()
 		promise = createPromise(promisePath)
 
-		rrGVK, rrCRD, err := promise.GetAPI()
-		Expect(err).ToNot(HaveOccurred())
-
 		l = ctrl.Log.WithName("controllers").WithName("dynamic")
 
 		eventRecorder = events.NewFakeRecorder(1024)
-
-		reconciler = &controller.DynamicResourceRequestController{
-			CanCreateResources:     ptr.True(),
-			Client:                 fakeK8sClient,
-			Scheme:                 scheme.Scheme,
-			GVK:                    rrGVK,
-			CRD:                    rrCRD,
-			PromiseIdentifier:      promise.GetName(),
-			Log:                    l,
-			UID:                    "1234abcd",
-			ReconciliationInterval: controller.DefaultReconciliationInterval,
-			ReconcileAfterFailure:  true,
-			EventRecorder:          eventRecorder,
-		}
+		reconciler = newResourceRequestReconciler(eventRecorder)
 
 		resReq = createResourceRequest()
 		resReqNameNamespace = client.ObjectKeyFromObject(resReq)
@@ -147,7 +135,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 						Resources: []string{"redis", "redis/status"},
 					},
 					rbacv1.PolicyRule{
-						Verbs:     []string{"*"},
+						Verbs:     []string{"get", "list", "update", "create", "patch"},
 						APIGroups: []string{"platform.kratix.io"},
 						Resources: []string{"works"},
 					},
@@ -185,7 +173,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			})
 
 			By("finishing the creation once the job is finished", func() {
-				setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+				setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 				setReconcileConfigureWorkflowToReturnFinished()
 				result, err = t.reconcileUntilCompletion(reconciler, resReq)
 
@@ -412,7 +400,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionUnknown))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(string(reconciled.Reason)).To(Equal("WorksAwaitingDelivery"))
 				Expect(reconciled.Message).To(Equal("Waiting for approval to remove: https://github.com/acme/platform-repo/pull/123"))
 				Expect(result.RequeueAfter).To(Equal(time.Minute))
@@ -430,7 +418,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionFalse))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionFalse))
 				Expect(string(reconciled.Reason)).To(Equal("WorksRejected"))
 				Expect(reconciled.Message).To(HavePrefix("Removal rejected; the workloads are still on prod."))
 			})
@@ -450,7 +438,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				GinkgoHelper()
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionFalse))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionFalse))
 				Expect(string(reconciled.Reason)).To(Equal("WorksFailing"))
 			}
 
@@ -623,7 +611,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 				condition := resourceutil.GetCondition(resReq, resourceutil.DeleteWorkflowCompletedCondition)
 				Expect(condition).NotTo(BeNil())
-				Expect(condition.Status).To(Equal(v1.ConditionFalse))
+				Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 				Expect(condition.Reason).To(Equal(resourceutil.DeleteWorkflowSuspendedReason))
 			})
 
@@ -634,7 +622,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionUnknown))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(reconciled.Reason).To(Equal("WorkflowSuspended"))
 			})
 		})
@@ -659,7 +647,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				status := resReq.Object["status"]
 				statusMap := status.(map[string]interface{})
 				conditions := statusMap["conditions"].([]interface{})
-				Expect(conditions).To(HaveLen(2))
+				Expect(conditions).To(HaveLen(5))
 				condition := resourceutil.GetCondition(resReq, resourceutil.DeleteWorkflowCompletedCondition)
 				Expect(string(condition.Status)).To(Equal("False"))
 				Expect(condition.Reason).To(Equal(resourceutil.DeleteWorkflowCompletedFailedReason))
@@ -676,19 +664,130 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 	})
 
+	Describe("deleting a resource when the promise has workflow config namespace specified", func() {
+		configureResource := func() {
+			GinkgoHelper()
+			deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+			deletePipeline.SetName("delete-pipeline")
+			promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+
+			setReconcileConfigureWorkflowToReturnFinished()
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		deleteResource := func() {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+			setReconcileDeleteWorkflowToReturnFinished(resReq)
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		deleteJobNamespace := func() string {
+			GinkgoHelper()
+			Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+			jobNamespace := reconcileDeleteOptsArg.Resources[0].Job.GetNamespace()
+			Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(jobNamespace), "the delete Job is looked up where it runs")
+			return jobNamespace
+		}
+
+		for _, field := range resourcePipelineNamespaceFields {
+			When("it is set via "+field.name, func() {
+				const pipelineNamespace = "pipelines"
+				var ownWork, otherWork *v1alpha1.Work
+
+				pipelineWork := func(name, resourceNamespace string) *v1alpha1.Work {
+					GinkgoHelper()
+					work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+						Name:      name,
+						Namespace: pipelineNamespace,
+						Labels: resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resourceNamespace,
+							"configure", v1alpha1.WorkTypeResource),
+					}}
+					Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+					return work
+				}
+
+				BeforeEach(func() {
+					field.set(promise, pipelineNamespace)
+					configureResource()
+					ownWork = pipelineWork("own-work", resReq.GetNamespace())
+					otherWork = pipelineWork("other-namespace-work", "team-b")
+				})
+
+				When("the request is deleted", func() {
+					BeforeEach(func() {
+						deleteResource()
+					})
+
+					It("runs the delete pipeline in the pipeline namespace", func() {
+						Expect(deleteJobNamespace()).To(Equal(pipelineNamespace))
+					})
+
+					It("deletes only its own Works", func() {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+					})
+				})
+
+				When("the request is labelled as a dry run and then deleted", func() {
+					labelAndDelete := func() {
+						GinkgoHelper()
+						Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+						resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+						Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+						deleteResource()
+					}
+
+					When("the dry-run feature is on", func() {
+						BeforeEach(func() {
+							reconciler.DryRunEnabled = true
+							labelAndDelete()
+						})
+
+						It("runs the delete pipeline in the request namespace, as dry runs do", func() {
+							Expect(deleteJobNamespace()).To(Equal(resReq.GetNamespace()))
+						})
+
+						It("still deletes its live Works from the pipeline namespace, and only its own", func() {
+							Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+							Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(otherWork), otherWork)).To(Succeed())
+						})
+					})
+				})
+			})
+		}
+
+		When("only the Promise pipelineNamespace is set", func() {
+			It("runs the delete pipeline in the request namespace", func() {
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+				configureResource()
+				deleteResource()
+				Expect(deleteJobNamespace()).To(Equal(resReq.GetNamespace()))
+			})
+		})
+	})
+
 	When("the DefaultReconciliationInterval is reached", func() {
 		var request ctrl.Request
 		BeforeEach(func() {
 			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 
 			lastTransitionTime := time.Now().Add(-reconciler.ReconciliationInterval).Add(-time.Hour * 1)
-			setConfigureWorkflowStatus(resReq, v1.ConditionTrue, lastTransitionTime)
+			setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, lastTransitionTime)
 			setWorksSucceeded(resReq)
 			setReconciled(resReq)
 			Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
 
 			request = ctrl.Request{NamespacedName: types.NamespacedName{Name: resReqNameNamespace.Name, Namespace: resReqNameNamespace.Namespace}}
 			result, err := reconciler.Reconcile(ctx, request)
+			Expect(result).To(Equal(ctrl.Result{}))
+			Expect(err).NotTo(HaveOccurred())
+			result, err = reconciler.Reconcile(ctx, request)
 			Expect(result).To(Equal(ctrl.Result{}))
 			Expect(err).NotTo(HaveOccurred())
 		})
@@ -710,7 +809,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 			By("updating the observed generation", func() {
 				observedGeneration := resourceutil.GetObservedGeneration(resReq)
-				setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+				setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 				setReconcileConfigureWorkflowToReturnFinished()
 				// Reconcile until the reconciliation loop reaches observed generation update
 				// first reconcile will return at updating workflow execution phases to 'pending'
@@ -738,12 +837,16 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				result, err = reconciler.Reconcile(ctx, request)
 				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(ctrl.Result{}))
+
+				result, err = reconciler.Reconcile(ctx, request)
+				Expect(err).NotTo(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
 			})
 
 			By("updating the last successful workflow configure time", func() {
 				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
-				Expect(resourceutil.GetCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition).Status).To(Equal(v1.ConditionTrue))
+				Expect(resourceutil.GetCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition).Status).To(Equal(metav1.ConditionTrue))
 			})
 		})
 	})
@@ -757,9 +860,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			if resReq.Object["status"] == nil {
 				resReq.Object["status"] = map[string]interface{}{}
 			}
-			resourceutil.SetCondition(resReq, &clusterv1.Condition{
+			resourceutil.SetCondition(resReq, &metav1.Condition{
 				Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-				Status:             v1.ConditionFalse,
+				Status:             metav1.ConditionFalse,
 				Reason:             resourceutil.ConfigureWorkflowCompletedFailedReason,
 				Message:            "the pipeline failed",
 				LastTransitionTime: metav1.NewTime(lastTransitionTime),
@@ -831,7 +934,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			setReconcileConfigureWorkflowToReturnFinished()
-			setConfigureWorkflowStatus(rr, v1.ConditionTrue)
+			setConfigureWorkflowStatus(rr, metav1.ConditionTrue)
 			result, err := t.reconcileUntilCompletion(reconciler, rr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
@@ -896,9 +999,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				// type already exists, so the prior (recent) transition must be cleared
 				// before a custom, older one can be recorded.
 				removeCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition)
-				resourceutil.SetCondition(resReq, &clusterv1.Condition{
+				resourceutil.SetCondition(resReq, &metav1.Condition{
 					Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-					Status:             v1.ConditionTrue,
+					Status:             metav1.ConditionTrue,
 					Reason:             resourceutil.PipelinesExecutedSuccessfully,
 					Message:            "Pipelines completed",
 					LastTransitionTime: metav1.NewTime(time.Now().Add(-4 * time.Minute)),
@@ -938,6 +1041,434 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 	})
 
+	Describe("resource workflow namespace", func() {
+		configureJobNamespace := func() string {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
+			return reconcileConfigureOptsArg.Resources[0].Job.GetNamespace()
+		}
+
+		It("runs in the request namespace when only the Promise pipelineNamespace is set", func() {
+			promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+			Expect(configureJobNamespace()).To(Equal(resReq.GetNamespace()))
+		})
+
+		It("runs in the resource pipelineNamespace when it is set", func() {
+			promise.Spec.Workflows.Config.PipelineNamespace = "shared-ns"
+			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+			ensureNamespace("resource-ns")
+			Expect(configureJobNamespace()).To(Equal("resource-ns"))
+		})
+
+		It("holds the run and warns when the configured resource pipeline namespace does not exist", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+			reconcileConfigureOptsArg = workflow.Opts{}
+
+			result, err := t.reconcileUntilCompletion(reconciler, resReq, &opts{requeueExpected: true})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("warning that the namespace is missing")
+			Expect(aggregateEvents(eventRecorder.Events)).To(ContainSubstring("Warning PipelineNamespaceMissing"))
+
+			By("not running the workflow in a namespace that does not exist")
+			Expect(reconcileConfigureOptsArg.Resources).To(BeEmpty())
+
+			By("requeuing so the run proceeds once the namespace is created")
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		})
+
+		It("logs the hold at Warn level, visible at warn-level configs but not flooding or backing off", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+
+			core, logs := observer.New(zapcore.InfoLevel)
+			reconciler.Log = zapr.NewLogger(zap.New(core))
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq, &opts{requeueExpected: true})
+			Expect(err).NotTo(HaveOccurred())
+
+			held := logs.FilterMessageSnippet("holding the run").All()
+			Expect(held).NotTo(BeEmpty(), "expected a log line explaining why the run is held")
+			Expect(held[0].Level).To(Equal(zapcore.WarnLevel),
+				"a missing namespace is a recoverable warning: shown at warn-level configs, but below Error so it neither floods nor triggers backoff")
+			Expect(held[0].ContextMap()).To(HaveKeyWithValue("namespace", "kratix-workflows"))
+		})
+
+		It("does not warn on the default path, where resource workflows run in the request namespace", func() {
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(aggregateEvents(eventRecorder.Events)).NotTo(ContainSubstring("PipelineNamespaceMissing"))
+		})
+
+		It("does not warn when the configured resource pipeline namespace exists", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+			Expect(fakeK8sClient.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kratix-workflows"}})).To(Succeed())
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(aggregateEvents(eventRecorder.Events)).NotTo(ContainSubstring("PipelineNamespaceMissing"))
+		})
+
+		It("labels a resource's Works with their request namespace when the platform-wide namespace is set, so same-named requests do not cross-count", func() {
+			v1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+
+			namespace, workLabels := controller.ResourceWorksNamespaceAndLabels(promise, resReq, false)
+			Expect(namespace).To(Equal("kratix-workflows"))
+			Expect(workLabels).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, resReq.GetNamespace()))
+		})
+	})
+
+	Describe("stale dry-run Works", func() {
+		dryRunWork := func(name, namespace string, extraLabels map[string]string) *v1alpha1.Work {
+			GinkgoHelper()
+			workLabels := map[string]string{
+				v1alpha1.PromiseNameLabel:  promise.GetName(),
+				v1alpha1.ResourceNameLabel: resReq.GetName(),
+				v1alpha1.WorkTypeLabel:     v1alpha1.WorkTypeResource,
+				v1alpha1.DryRunLabel:       "true",
+			}
+			for key, value := range extraLabels {
+				workLabels[key] = value
+			}
+			work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: workLabels}}
+			Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+			return work
+		}
+
+		reconcileResource := func() {
+			GinkgoHelper()
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		BeforeEach(func() {
+			reconciler.DryRunEnabled = true
+		})
+
+		It("removes the dry-run Works of a request that is no longer a dry run", func() {
+			work := dryRunWork("dry-run-work", resReq.GetNamespace(), nil)
+
+			reconcileResource()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+		})
+
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its live resource workflows in a pipeline namespace via "+field.name, func() {
+				BeforeEach(func() {
+					field.set(promise, "team-a")
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+					createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+				})
+
+				It("removes the request's dry-run Works from the request namespace, where dry runs write them", func() {
+					work := dryRunWork("dry-run-work", resReq.GetNamespace(), nil)
+
+					reconcileResource()
+
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+				})
+			})
+		}
+
+		When("the promise runs its dry-run resource workflows in a dry-run pipeline namespace", func() {
+			const dryRunNamespace = "dry-runs"
+
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "team-a"
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRunNamespace}
+				ensureNamespace("team-a")
+				ensureNamespace(dryRunNamespace)
+				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+			})
+
+			It("removes the request's dry-run Works from the dry-run pipeline namespace", func() {
+				work := dryRunWork("dry-run-work", dryRunNamespace,
+					map[string]string{v1alpha1.ResourceNamespaceLabel: resReq.GetNamespace()})
+
+				reconcileResource()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+			})
+
+			It("keeps the dry-run Works of a same-named request in another namespace", func() {
+				work := dryRunWork("other-namespace-dry-run-work", dryRunNamespace,
+					map[string]string{v1alpha1.ResourceNamespaceLabel: "team-b"})
+
+				reconcileResource()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(Succeed())
+			})
+		})
+
+		When("only the Promise workflows run in a pipeline namespace", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "team-a"}
+				Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+			})
+
+			It("removes the request's dry-run Works from the request namespace", func() {
+				work := dryRunWork("dry-run-work", resReq.GetNamespace(), nil)
+
+				reconcileResource()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(work), work)).To(MatchError(ContainSubstring("not found")))
+			})
+		})
+	})
+
+	Describe("dry-run summary", func() {
+		createDiffWork := func(namespace string, workLabels map[string]string) {
+			GinkgoHelper()
+			diff, err := compression.CompressContent([]byte("**1 added**\n"))
+			Expect(err).NotTo(HaveOccurred())
+			workLabels[v1alpha1.DryRunLabel] = "true"
+			Expect(fakeK8sClient.Create(ctx, &v1alpha1.Work{
+				ObjectMeta: metav1.ObjectMeta{Name: "dry-run-work", Namespace: namespace, Labels: workLabels},
+				Spec: v1alpha1.WorkSpec{WorkloadGroups: []v1alpha1.WorkloadGroup{{
+					Workloads: []v1alpha1.Workload{{Filepath: "kratix-diff.md", Content: string(diff)}},
+				}}},
+			})).To(Succeed())
+		}
+
+		expectSummaryWithDiff := func() {
+			GinkgoHelper()
+			Expect(controller.EnsureDryRunSummary(ctx, reconciler, resReq, promise)).To(Succeed())
+
+			summaryWork := &v1alpha1.Work{}
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKey{
+				Name:      objectutil.GenerateDeterministicObjectName(promise.GetName() + "-" + resReq.GetName() + "-dry-run-summary"),
+				Namespace: resReq.GetNamespace(),
+			}, summaryWork)).To(Succeed())
+			summary, err := compression.DecompressContent(
+				[]byte(summaryWork.Spec.WorkloadGroups[0].Workloads[0].Content))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(summary)).To(ContainSubstring("**1 added**"))
+		}
+
+		for _, field := range resourcePipelineNamespaceFields {
+			When("the promise runs its live resource workflows in a pipeline namespace via "+field.name, func() {
+				It("collects the diffs from the dry-run Works in the request namespace", func() {
+					field.set(promise, "pipelines")
+					createDiffWork(resReq.GetNamespace(), resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), "",
+						"configure", v1alpha1.WorkTypeResource))
+
+					expectSummaryWithDiff()
+				})
+			})
+		}
+
+		When("the promise runs its dry-run resource workflows in a dry-run pipeline namespace", func() {
+			It("collects the diffs from the dry-run Works in the dry-run pipeline namespace", func() {
+				const dryRunNamespace = "dry-runs"
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: dryRunNamespace}
+				createDiffWork(dryRunNamespace, resourceutil.GetWorkLabels(promise.GetName(), resReq.GetName(), resReq.GetNamespace(),
+					"configure", v1alpha1.WorkTypeResource))
+
+				expectSummaryWithDiff()
+			})
+		})
+	})
+
+	Describe("dry-run requests", func() {
+		const dryRunNamespace = "dry-runs"
+
+		setDryRunPipelineNamespace := func(namespace string) {
+			promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: namespace}
+			ensureNamespace(namespace)
+		}
+
+		updatePromise := func() {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+		}
+
+		BeforeEach(func() {
+			reconciler.DryRunEnabled = true
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+		})
+
+		Describe("the configure pipeline", func() {
+			configureJobNamespace := func() string {
+				GinkgoHelper()
+				updatePromise()
+				_, err := t.reconcileUntilCompletion(reconciler, resReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(reconcileConfigureOptsArg.Resources).NotTo(BeEmpty())
+				jobNamespace := reconcileConfigureOptsArg.Resources[0].Job.GetNamespace()
+				Expect(reconcileConfigureOptsArg.Namespace()).To(Equal(jobNamespace), "the configure Job is looked up where it runs")
+				return jobNamespace
+			}
+
+			It("runs in the dry-run pipeline namespace when it is set", func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				setDryRunPipelineNamespace(dryRunNamespace)
+				Expect(configureJobNamespace()).To(Equal(dryRunNamespace))
+			})
+
+			It("tells every container it is a dry run", func() {
+				configureJobNamespace()
+				Expect(jobContainers(reconcileConfigureOptsArg.Resources[0].Job)).To(HaveEach(HaveField("Env",
+					ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
+			})
+
+			for _, field := range resourcePipelineNamespaceFields {
+				It("runs in the request namespace when only "+field.name+" is set", func() {
+					field.set(promise, "pipelines")
+					Expect(configureJobNamespace()).To(Equal(resReq.GetNamespace()))
+				})
+			}
+		})
+
+		When("the promise sets a dry-run pipeline namespace", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "pipelines"
+				setDryRunPipelineNamespace(dryRunNamespace)
+			})
+
+			createWork := func(name, resourceNamespace, readyMessage string) *v1alpha1.Work {
+				GinkgoHelper()
+				work := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: dryRunNamespace,
+					Labels: map[string]string{
+						v1alpha1.PromiseNameLabel:       promise.GetName(),
+						v1alpha1.ResourceNameLabel:      resReq.GetName(),
+						v1alpha1.WorkTypeLabel:          v1alpha1.WorkTypeResource,
+						v1alpha1.ResourceNamespaceLabel: resourceNamespace,
+						v1alpha1.PipelineNameLabel:      "configure",
+						v1alpha1.DryRunLabel:            "true",
+					},
+				}}
+				Expect(fakeK8sClient.Create(ctx, work)).To(Succeed())
+				work.Status.Conditions = []metav1.Condition{{
+					Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: readyMessage, LastTransitionTime: metav1.Now(),
+				}}
+				Expect(fakeK8sClient.Status().Update(ctx, work)).To(Succeed())
+				return work
+			}
+
+			worksSucceeded := func() *metav1.Condition {
+				GinkgoHelper()
+				setReconcileConfigureWorkflowToReturnFinished()
+				_, err := t.reconcileUntilCompletion(reconciler, resReq)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+				condition := resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition)
+				Expect(condition).NotTo(BeNil())
+				return condition
+			}
+
+			It("reports the status of its Works in the dry-run pipeline namespace", func() {
+				updatePromise()
+				createWork("dry-run-work", resReq.GetNamespace(), "Pending")
+
+				condition := worksSucceeded()
+				Expect(condition.Reason).To(Equal("WorksPending"))
+				Expect(condition.Message).To(ContainSubstring("dry-run-work"))
+			})
+
+			It("ignores the Works of a same-named request in another namespace", func() {
+				updatePromise()
+				createWork("other-namespace-work", "team-b", "Pending")
+
+				Expect(worksSucceeded().Message).NotTo(ContainSubstring("other-namespace-work"))
+			})
+
+			When("the request is deleted", func() {
+				var ownWork *v1alpha1.Work
+
+				BeforeEach(func() {
+					deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+					deletePipeline.SetName("delete-pipeline")
+					promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
+					updatePromise()
+
+					setReconcileConfigureWorkflowToReturnFinished()
+					_, err := t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+					ownWork = createWork("dry-run-work", resReq.GetNamespace(), "Ready")
+
+					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+					setReconcileDeleteWorkflowToReturnFinished(resReq)
+					_, err = t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+				})
+
+				It("runs the delete pipeline as a dry run in the dry-run pipeline namespace", func() {
+					Expect(reconcileDeleteOptsArg.Resources).NotTo(BeEmpty())
+					job := reconcileDeleteOptsArg.Resources[0].Job
+					Expect(job.GetNamespace()).To(Equal(dryRunNamespace))
+					Expect(reconcileDeleteOptsArg.Namespace()).To(Equal(dryRunNamespace), "the delete Job is looked up where it runs")
+					Expect(jobContainers(job)).To(HaveEach(HaveField("Env",
+						ContainElement(v1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}))))
+				})
+
+				It("removes its Works from the dry-run pipeline namespace", func() {
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(ownWork), ownWork)).To(MatchError(ContainSubstring("not found")))
+				})
+			})
+		})
+	})
+
+	Describe("requests labelled as a dry run while the dry-run feature is off", func() {
+		BeforeEach(func() {
+			deletePipeline := promise.Spec.Workflows.Resource.Configure[0].DeepCopy()
+			deletePipeline.SetName("delete-pipeline")
+			promise.Spec.Workflows.Resource.Delete = []unstructured.Unstructured{*deletePipeline}
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetLabels(labels.Merge(resReq.GetLabels(), labels.Set{v1alpha1.DryRunLabel: "true"}))
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+			// The fake client stores an unset status as null, which conditions cannot be set on.
+			resReq.Object["status"] = map[string]any{}
+			Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
+
+			reconcileConfigureOptsArg = workflow.Opts{}
+			reconcileDeleteOptsArg = workflow.Opts{}
+		})
+
+		It("runs no pipeline and marks the request as paused", func() {
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconcileConfigureOptsArg.Resources).To(BeEmpty())
+			verifyPauseReconciliationStatus(resReq, resReqNameNamespace)
+			Expect(eventRecorder.Events).To(Receive(ContainSubstring("the dryRun feature flag is off")))
+		})
+
+		It("runs no delete pipeline and keeps its finalizers when it is deleted", func() {
+			finalizers := []string{"kratix.io/work-cleanup", "kratix.io/workflows-cleanup", "kratix.io/delete-workflows", "kratix.io/resource-binding-cleanup"}
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			resReq.SetFinalizers(finalizers)
+			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+			Expect(fakeK8sClient.Delete(ctx, resReq)).To(Succeed())
+
+			_, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconcileDeleteOptsArg.Resources).To(BeEmpty())
+			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+			Expect(resReq.GetFinalizers()).To(ConsistOf(finalizers))
+		})
+	})
+
 	Describe("Resource Request Status", func() {
 		BeforeEach(func() {
 			result, err := t.reconcileUntilCompletion(reconciler, resReq)
@@ -950,7 +1481,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		Describe("lastSuccessfulConfigureWorkflowTime", func() {
 			When("it's empty", func() {
 				It("remains empty when the workflow fails", func() {
-					setConfigureWorkflowStatus(resReq, v1.ConditionFalse)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionFalse)
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -963,7 +1494,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				It("is set to the time the workflow finished with the right reason", func() {
 					lastTransitionTime := time.Now().Add(-time.Minute)
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue, lastTransitionTime)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, lastTransitionTime)
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -978,7 +1509,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			When("it is set to a time", func() {
 				BeforeEach(func() {
 					lastTransitionTime := time.Now().Add(-time.Hour)
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue, lastTransitionTime)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, lastTransitionTime)
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -990,7 +1521,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					before := resourceutil.GetKratixWorkflowsStatus(resReq, "lastSuccessfulConfigureWorkflowTime")
 					Expect(before).NotTo(BeEmpty())
 
-					setConfigureWorkflowStatus(resReq, v1.ConditionFalse, time.Now())
+					setConfigureWorkflowStatus(resReq, metav1.ConditionFalse, time.Now())
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -1005,9 +1536,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				It("remains the same when the condition is True but not for the right Reason", func() {
 					before := resourceutil.GetKratixWorkflowsStatus(resReq, "lastSuccessfulConfigureWorkflowTime")
 					Expect(before).NotTo(BeEmpty())
-					resourceutil.SetCondition(resReq, &clusterv1.Condition{
+					resourceutil.SetCondition(resReq, &metav1.Condition{
 						Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-						Status:             v1.ConditionTrue,
+						Status:             metav1.ConditionTrue,
 						Reason:             "SomeOtherReason",
 						Message:            fmt.Sprintf("some-reason-%s", time.Now().Format(time.RFC3339)),
 						LastTransitionTime: metav1.NewTime(time.Now()),
@@ -1029,7 +1560,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					Expect(before).NotTo(BeEmpty())
 
 					expectedAfter := time.Now()
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue, expectedAfter)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, expectedAfter)
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -1111,7 +1642,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(fakeK8sClient.Status().Update(ctx, work)).To(Succeed())
 			}
 
-			reconcileAndGetCondition := func(conditionType clusterv1.ConditionType) *clusterv1.Condition {
+			reconcileAndGetCondition := func(conditionType string) *metav1.Condition {
 				GinkgoHelper()
 				_, err := t.reconcileUntilCompletion(reconciler, resReq)
 				Expect(err).NotTo(HaveOccurred())
@@ -1138,7 +1669,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("a WorkPlacement's delivery was rejected", func() {
 					It("includes the rejection text", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Failing")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsRejectedReason,
 							`Rejected in https://github.com/org/repo/pull/7: "not this week"`)
@@ -1150,7 +1681,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					})
 
 					It("sends no new WorksFailing event when only the delivery text changes", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Failing")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsRejectedReason,
 							"Rejected in https://github.com/org/repo/pull/7 with no comment")
@@ -1169,7 +1700,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("a WorkPlacement failed to write for another reason", func() {
 					It("names the Work but does not copy the write error", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Failing")
 						createPlacement("test-prod", "prod", "WorkloadsFailedWrite", "authentication required")
 
@@ -1225,7 +1756,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				})
 
 				It("relists the pending works when a different work becomes pending", func() {
-					setWorksSucceededCondition(resReq, v1.ConditionUnknown, "WorksPending",
+					setWorksSucceededCondition(resReq, metav1.ConditionUnknown, "WorksPending",
 						"Some works associated with this resource are not ready: [an-older-work]")
 					work.Status = v1alpha1.WorkStatus{
 						Conditions: []metav1.Condition{
@@ -1392,7 +1923,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("a WorkPlacement's delivery was rejected", func() {
 					It("shows the rejection text", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Failing")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsRejectedReason,
 							"Rejected in https://github.com/org/repo/pull/7 with no comment")
@@ -1417,7 +1948,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("a misplaced Work's WorkPlacement is waiting for its delivery", func() {
 					BeforeEach(func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Misplaced")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason, "Waiting for approval: url")
 					})
@@ -1439,7 +1970,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("one Work failed to write and another Work waits for its delivery", func() {
 					It("shows Failing", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Misplaced")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason, "Waiting for approval: url")
 						createOtherWork("test-broken", "Failing", v1alpha1.WorkplacementsFailingReason, v1alpha1.WorkPlacementWriteStatus{
@@ -1455,7 +1986,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("a failing Work has no write state and another Work waits for its delivery", func() {
 					It("shows the delivery text", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Misplaced")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason, "Waiting for approval: url")
 						createOtherWork("test-older", "Failing", "")
@@ -1468,7 +1999,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("one Work was rejected and another Work waits for its delivery", func() {
 					It("shows the rejection", func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						createWorkWithReadyMessage("Failing")
 						createPlacement("test-prod", "prod", v1alpha1.WorkloadsRejectedReason, "Rejected with no comment")
 						createOtherWork("test-a", "Misplaced", "", awaiting("test-a-dev", "dev", "Waiting for approval: a"))
@@ -1505,7 +2036,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("workflows and works are all passing", func() {
 					BeforeEach(func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						setReconcileConfigureWorkflowToReturnFinished()
 						work.Status = v1alpha1.WorkStatus{
 							Conditions: []metav1.Condition{
@@ -1535,7 +2066,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("there are failed workflows", func() {
 					BeforeEach(func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionFalse)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionFalse)
 						work.Status = v1alpha1.WorkStatus{
 							Conditions: []metav1.Condition{
 								{
@@ -1564,7 +2095,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("there are failed works", func() {
 					BeforeEach(func() {
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 					})
 
 					It("sets Reconciled to false with message failing", func() {
@@ -1661,8 +2192,8 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("the workflow finishes while the works are still pending", func() {
 					BeforeEach(func() {
-						setReconciledCondition(resReq, v1.ConditionUnknown, "WorkflowPending", "Pending")
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setReconciledCondition(resReq, metav1.ConditionUnknown, "WorkflowPending", "Pending")
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						setReconcileConfigureWorkflowToReturnFinished()
 						work.Status = v1alpha1.WorkStatus{
 							Conditions: []metav1.Condition{
@@ -1691,9 +2222,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				When("the works fail after the workflow has already failed", func() {
 					BeforeEach(func() {
-						setReconciledCondition(resReq, v1.ConditionFalse,
+						setReconciledCondition(resReq, metav1.ConditionFalse,
 							resourceutil.ConfigureWorkflowCompletedFailedReason, "Failing")
-						setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+						setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 						setReconcileConfigureWorkflowToReturnFinished()
 						work.Status = v1alpha1.WorkStatus{
 							Conditions: []metav1.Condition{
@@ -1720,10 +2251,87 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					})
 				})
 			})
+
+			for _, field := range resourcePipelineNamespaceFields {
+				When("the promise runs its resource workflows in a pipeline namespace via "+field.name, func() {
+					const pipelineNamespace = "team-a"
+
+					BeforeEach(func() {
+						field.set(promise, pipelineNamespace)
+						Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+						createPromiseRevision(fakeK8sClient, promise, "v1.1.0")
+
+						work.Namespace = pipelineNamespace
+						work.Labels[v1alpha1.ResourceNamespaceLabel] = resReq.GetNamespace()
+					})
+
+					createPendingWork := func(name, namespace string, labels map[string]string) {
+						GinkgoHelper()
+						pending := &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}}
+						Expect(fakeK8sClient.Create(ctx, pending)).To(Succeed())
+						pending.Status.Conditions = []metav1.Condition{{
+							Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: "Pending", LastTransitionTime: metav1.Now(),
+						}}
+						Expect(fakeK8sClient.Status().Update(ctx, pending)).To(Succeed())
+					}
+
+					It("says the request is pending while its Work is pending", func() {
+						createWorkWithReadyMessage("Pending")
+
+						worksSucceeded := reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
+						Expect(string(worksSucceeded.Status)).To(Equal("Unknown"))
+						Expect(worksSucceeded.Reason).To(Equal("WorksPending"))
+						reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
+						Expect(reconciled).NotTo(BeNil())
+						Expect(string(reconciled.Status)).NotTo(Equal("True"))
+					})
+
+					It("says the request is waiting for approval while a pull request is open", func() {
+						createWorkWithReadyMessage("Pending")
+						createPlacement("test-prod", "prod", v1alpha1.WorkloadsAwaitingDeliveryReason,
+							"Waiting for approval: https://github.com/org/repo/pull/7")
+
+						reconcileAndGetCondition(resourceutil.WorksSucceededCondition)
+						reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
+						Expect(reconciled).NotTo(BeNil())
+						Expect(string(reconciled.Reason)).To(Equal("WorksAwaitingDelivery"))
+						Expect(reconciled.Message).To(ContainSubstring("https://github.com/org/repo/pull/7"))
+					})
+
+					It("says the Works succeeded once its Work is ready", func() {
+						createWorkWithReadyMessage("Ready")
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
+
+					It("ignores a pending Work of a same-named request in another namespace", func() {
+						createWorkWithReadyMessage("Ready")
+						createPendingWork("other-namespace-work", pipelineNamespace, map[string]string{
+							v1alpha1.PromiseNameLabel:       promise.GetName(),
+							v1alpha1.ResourceNameLabel:      resReq.GetName(),
+							v1alpha1.WorkTypeLabel:          v1alpha1.WorkTypeResource,
+							v1alpha1.ResourceNamespaceLabel: "team-b",
+						})
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
+
+					It("ignores a Work left in the request's own namespace", func() {
+						createWorkWithReadyMessage("Ready")
+						createPendingWork("orphaned-work", resReq.GetNamespace(), map[string]string{
+							v1alpha1.PromiseNameLabel:  promise.GetName(),
+							v1alpha1.ResourceNameLabel: resReq.GetName(),
+							v1alpha1.WorkTypeLabel:     v1alpha1.WorkTypeResource,
+						})
+
+						Expect(string(reconcileAndGetCondition(resourceutil.WorksSucceededCondition).Status)).To(Equal("True"))
+					})
+				})
+			}
 		})
 
 		Describe("HealthChecksSucceeded", func() {
-			healthCondition := func() *clusterv1.Condition {
+			healthCondition := func() *metav1.Condition {
 				GinkgoHelper()
 				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 				return resourceutil.GetCondition(resReq, resourceutil.HealthChecksSucceededCondition)
@@ -1812,6 +2420,42 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					worksSucceeded := resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition)
 					Expect(worksSucceeded).NotTo(BeNil())
 					Expect(string(worksSucceeded.Status)).To(Equal("True"))
+				})
+			})
+
+			Describe("the Work watch", func() {
+				resourceWork := func(promiseName string, labels map[string]string) *v1alpha1.Work {
+					workLabels := map[string]string{
+						v1alpha1.PromiseNameLabel:  promiseName,
+						v1alpha1.ResourceNameLabel: "my-rr",
+					}
+					for key, value := range labels {
+						workLabels[key] = value
+					}
+					return &v1alpha1.Work{ObjectMeta: metav1.ObjectMeta{Name: "work-x", Namespace: "team-a", Labels: workLabels}}
+				}
+
+				requestsFor := func(work *v1alpha1.Work) []reconcile.Request {
+					return controller.WorkToResourceRequest(promise.GetName())(ctx, work)
+				}
+
+				It("maps a Work of the promise's resource to that resource in the Work's namespace", func() {
+					Expect(requestsFor(resourceWork(promise.GetName(), nil))).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "my-rr"}}))
+				})
+
+				It("maps a Work in a pipeline namespace to the resource namespace it records", func() {
+					work := resourceWork(promise.GetName(), map[string]string{v1alpha1.ResourceNamespaceLabel: "default"})
+					Expect(requestsFor(work)).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "my-rr"}}))
+				})
+
+				It("ignores Works of other promises, promise-level Works and dry-run summary Works", func() {
+					Expect(requestsFor(resourceWork("another-promise", nil))).To(BeEmpty())
+
+					promiseLevel := resourceWork(promise.GetName(), nil)
+					delete(promiseLevel.Labels, v1alpha1.ResourceNameLabel)
+					Expect(requestsFor(promiseLevel)).To(BeEmpty())
+
+					Expect(requestsFor(resourceWork(promise.GetName(), map[string]string{v1alpha1.DryRunSummaryLabel: "true"}))).To(BeEmpty())
 				})
 			})
 
@@ -2016,7 +2660,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 						"workflowsFailed", int64(1),
 					)
 					Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 
 					_, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
@@ -2213,6 +2857,8 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
 			Expect(err).NotTo(HaveOccurred())
+			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
+			Expect(err).NotTo(HaveOccurred())
 
 			Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 			workflows, _, err := unstructured.NestedSlice(resReq.Object, "status", "kratix", "workflows", "configure", "pipelines")
@@ -2237,7 +2883,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionUnknown))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(reconciled.Reason).To(Equal("WorkflowSuspended"))
 				Expect(reconciled.Message).To(Equal("Suspended"))
 			})
@@ -2250,7 +2896,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 		})
 
 		It("resumes the suspended workflow when the reconciliation interval elapses", func() {
-			setConfigureWorkflowStatus(resReq, v1.ConditionTrue, time.Now().Add(-reconciler.ReconciliationInterval).Add(-time.Minute))
+			setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, time.Now().Add(-reconciler.ReconciliationInterval).Add(-time.Minute))
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
 			Expect(err).NotTo(HaveOccurred())
@@ -2296,6 +2942,8 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			resReq.SetGeneration(2)
 			Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
 
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
+			Expect(err).NotTo(HaveOccurred())
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(ctrl.Result{}))
@@ -2321,6 +2969,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			})
 
 			It("clears the suspended label, sets workflow restart label, and updates condition to pending", func() {
+				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
+				Expect(err).NotTo(HaveOccurred())
+
 				result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: resReqNameNamespace})
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result).To(Equal(ctrl.Result{}))
@@ -2336,7 +2987,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				By("updating the reconciled condition to pending")
 				reconciled := resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)
 				Expect(reconciled).NotTo(BeNil())
-				Expect(reconciled.Status).To(Equal(v1.ConditionUnknown))
+				Expect(reconciled.Status).To(Equal(metav1.ConditionUnknown))
 				Expect(reconciled.Reason).To(Equal("Unpaused"))
 			})
 		})
@@ -2669,6 +3320,18 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					Expect(binding.Spec.Version).To(Equal(promiseVersion))
 				})
 
+				It("restores Status.LastAppliedVersion from the resource status promiseVersion", func() {
+					resourceutil.SetStatus(resReq, l, "resourceBindingVersion", "latest")
+					Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
+
+					result, err := t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(Equal(ctrl.Result{}))
+
+					binding := getResourceBinding(promise.GetName(), resReqNameNamespace)
+					Expect(binding.Status.LastAppliedVersion).To(Equal(promiseVersion))
+				})
+
 				When("ResourceBindingPinned is true", func() {
 					BeforeEach(func() {
 						reconciler.ResourceBindingPinned = true
@@ -2895,7 +3558,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			When("the resource binding Status.LastAppliedVersion does not yet reflect the current promise version", func() {
 				It("updates Status.LastAppliedVersion without setting UpgradeSucceeded on a fresh deployment", func() {
 					setReconcileConfigureWorkflowToReturnFinished()
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 					_, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
 
@@ -2923,7 +3586,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				It("sets UpgradeSucceeded=True when the configure workflow succeeds", func() {
 					setReconcileConfigureWorkflowToReturnFinished()
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 					_, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
 
@@ -2997,7 +3660,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				It("updates Status.LastAppliedVersion without setting UpgradeSucceeded on a fresh deployment", func() {
 					setReconcileConfigureWorkflowToReturnFinished()
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 					_, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
 
@@ -3068,7 +3731,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					Expect(fakeK8sClient.Status().Update(ctx, binding)).To(Succeed())
 
 					setReconcileConfigureWorkflowToReturnFinished()
-					setConfigureWorkflowStatus(resReq, v1.ConditionTrue)
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue)
 					_, err = t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
 
@@ -3177,11 +3840,11 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 					Expect(resourceutil.GetCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition)).NotTo(BeNil())
-					Expect(resourceutil.GetCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition).Status).To(Equal(v1.ConditionTrue))
+					Expect(resourceutil.GetCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition).Status).To(Equal(metav1.ConditionTrue))
 					Expect(resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition)).NotTo(BeNil())
-					Expect(resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition).Status).To(Equal(v1.ConditionTrue))
+					Expect(resourceutil.GetCondition(resReq, resourceutil.WorksSucceededCondition).Status).To(Equal(metav1.ConditionTrue))
 					Expect(resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition)).NotTo(BeNil())
-					Expect(resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition).Status).To(Equal(v1.ConditionTrue))
+					Expect(resourceutil.GetCondition(resReq, resourceutil.ReconciledCondition).Status).To(Equal(metav1.ConditionTrue))
 				})
 
 				It("recovers from Promise unavailability and clears the stale Pending message", func() {
@@ -3194,9 +3857,9 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 					for _, c := range []string{"PromiseAvailable", "Reconciled", "WorksSucceeded"} {
-						cond := resourceutil.GetCondition(resReq, clusterv1.ConditionType(c))
+						cond := resourceutil.GetCondition(resReq, c)
 						Expect(cond).NotTo(BeNil(), c)
-						Expect(cond.Status).To(Equal(v1.ConditionTrue), c)
+						Expect(cond.Status).To(Equal(metav1.ConditionTrue), c)
 					}
 					Expect(resourceutil.GetStatus(resReq, "message")).NotTo(Equal("Pending"))
 				})
@@ -3427,7 +4090,7 @@ func createResourceBinding(client client.Client, promise *v1alpha1.Promise, rr *
 // removeCondition deletes conditionType from rr's status.conditions, so a subsequent
 // SetCondition call records a custom LastTransitionTime instead of preserving the
 // removed condition's.
-func removeCondition(rr *unstructured.Unstructured, conditionType clusterv1.ConditionType) {
+func removeCondition(rr *unstructured.Unstructured, conditionType string) {
 	GinkgoHelper()
 	conditions, found, err := unstructured.NestedSlice(rr.Object, "status", "conditions")
 	Expect(err).NotTo(HaveOccurred())
@@ -3437,7 +4100,7 @@ func removeCondition(rr *unstructured.Unstructured, conditionType clusterv1.Cond
 
 	filtered := make([]interface{}, 0, len(conditions))
 	for _, c := range conditions {
-		if m, ok := c.(map[string]interface{}); ok && m["type"] == string(conditionType) {
+		if m, ok := c.(map[string]interface{}); ok && m["type"] == conditionType {
 			continue
 		}
 		filtered = append(filtered, c)
@@ -3445,7 +4108,7 @@ func removeCondition(rr *unstructured.Unstructured, conditionType clusterv1.Cond
 	Expect(unstructured.SetNestedSlice(rr.Object, filtered, "status", "conditions")).To(Succeed())
 }
 
-func setConfigureWorkflowStatus(resReq *unstructured.Unstructured, status v1.ConditionStatus, lastTransitionTime ...time.Time) {
+func setConfigureWorkflowStatus(resReq *unstructured.Unstructured, status metav1.ConditionStatus, lastTransitionTime ...time.Time) {
 	var t time.Time
 	if len(lastTransitionTime) > 0 {
 		t = lastTransitionTime[0]
@@ -3456,7 +4119,7 @@ func setConfigureWorkflowStatus(resReq *unstructured.Unstructured, status v1.Con
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:               resourceutil.ConfigureWorkflowCompletedCondition,
 		Status:             status,
 		Reason:             resourceutil.PipelinesExecutedSuccessfully,
@@ -3466,21 +4129,21 @@ func setConfigureWorkflowStatus(resReq *unstructured.Unstructured, status v1.Con
 	Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
 }
 
-func setReconciledCondition(resReq *unstructured.Unstructured, status v1.ConditionStatus, reason, message string) {
+func setReconciledCondition(resReq *unstructured.Unstructured, status metav1.ConditionStatus, reason, message string) {
 	setConditionOnResourceRequest(resReq, resourceutil.ReconciledCondition, status, reason, message)
 }
 
-func setWorksSucceededCondition(resReq *unstructured.Unstructured, status v1.ConditionStatus, reason, message string) {
+func setWorksSucceededCondition(resReq *unstructured.Unstructured, status metav1.ConditionStatus, reason, message string) {
 	setConditionOnResourceRequest(resReq, resourceutil.WorksSucceededCondition, status, reason, message)
 }
 
-func setConditionOnResourceRequest(resReq *unstructured.Unstructured, conditionType clusterv1.ConditionType,
-	status v1.ConditionStatus, reason, message string,
+func setConditionOnResourceRequest(resReq *unstructured.Unstructured, conditionType string,
+	status metav1.ConditionStatus, reason, message string,
 ) {
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:               conditionType,
 		Status:             status,
 		Reason:             reason,
@@ -3494,9 +4157,9 @@ func setConfigureWorkflowAsRunning(resReq *unstructured.Unstructured) {
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Pipelines are still in progress",
 		Reason:             resourceutil.PipelinesInProgressReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -3508,9 +4171,9 @@ func setConfigureWorkflowAsWaitingForPipelineOutput(resReq *unstructured.Unstruc
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Waiting for the output of pipeline \"first\" to be written to its Destinations",
 		Reason:             resourceutil.WaitingForPipelineOutputReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -3522,9 +4185,9 @@ func setConfigureWorkflowAsFailed(resReq *unstructured.Unstructured, pipeline st
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:               resourceutil.ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Reason:             resourceutil.ConfigureWorkflowCompletedFailedReason,
 		Message:            fmt.Sprintf("A Configure Pipeline has failed: %s", pipeline),
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -3536,9 +4199,9 @@ func setWorksSucceeded(resReq *unstructured.Unstructured) {
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:   "WorksSucceeded",
-		Status: v1.ConditionTrue,
+		Status: metav1.ConditionTrue,
 		Reason: "WorksSucceeded",
 	})
 	Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
@@ -3548,9 +4211,9 @@ func setReconciled(resReq *unstructured.Unstructured) {
 	if resReq.Object["status"] == nil {
 		resReq.Object["status"] = map[string]interface{}{}
 	}
-	resourceutil.SetCondition(resReq, &clusterv1.Condition{
+	resourceutil.SetCondition(resReq, &metav1.Condition{
 		Type:    "Reconciled",
-		Status:  v1.ConditionTrue,
+		Status:  metav1.ConditionTrue,
 		Reason:  "Reconciled",
 		Message: "Reconciled",
 	})
@@ -3604,4 +4267,30 @@ func getResourceBinding(promiseName string, resource types.NamespacedName) *v1al
 	bindingList := listBindings(promiseName, resource)
 	Expect(bindingList.Items).To(HaveLen(1), "found multiple resource bindings, expecting one")
 	return &bindingList.Items[0]
+}
+
+func jobContainers(job *batchv1.Job) []v1.Container {
+	podSpec := job.Spec.Template.Spec
+	return append(append([]v1.Container{}, podSpec.InitContainers...), podSpec.Containers...)
+}
+
+func newResourceRequestReconciler(eventRecorder *events.FakeRecorder) *controller.DynamicResourceRequestController {
+	GinkgoHelper()
+	rrGVK, rrCRD, err := promise.GetAPI()
+	Expect(err).ToNot(HaveOccurred())
+
+	return &controller.DynamicResourceRequestController{
+		CanCreateResources:     ptr.True(),
+		Client:                 fakeK8sClient,
+		APIReader:              fakeK8sClient,
+		Scheme:                 scheme.Scheme,
+		GVK:                    rrGVK,
+		CRD:                    rrCRD,
+		PromiseIdentifier:      promise.GetName(),
+		Log:                    l,
+		UID:                    "1234abcd",
+		ReconciliationInterval: controller.DefaultReconciliationInterval,
+		ReconcileAfterFailure:  true,
+		EventRecorder:          eventRecorder,
+	}
 }

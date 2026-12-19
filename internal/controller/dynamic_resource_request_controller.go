@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -34,18 +33,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/go-logr/logr"
-	"github.com/syntasso/kratix/api/v1alpha1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/lib/compression"
+	"github.com/syntasso/kratix/lib/dryrun"
 	"github.com/syntasso/kratix/lib/hash"
+	"github.com/syntasso/kratix/lib/kstatus"
 	"github.com/syntasso/kratix/lib/objectutil"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/workflow"
 
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
-
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -61,8 +60,9 @@ import (
 )
 
 const (
-	workFinalizer                     = v1alpha1.KratixPrefix + "work-cleanup"
-	resourceBindingFinalizer          = v1alpha1.KratixPrefix + "resource-binding-cleanup"
+	workFinalizer                     = platformv1alpha1.KratixPrefix + "work-cleanup"
+	stepsCleanupFinalizer             = platformv1alpha1.KratixPrefix + "steps-cleanup"
+	resourceBindingFinalizer          = platformv1alpha1.KratixPrefix + "resource-binding-cleanup"
 	resourcePromiseVersionStatus      = "promiseVersion"
 	resourceBindingVersionStatus      = "resourceBindingVersion"
 	promiseRevisionLookupFailedReason = "FailedPromiseRevisionLookup"
@@ -94,6 +94,7 @@ type DynamicResourceRequestController struct {
 }
 
 //+kubebuilder:rbac:groups="batch",resources=jobs,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 
 // Reconcile reconciles a Dynamically Generated Resource object.
 func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
@@ -120,7 +121,7 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	rr := &unstructured.Unstructured{}
 	rr.SetGroupVersionKind(*r.GVK)
 
-	promise := &v1alpha1.Promise{}
+	promise := &platformv1alpha1.Promise{}
 	if err := r.Client.Get(ctx, types.NamespacedName{Name: r.PromiseIdentifier}, promise); err != nil {
 		logging.Error(baseLogger, err, "failed to get promise")
 		return ctrl.Result{}, err
@@ -152,12 +153,19 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
+	if updated, err := r.updateV1Conditions(ctx, logger, promise, rr); updated || err != nil {
+		if apierrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
+		return ctrl.Result{}, err
+	}
+
 	if paused, err := r.reconcileIfPaused(ctx, promise, rr, logger); paused || err != nil {
 		return ctrl.Result{}, err
 	}
 
 	resourceLabels := getResourceLabels(rr)
-	if resourceLabels[v1alpha1.PromiseNameLabel] != r.PromiseIdentifier {
+	if resourceLabels[platformv1alpha1.PromiseNameLabel] != r.PromiseIdentifier {
 		if err := r.setPromiseLabels(ctx, promise.GetName(), rr, resourceLabels, logger); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -197,8 +205,8 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, nil
 	}
 
-	if resourceutil.FinalizersAreMissing(rr, r.getRRFinalizers()) {
-		err := addFinalizers(opts, rr, r.getRRFinalizers())
+	if resourceutil.FinalizersAreMissing(rr, rrFinalizers(promise)) {
+		err := addFinalizers(opts, rr, rrFinalizers(promise))
 		if apierrors.IsConflict(err) {
 			return fastRequeue, nil
 		}
@@ -221,7 +229,9 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	logging.Info(logger, "resource contains configure workflow(s); reconciling workflows")
 	completedCond := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 	reconciliationInterval, _ := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
-	forcePipelineRun := shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
+	// The engine reruns a step only when its input changes; it clears run-from-start without acting on it.
+	forcePipelineRun := !isWrittenAsV1(promise) &&
+		shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
 		rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel] != "true"
 
 	if restarted, err := r.restartOnReconciliationInterval(opts.ctx, logger, rr,
@@ -229,26 +239,26 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
-	if resourceutil.HasReconcilePausedCondition(rr) {
-		logging.Info(logger, "Resource request unpaused; forcing reconciliation")
-		if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
-			return ctrl.Result{}, err
-		}
-		resourceutil.MarkReconciledPending(rr, "Unpaused")
-		return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
+	if handled, err := r.reconcileUnpausedResourceRequest(ctx, logger, promise, rr); handled {
+		return ctrl.Result{}, err
 	}
 
-	pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, logger)
+	if isWrittenAsV1(promise) {
+		return r.reconcileV1(ctx, logger, opts, promise, rr, bindingVersion, promiseRevisionUsed)
+	}
+
+	pipelineResources, err := promise.GenerateResourcePipelines(platformv1alpha1.WorkflowActionConfigure, rr, promiseRevisionUsed.Spec.Version, r.isDryRun(rr), logger)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	r.removeUnversionedPipelineResources(ctx, logger, promise, rr, promiseRevisionUsed.Spec.Version)
 
-	namespace := rr.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
+	namespace, holdForMissingNamespace := r.resolveResourcePipelineNamespace(ctx, logger, promise, rr)
+	if holdForMissingNamespace {
+		return defaultRequeue, nil
 	}
+
 	jobOpts := workflow.NewOpts(
 		ctx,
 		r.Client,
@@ -313,15 +323,15 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 //
 // TODO: remove soon, once users have upgraded to per-version pipeline RBAC.
 func (r *DynamicResourceRequestController) removeUnversionedPipelineResources(
-	ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise, rr *unstructured.Unstructured, promiseVersion string,
+	ctx context.Context, logger logr.Logger, promise *platformv1alpha1.Promise, rr *unstructured.Unstructured, promiseVersion string,
 ) {
-	if promiseVersion == "" || promiseVersion == v1alpha1.PlaceholderPromiseVersion {
+	if promiseVersion == "" || promiseVersion == platformv1alpha1.PlaceholderPromiseVersion {
 		return
 	}
 
-	var pipelines []v1alpha1.PipelineJobResources
-	for _, action := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
-		unversionedPipelines, err := promise.GenerateResourcePipelines(action, rr, "", logger)
+	var pipelines []platformv1alpha1.PipelineJobResources
+	for _, action := range []platformv1alpha1.Action{platformv1alpha1.WorkflowActionConfigure, platformv1alpha1.WorkflowActionDelete} {
+		unversionedPipelines, err := promise.GenerateResourcePipelines(action, rr, "", r.isDryRun(rr), logger)
 		if err != nil {
 			logging.Warn(logger, "failed to generate unversionedPipelines pipelines; will retry on the next reconcile", "error", err)
 			return
@@ -333,18 +343,15 @@ func (r *DynamicResourceRequestController) removeUnversionedPipelineResources(
 		logging.Warn(logger, "failed to remove unversioned pipeline RBAC; will retry on the next reconcile", "error", err)
 	}
 
-	// Promise workflows run in kratix-platform-system, or in the pipelineNamespace of the live promise.
+	// Promise workflows run in kratix-platform-system, or in the Promise workflow namespace of the live promise.
 	// The spec here is the pinned revision's, so kratix-platform-system is always kept as well.
-	promiseWorkflowNamespaces := []string{v1alpha1.SystemNamespace}
-	if promise.WorkflowPipelineNamespaceSet() {
-		promiseWorkflowNamespaces = append(promiseWorkflowNamespaces, promise.Spec.Workflows.Config.PipelineNamespace)
-	}
+	promiseWorkflowNamespaces := []string{platformv1alpha1.SystemNamespace, promise.PromiseWorkflowNamespace()}
 	if err := workflow.RemoveUnversionedDestinationSelectors(ctx, r.Client, logger, pipelines, promiseWorkflowNamespaces...); err != nil {
 		logging.Warn(logger, "failed to remove unversioned destination selectors; will retry on the next reconcile", "error", err)
 	}
 }
 
-func (r *DynamicResourceRequestController) syncResourceBindingUpgradeStatusOnPassiveRequeue(ctx context.Context, logger logr.Logger, promiseName string, rr *unstructured.Unstructured, promiseRevisionUsed *v1alpha1.PromiseRevision) error {
+func (r *DynamicResourceRequestController) syncResourceBindingUpgradeStatusOnPassiveRequeue(ctx context.Context, logger logr.Logger, promiseName string, rr *unstructured.Unstructured, promiseRevisionUsed *platformv1alpha1.PromiseRevision) error {
 	workflowCompleted := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 	attemptedVersion := promiseRevisionUsed.Spec.Version
 	if workflowInProgress(workflowCompleted) {
@@ -371,15 +378,15 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 	logger logr.Logger,
 	opts opts,
 	rr *unstructured.Unstructured,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	bindingVersion string,
-	promiseRevisionUsed *v1alpha1.PromiseRevision,
+	promiseRevisionUsed *platformv1alpha1.PromiseRevision,
 ) (ctrl.Result, error) {
 	if rr.GetGeneration() != resourceutil.GetObservedGeneration(rr) {
 		return ctrl.Result{}, updateObservedGeneration(rr, opts, logger)
 	}
 
-	if !promise.HasPipeline(v1alpha1.WorkflowTypeResource, v1alpha1.WorkflowActionConfigure) {
+	if !promise.HasPipeline(platformv1alpha1.WorkflowTypeResource, platformv1alpha1.WorkflowActionConfigure) {
 		// With no configure pipeline there is nothing to run, so the workflow is
 		// trivially complete. Record that so the Reconciled and WorksSucceeded
 		// conditions can be generated like they are for any other resource.
@@ -445,9 +452,132 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 	return ctrl.Result{}, nil
 }
 
+func (r *DynamicResourceRequestController) updateV1Conditions(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (bool, error) {
+	if !rr.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+
+	unscheduledWorks, err := r.listUnscheduledWorkNames(ctx, logger, promise, rr)
+	if err != nil {
+		return false, err
+	}
+
+	existingConditions := resourceutil.GetConditions(rr)
+	ready, reconciling, stalled := kstatus.ConditionsForRequest(kstatus.RequestState{
+		Generation:         rr.GetGeneration(),
+		ObservedGeneration: resourceutil.GetObservedGeneration(rr),
+		Conditions:         existingConditions,
+		UnscheduledWorks:   unscheduledWorks,
+	})
+	if !kstatus.ConditionsChanged(existingConditions, ready, reconciling, stalled) {
+		return false, nil
+	}
+
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, ready)
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, reconciling)
+	resourceutil.SetConditionKeepingTransitionTimeWhileStatusIsUnchanged(rr, stalled)
+	logging.Debug(logger, "updating Ready, Reconciling and Stalled conditions",
+		"ready", ready.Status, "reconciling", reconciling.Status, "stalled", stalled.Status)
+	return true, r.Client.Status().Update(ctx, rr)
+}
+
+func (r *DynamicResourceRequestController) listUnscheduledWorkNames(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) ([]string, error) {
+	namespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, r.isDryRun(rr))
+
+	var works platformv1alpha1.WorkList
+	err := r.Client.List(ctx, &works, &client.ListOptions{
+		Namespace:     namespace,
+		LabelSelector: labels.SelectorFromSet(workLabels),
+	})
+	if err != nil {
+		logging.Error(logger, err, "failed listing works", "namespace", namespace)
+		return nil, err
+	}
+
+	var unscheduledWorkNames []string
+	for _, work := range works.Items {
+		if work.GetLabels()[platformv1alpha1.DryRunSummaryLabel] == "true" {
+			continue
+		}
+		scheduleSucceeded := apiMeta.FindStatusCondition(work.Status.Conditions, platformv1alpha1.ScheduleSucceededConditionType)
+		if scheduleSucceeded == nil {
+			continue
+		}
+		if scheduleSucceeded.Status == metav1.ConditionFalse && scheduleSucceeded.Reason == "UnscheduledWorkloads" {
+			unscheduledWorkNames = append(unscheduledWorkNames, work.Name)
+		}
+	}
+	slices.Sort(unscheduledWorkNames)
+	return unscheduledWorkNames, nil
+}
+
+// reconcileUnpausedResourceRequest forces a fresh run when a resource request has just been
+// unpaused. It returns handled=true, with the error the caller should return, when the request
+// was paused and has now been marked for reconciliation; handled=false means there was nothing
+// to do and the caller should carry on.
+func (r *DynamicResourceRequestController) reconcileUnpausedResourceRequest(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (handled bool, err error) {
+	if !resourceutil.HasReconcilePausedCondition(rr) {
+		return false, nil
+	}
+
+	logging.Info(logger, "Resource request unpaused; forcing reconciliation")
+	if !isWrittenAsV1(promise) {
+		if err := ensureWorkflowRunsFromStart(ctx, r.Client, rr); err != nil {
+			return true, err
+		}
+	}
+	resourceutil.MarkReconciledPending(rr, "Unpaused")
+	return true, r.Client.Status().Update(ctx, rr)
+}
+
+// resolveResourcePipelineNamespace returns the namespace resource workflows run in.
+// When a dedicated pipeline namespace is configured but does not yet exist, it records a
+// Warning and returns hold=true so the caller requeues without creating the workflow in a
+// missing namespace — those creates would fail every reconcile and bury the cause under
+// repeated controller-runtime error logs. The Warning is the single, legible record of why
+// the run is waiting; it proceeds once the namespace is created. Any non-NotFound read
+// error falls through to the normal path, preserving the prior behaviour.
+func (r *DynamicResourceRequestController) resolveResourcePipelineNamespace(
+	ctx context.Context,
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+) (namespace string, hold bool) {
+	namespace = promise.ResourceWorkflowNamespaceFor(rr.GetNamespace(), r.isDryRun(rr))
+	if !promise.ResourceWorkflowNamespaceSetFor(r.isDryRun(rr)) {
+		return namespace, false
+	}
+
+	// Uncached read: a cached Get would start a cluster-wide Namespace informer
+	// the controller has no RBAC to list or watch, which would stall reconciliation.
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: namespace}, &v1.Namespace{}); apierrors.IsNotFound(err) {
+		logging.Warn(logger, "configured resource pipeline namespace does not exist; holding the run until it is created", "namespace", namespace)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, "PipelineNamespaceMissing", "PipelineNamespaceMissing",
+			"resource pipeline namespace %q does not exist; create it so resource workflows can run", namespace)
+		return namespace, true
+	}
+
+	return namespace, false
+}
+
 func (r *DynamicResourceRequestController) reconcileIfPaused(
 	ctx context.Context,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
 	logger logr.Logger,
 ) (bool, error) {
@@ -465,18 +595,25 @@ func (r *DynamicResourceRequestController) reconcileIfPaused(
 		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
 	}
 
+	// Running a dry-run request live would change real Destinations, so it waits for the flag.
+	if !r.DryRunEnabled && rr.GetLabels()[platformv1alpha1.DryRunLabel] == "true" {
+		msg := "the dryRun feature flag is off; enable it to reconcile or delete this dry-run request"
+		logging.Info(logger, msg)
+		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
+	}
+
 	return false, nil
 }
 
 func (r *DynamicResourceRequestController) resolvePromiseRevisionForRR(
 	ctx context.Context,
 	rr *unstructured.Unstructured,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	baseLogger logr.Logger,
-) (*v1alpha1.PromiseRevision, string, error) {
+) (*platformv1alpha1.PromiseRevision, string, error) {
 	var (
-		promiseRevisionUsed *v1alpha1.PromiseRevision
-		binding             *v1alpha1.ResourceBinding
+		promiseRevisionUsed *platformv1alpha1.PromiseRevision
+		binding             *platformv1alpha1.ResourceBinding
 		err                 error
 	)
 	if !rr.GetDeletionTimestamp().IsZero() {
@@ -499,26 +636,22 @@ func (r *DynamicResourceRequestController) ensureResourceStatus(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 	bindingVersion string,
-	promiseRevisionUsed *v1alpha1.PromiseRevision,
+	promiseRevisionUsed *platformv1alpha1.PromiseRevision,
 ) (bool, error) {
-	_, workLabels := resourceWorksNamespaceAndLabels(promise, rr)
+	worksNamespace, workLabels := resourceWorksNamespaceAndLabels(promise, rr, r.isDryRun(rr))
 
-	statusUpdate, err := r.generateResourceStatus(ctx, logger, promise, rr, workLabels, bindingVersion, promiseRevisionUsed)
+	statusUpdate, err := r.generateResourceStatus(ctx, logger, promise, rr, worksNamespace, workLabels, bindingVersion, promiseRevisionUsed)
 	if err != nil {
 		return false, err
 	}
 
 	// Skip summary generation for ephemeral RRs owned by a DryRun object — DryRunReconciler handles those.
-	if r.isDryRun(rr) && rr.GetLabels()[v1alpha1.DryRunOwnerLabel] == "" {
+	if r.isDryRun(rr) && rr.GetLabels()[platformv1alpha1.DryRunOwnerLabel] == "" {
 		worksSucceeded := resourceutil.GetCondition(rr, resourceutil.WorksSucceededCondition)
-		if worksSucceeded != nil && worksSucceeded.Status == v1.ConditionTrue {
-			namespace := rr.GetNamespace()
-			if namespace == "" {
-				namespace = v1alpha1.SystemNamespace
-			}
-			if err := r.ensureDryRunSummary(ctx, logger, rr, namespace); err != nil {
+		if worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionTrue {
+			if err := r.ensureDryRunSummary(ctx, logger, rr, promise); err != nil {
 				return false, err
 			}
 		}
@@ -545,7 +678,7 @@ func (r *DynamicResourceRequestController) syncNoPipelineBindingUpgradeStatus(ct
 	appliedVersion := resourceutil.GetStatus(rr, resourcePromiseVersionStatus)
 	return r.applyResourceBindingUpgradeStatus(ctx, logger, resourceBinding, metav1.Condition{
 		Status:  metav1.ConditionTrue,
-		Reason:  v1alpha1.UpgradeCompleteReason,
+		Reason:  platformv1alpha1.UpgradeCompleteReason,
 		Message: fmt.Sprintf("Resource is at version %s", appliedVersion),
 	}, appliedVersion, "")
 }
@@ -564,13 +697,13 @@ func (r *DynamicResourceRequestController) syncResourceBindingUpgradeStatus(ctx 
 	case workflowsCompletedSuccessfully(workflowCompleted):
 		upgradeCondition = metav1.Condition{
 			Status:  metav1.ConditionTrue,
-			Reason:  v1alpha1.UpgradeCompleteReason,
+			Reason:  platformv1alpha1.UpgradeCompleteReason,
 			Message: fmt.Sprintf("Resource is at version %s", appliedVersion),
 		}
 	case workflowCompletedWithFailure(workflowCompleted):
 		upgradeCondition = metav1.Condition{
 			Status:  metav1.ConditionFalse,
-			Reason:  v1alpha1.UpgradeFailedReason,
+			Reason:  platformv1alpha1.UpgradeFailedReason,
 			Message: workflowCompleted.Message,
 		}
 	default:
@@ -581,7 +714,7 @@ func (r *DynamicResourceRequestController) syncResourceBindingUpgradeStatus(ctx 
 }
 
 func (r *DynamicResourceRequestController) syncResourceBindingUpgradeInProgressStatus(ctx context.Context, logger logr.Logger, promiseName string, rr *unstructured.Unstructured, attemptedVersion string) error {
-	if attemptedVersion == "" || attemptedVersion == v1alpha1.PlaceholderPromiseVersion {
+	if attemptedVersion == "" || attemptedVersion == platformv1alpha1.PlaceholderPromiseVersion {
 		return nil
 	}
 
@@ -596,17 +729,17 @@ func (r *DynamicResourceRequestController) syncResourceBindingUpgradeInProgressS
 
 	return r.applyResourceBindingUpgradeStatus(ctx, logger, resourceBinding, metav1.Condition{
 		Status:  metav1.ConditionUnknown,
-		Reason:  v1alpha1.UpgradeInProgressReason,
+		Reason:  platformv1alpha1.UpgradeInProgressReason,
 		Message: fmt.Sprintf("Upgrade to version %s is in progress", attemptedVersion),
 	}, attemptedVersion, attemptedVersion)
 }
 
-func shouldMarkResourceBindingUpgradeInProgress(resourceBinding *v1alpha1.ResourceBinding, attemptedVersion string) bool {
+func shouldMarkResourceBindingUpgradeInProgress(resourceBinding *platformv1alpha1.ResourceBinding, attemptedVersion string) bool {
 	if resourceBinding.Status.FailedVersion != "" {
 		return true
 	}
 
-	existing := apiMeta.FindStatusCondition(resourceBinding.Status.Conditions, v1alpha1.UpgradeSucceededCondition)
+	existing := apiMeta.FindStatusCondition(resourceBinding.Status.Conditions, platformv1alpha1.UpgradeSucceededCondition)
 	if existing != nil && existing.Status == metav1.ConditionFalse {
 		return true
 	}
@@ -615,14 +748,14 @@ func shouldMarkResourceBindingUpgradeInProgress(resourceBinding *v1alpha1.Resour
 		resourceBinding.Status.LastAppliedVersion != attemptedVersion
 }
 
-func (r *DynamicResourceRequestController) getResourceBindingForRR(ctx context.Context, promiseName string, rr *unstructured.Unstructured) (*v1alpha1.ResourceBinding, error) {
+func (r *DynamicResourceRequestController) getResourceBindingForRR(ctx context.Context, promiseName string, rr *unstructured.Unstructured) (*platformv1alpha1.ResourceBinding, error) {
 	return findResourceBinding(ctx, r.Client, rr.GetNamespace(), rr.GetName(), promiseName)
 }
 
 func (r *DynamicResourceRequestController) applyResourceBindingUpgradeStatus(
 	ctx context.Context,
 	logger logr.Logger,
-	resourceBinding *v1alpha1.ResourceBinding,
+	resourceBinding *platformv1alpha1.ResourceBinding,
 	upgradeCondition metav1.Condition,
 	appliedVersion, attemptedVersion string,
 ) error {
@@ -630,7 +763,7 @@ func (r *DynamicResourceRequestController) applyResourceBindingUpgradeStatus(
 	needsFailedVersionUpdate := upgradeCondition.Status == metav1.ConditionFalse && resourceBinding.Status.FailedVersion != attemptedVersion
 	needsFailedVersionClear := upgradeCondition.Status != metav1.ConditionFalse && resourceBinding.Status.FailedVersion != ""
 
-	existing := apiMeta.FindStatusCondition(resourceBinding.Status.Conditions, v1alpha1.UpgradeSucceededCondition)
+	existing := apiMeta.FindStatusCondition(resourceBinding.Status.Conditions, platformv1alpha1.UpgradeSucceededCondition)
 	recordCondition := shouldRecordUpgradeSucceededCondition(
 		existing,
 		upgradeCondition,
@@ -661,7 +794,7 @@ func (r *DynamicResourceRequestController) applyResourceBindingUpgradeStatus(
 
 	if recordCondition {
 		apiMeta.SetStatusCondition(&resourceBinding.Status.Conditions, metav1.Condition{
-			Type:               v1alpha1.UpgradeSucceededCondition,
+			Type:               platformv1alpha1.UpgradeSucceededCondition,
 			Status:             upgradeCondition.Status,
 			Reason:             upgradeCondition.Reason,
 			Message:            upgradeCondition.Message,
@@ -690,7 +823,7 @@ func shouldRecordUpgradeSucceededCondition(
 	if failedVersion != "" {
 		return true
 	}
-	if existing != nil && existing.Reason == v1alpha1.UpgradeInProgressReason {
+	if existing != nil && existing.Reason == platformv1alpha1.UpgradeInProgressReason {
 		return true
 	}
 	if existing != nil && existing.Status == metav1.ConditionFalse {
@@ -702,7 +835,7 @@ func shouldRecordUpgradeSucceededCondition(
 	return false
 }
 
-func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Context, logger logr.Logger, rr *unstructured.Unstructured, promise *v1alpha1.Promise) error {
+func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Context, logger logr.Logger, rr *unstructured.Unstructured, promise *platformv1alpha1.Promise) error {
 	// Adopt whatever Binding already identifies this resource rather than assuming the name
 	// Kratix would have chosen: a Binding may have been created ahead of the resource
 	// request to pin it to a specific version.
@@ -711,7 +844,7 @@ func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Con
 		return err
 	}
 	if resourceBinding == nil {
-		resourceBinding = &v1alpha1.ResourceBinding{
+		resourceBinding = &platformv1alpha1.ResourceBinding{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s", rr.GetName(), promise.GetName())),
 				Namespace: rr.GetNamespace(),
@@ -745,8 +878,8 @@ func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Con
 			resourceBinding.Spec.Version = version
 		}
 
-		resourceBinding.Spec.PromiseRef = v1alpha1.PromiseRef{Name: promise.GetName()}
-		resourceBinding.Spec.ResourceRef = v1alpha1.ResourceRef{
+		resourceBinding.Spec.PromiseRef = platformv1alpha1.PromiseRef{Name: promise.GetName()}
+		resourceBinding.Spec.ResourceRef = platformv1alpha1.ResourceRef{
 			Name:      rr.GetName(),
 			Namespace: rr.GetNamespace(),
 		}
@@ -766,6 +899,19 @@ func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Con
 		"resourceNamespace", resourceBinding.Spec.ResourceRef.Namespace,
 	)
 
+	if op == controllerutil.OperationResultCreated {
+		// A recreated binding starts with an empty status. Restore lastAppliedVersion from the
+		// version the resource was last reconciled with, so a failing upgrade cannot leave the
+		// binding without a record of the applied revision.
+		appliedVersion := resourceutil.GetStatus(rr, resourcePromiseVersionStatus)
+		if appliedVersion != "" && appliedVersion != platformv1alpha1.PlaceholderPromiseVersion && resourceBinding.Status.LastAppliedVersion == "" {
+			resourceBinding.Status.LastAppliedVersion = appliedVersion
+			if err := r.Client.Status().Update(ctx, resourceBinding); err != nil {
+				return fmt.Errorf("failed to restore resource binding status.lastAppliedVersion: %w", err)
+			}
+		}
+	}
+
 	if op == "created" {
 		r.EventRecorder.Eventf(rr, nil, v1.EventTypeNormal, "BindingCreated", "BindingCreated", "%s", fmt.Sprintf("Binding %s created for promise %s version %s",
 			resourceBinding.GetName(),
@@ -776,7 +922,7 @@ func (r *DynamicResourceRequestController) updateResourceBinding(ctx context.Con
 	return nil
 }
 
-func (r *DynamicResourceRequestController) determineResourceBindingVersion(ctx context.Context, rr *unstructured.Unstructured, promise *v1alpha1.Promise) (string, error) {
+func (r *DynamicResourceRequestController) determineResourceBindingVersion(ctx context.Context, rr *unstructured.Unstructured, promise *platformv1alpha1.Promise) (string, error) {
 	// if the resource binding got deleted, when we recreate the resource binding we infer what the resource binding
 	// version used to be from the resource request `status.resourceBindingVersion`
 	if existingVersion := resourceutil.GetStatus(rr, resourceBindingVersionStatus); existingVersion != "" {
@@ -795,7 +941,7 @@ func (r *DynamicResourceRequestController) determineResourceBindingVersion(ctx c
 func (r *DynamicResourceRequestController) ensureConfigureWorkflowStatus(
 	ctx context.Context,
 	rr *unstructured.Unstructured,
-	pipelineResources []v1alpha1.PipelineJobResources,
+	pipelineResources []platformv1alpha1.PipelineJobResources,
 	jobOpts workflow.Opts,
 ) (updated bool, err error) {
 	statusChanged := removeWorkflowCounters(rr)
@@ -827,7 +973,7 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	pipelineResources []v1alpha1.PipelineJobResources,
+	pipelineResources []platformv1alpha1.PipelineJobResources,
 ) (shouldRequeue bool, result *ctrl.Result, err error) {
 	if notWorkflowSuspended(rr) {
 		return false, nil, nil
@@ -845,7 +991,7 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 		logging.Info(logger, "resource request is being deleted while its configure workflow is suspended; "+
 			"removing the workflow-suspended label so we can proceed with delete")
 		resourceLabels := rr.GetLabels()
-		delete(resourceLabels, v1alpha1.WorkflowSuspendedLabel)
+		delete(resourceLabels, platformv1alpha1.WorkflowSuspendedLabel)
 		rr.SetLabels(resourceLabels)
 		return true, nil, r.Client.Update(ctx, rr)
 	}
@@ -863,7 +1009,7 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 			resourceLabels = map[string]string{}
 		}
 		resourceLabels[resourceutil.WorkflowRunFromStartLabel] = "true"
-		delete(resourceLabels, v1alpha1.WorkflowSuspendedLabel)
+		delete(resourceLabels, platformv1alpha1.WorkflowSuspendedLabel)
 		rr.SetLabels(resourceLabels)
 		if err := r.Client.Update(ctx, rr); err != nil {
 			return true, nil, err
@@ -879,7 +1025,7 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 		return true, nil, r.Client.Status().Update(ctx, updatedRR)
 	}
 
-	msg := fmt.Sprintf("'%s' label set to 'true' for resource request; skipping reconciliation", v1alpha1.WorkflowSuspendedLabel)
+	msg := fmt.Sprintf("'%s' label set to 'true' for resource request; skipping reconciliation", platformv1alpha1.WorkflowSuspendedLabel)
 	logging.Info(logger, msg)
 
 	nextRetryAtTime, err := nextRetryAtForResource(rr)
@@ -892,7 +1038,7 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 			logging.Info(logger, "the recorded NextRetryAt time has been reached, "+
 				"removing the workflow-suspended label", "nextRetryAtTime", nextRetryAtTime)
 			resourceLabels := rr.GetLabels()
-			delete(resourceLabels, v1alpha1.WorkflowSuspendedLabel)
+			delete(resourceLabels, platformv1alpha1.WorkflowSuspendedLabel)
 			rr.SetLabels(resourceLabels)
 			return true, nil, r.Client.Update(ctx, rr)
 		}
@@ -905,10 +1051,11 @@ func (r *DynamicResourceRequestController) reconcileSuspendedWorkflow(
 	return true, result, r.setWorkflowSuspendedStatusCondition(ctx, rr, msg)
 }
 
-func (r *DynamicResourceRequestController) generateResourceStatus(ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise,
-	rr *unstructured.Unstructured, workLabels map[string]string, bindingVersion string, promiseRevision *v1alpha1.PromiseRevision,
+func (r *DynamicResourceRequestController) generateResourceStatus(ctx context.Context, logger logr.Logger, promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured, worksNamespace string, workLabels map[string]string, bindingVersion string,
+	promiseRevision *platformv1alpha1.PromiseRevision,
 ) (bool, error) {
-	works, err := r.getWorksStatus(ctx, logger, rr, workLabels)
+	works, err := r.getWorksStatus(ctx, logger, worksNamespace, workLabels)
 	if err != nil {
 		return false, err
 	}
@@ -929,7 +1076,7 @@ func (r *DynamicResourceRequestController) generateResourceStatus(ctx context.Co
 }
 
 func (r *DynamicResourceRequestController) updateExpectedHealth(
-	ctx context.Context, logger logr.Logger, promise *v1alpha1.Promise, rr *unstructured.Unstructured,
+	ctx context.Context, logger logr.Logger, promise *platformv1alpha1.Promise, rr *unstructured.Unstructured,
 ) (bool, error) {
 	if version, _, _ := unstructured.NestedString(rr.Object, "status", "healthStatus", "expectedPromiseVersion"); version == "" {
 		return false, nil
@@ -972,7 +1119,7 @@ func (r *DynamicResourceRequestController) updateWorksSucceededCondition(rr *uns
 }
 
 // worksEventChanged ignores the delivery text appended after the Work names
-func worksEventChanged(previous *clusterv1.Condition, reason, message string) bool {
+func worksEventChanged(previous *metav1.Condition, reason, message string) bool {
 	return previous == nil || string(previous.Reason) != reason || !strings.HasPrefix(previous.Message, message)
 }
 
@@ -980,7 +1127,7 @@ func worksEventChanged(previous *clusterv1.Condition, reason, message string) bo
 // while the dry-run feature flag is off, so the label alone cannot activate
 // the dry-run paths.
 func (r *DynamicResourceRequestController) isDryRun(rr *unstructured.Unstructured) bool {
-	return r.DryRunEnabled && rr.GetLabels()[v1alpha1.DryRunLabel] == "true"
+	return r.DryRunEnabled && rr.GetLabels()[platformv1alpha1.DryRunLabel] == "true"
 }
 
 // cleanupStaleDryRunWorks deletes any Works labelled as dry-run when the RR
@@ -989,27 +1136,15 @@ func (r *DynamicResourceRequestController) cleanupStaleDryRunWorks(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	promise *v1alpha1.Promise,
+	promise *platformv1alpha1.Promise,
 ) (bool, error) {
 	if r.isDryRun(rr) {
 		return false, nil
 	}
 
-	namespace := rr.GetNamespace()
-	if namespace == "" {
-		namespace = v1alpha1.SystemNamespace
-	}
-
-	workList := &v1alpha1.WorkList{}
-	selector := labels.Set{
-		v1alpha1.PromiseNameLabel:  promise.GetName(),
-		v1alpha1.ResourceNameLabel: rr.GetName(),
-		v1alpha1.DryRunLabel:       "true",
-	}.AsSelector()
-	if err := r.Client.List(ctx, workList, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     namespace,
-	}); err != nil {
+	// The leftover Works sit where the request wrote them while it was a dry run.
+	workList := &platformv1alpha1.WorkList{}
+	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, rr.GetName(), rr.GetNamespace(), true)); err != nil {
 		return false, err
 	}
 
@@ -1038,31 +1173,19 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	namespace string,
+	promise *platformv1alpha1.Promise,
 ) error {
-	workList := &v1alpha1.WorkList{}
-	selector := labels.Set{
-		v1alpha1.PromiseNameLabel:  r.PromiseIdentifier,
-		v1alpha1.ResourceNameLabel: rr.GetName(),
-		v1alpha1.DryRunLabel:       "true",
-	}.AsSelector()
-	if err := r.Client.List(ctx, workList, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     namespace,
-	}); err != nil {
+	workList := &platformv1alpha1.WorkList{}
+	if err := r.Client.List(ctx, workList, requestWorksListOptions(promise, rr.GetName(), rr.GetNamespace(), true)); err != nil {
 		return err
 	}
 
-	type section struct {
-		pipeline string
-		content  string
-	}
-	var sections []section
+	var sections []dryrun.Section
 	for _, work := range workList.Items {
-		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
+		if work.GetLabels()[platformv1alpha1.DryRunSummaryLabel] == "true" {
 			continue
 		}
-		pipelineName := work.GetLabels()[v1alpha1.PipelineNameLabel]
+		pipelineName := work.GetLabels()[platformv1alpha1.PipelineNameLabel]
 		for _, group := range work.Spec.WorkloadGroups {
 			for _, wl := range group.Workloads {
 				if wl.Filepath == "kratix-diff.md" {
@@ -1070,7 +1193,7 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 					if err != nil {
 						return fmt.Errorf("decompressing diff for pipeline %s: %w", pipelineName, err)
 					}
-					sections = append(sections, section{pipeline: pipelineName, content: string(content)})
+					sections = append(sections, dryrun.Section{Pipeline: pipelineName, Content: string(content)})
 				}
 			}
 		}
@@ -1080,43 +1203,32 @@ func (r *DynamicResourceRequestController) ensureDryRunSummary(
 		return nil
 	}
 
-	sort.Slice(sections, func(i, j int) bool { return sections[i].pipeline < sections[j].pipeline })
-
-	var sb strings.Builder
-	sb.WriteString("# Kratix Dry Run Summary\n\n")
-	for i, s := range sections {
-		if i > 0 {
-			sb.WriteString("\n---\n\n")
-		}
-		fmt.Fprintf(&sb, "## Pipeline: `%s`\n\n%s", s.pipeline, s.content)
-	}
-
-	compressedContent, err := compression.CompressContent([]byte(sb.String()))
+	compressedContent, err := compression.CompressContent([]byte(dryrun.Summary(sections)))
 	if err != nil {
 		return fmt.Errorf("compressing dry-run summary: %w", err)
 	}
 
-	summaryWork := &v1alpha1.Work{
+	summaryWork := &platformv1alpha1.Work{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s-dry-run-summary", r.PromiseIdentifier, rr.GetName())),
-			Namespace: namespace,
+			Namespace: namespaceOrSystem(rr.GetNamespace()),
 		},
 	}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, summaryWork, func() error {
 		summaryWork.Labels = map[string]string{
-			v1alpha1.PromiseNameLabel:   r.PromiseIdentifier,
-			v1alpha1.ResourceNameLabel:  rr.GetName(),
-			v1alpha1.WorkTypeLabel:      string(v1alpha1.WorkflowTypeResource),
-			v1alpha1.DryRunLabel:        "true",
-			v1alpha1.DryRunSummaryLabel: "true",
+			platformv1alpha1.PromiseNameLabel:   r.PromiseIdentifier,
+			platformv1alpha1.ResourceNameLabel:  rr.GetName(),
+			platformv1alpha1.WorkTypeLabel:      string(platformv1alpha1.WorkflowTypeResource),
+			platformv1alpha1.DryRunLabel:        "true",
+			platformv1alpha1.DryRunSummaryLabel: "true",
 		}
-		summaryWork.Spec = v1alpha1.WorkSpec{
+		summaryWork.Spec = platformv1alpha1.WorkSpec{
 			PromiseName:  r.PromiseIdentifier,
 			ResourceName: rr.GetName(),
-			WorkloadGroups: []v1alpha1.WorkloadGroup{{
+			WorkloadGroups: []platformv1alpha1.WorkloadGroup{{
 				ID:        hash.ComputeHash("dry-run-summary"),
-				Directory: v1alpha1.DefaultWorkloadGroupDirectory,
-				Workloads: []v1alpha1.Workload{{
+				Directory: platformv1alpha1.DefaultWorkloadGroupDirectory,
+				Workloads: []platformv1alpha1.Workload{{
 					Filepath: "kratix-dry-run-summary.md",
 					Content:  string(compressedContent),
 				}},
@@ -1135,17 +1247,17 @@ func (r *DynamicResourceRequestController) updateReconciledCondition(rr *unstruc
 	worksSucceeded := resourceutil.GetCondition(rr, resourceutil.WorksSucceededCondition)
 	workflowCompleted := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
 
-	workflowRunning := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse &&
+	workflowRunning := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse &&
 		(workflowCompleted.Reason == resourceutil.PipelinesInProgressReason ||
 			workflowCompleted.Reason == resourceutil.WaitingForPipelineOutputReason)
-	workflowFailed := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse && !workflowRunning
-	workflowDone := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionTrue
+	workflowFailed := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse && !workflowRunning
+	workflowDone := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionTrue
 
-	worksPending := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionUnknown
-	worksFailed := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionFalse
-	worksReady := worksSucceeded != nil && worksSucceeded.Status == v1.ConditionTrue
+	worksPending := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionUnknown
+	worksFailed := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionFalse
+	worksReady := worksSucceeded != nil && worksSucceeded.Status == metav1.ConditionTrue
 
-	waitingForPipelineOutput := workflowCompleted != nil && workflowCompleted.Status == v1.ConditionFalse &&
+	waitingForPipelineOutput := workflowCompleted != nil && workflowCompleted.Status == metav1.ConditionFalse &&
 		workflowCompleted.Reason == resourceutil.WaitingForPipelineOutputReason
 
 	switch {
@@ -1182,7 +1294,7 @@ func (r *DynamicResourceRequestController) markReconciledSucceeded(rr *unstructu
 	return true
 }
 
-func (r *DynamicResourceRequestController) updatePromiseVersionStatus(logger logr.Logger, rr *unstructured.Unstructured, bindingVersion string, promiseRevision *v1alpha1.PromiseRevision) bool {
+func (r *DynamicResourceRequestController) updatePromiseVersionStatus(logger logr.Logger, rr *unstructured.Unstructured, bindingVersion string, promiseRevision *platformv1alpha1.PromiseRevision) bool {
 	logging.Trace(logger, "Checking if we need to update the promise version in the status")
 
 	versionUpdated := false
@@ -1209,7 +1321,7 @@ func (r *DynamicResourceRequestController) setPausedReconciliationStatusConditio
 	reconciled := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 	if reconciled == nil || reconciled.Status != "Unknown" || reconciled.Message != "Paused" {
 		resourceutil.MarkReconciledPaused(rr)
-		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, pausedReconciliationReason, pausedReconciliationReason, "%s", eventMsg)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, resourceutil.PausedReconciliationReason, resourceutil.PausedReconciliationReason, "%s", eventMsg)
 		return r.Client.Status().Update(ctx, rr)
 	}
 	return nil
@@ -1218,11 +1330,11 @@ func (r *DynamicResourceRequestController) setPausedReconciliationStatusConditio
 func (r *DynamicResourceRequestController) setWorkflowSuspendedStatusCondition(ctx context.Context, rr *unstructured.Unstructured, eventMsg string) error {
 	reconciled := resourceutil.GetCondition(rr, resourceutil.ReconciledCondition)
 	if reconciled == nil ||
-		reconciled.Status != v1.ConditionUnknown ||
-		reconciled.Reason != workflowSuspendedReason ||
+		reconciled.Status != metav1.ConditionUnknown ||
+		reconciled.Reason != resourceutil.WorkflowSuspendedReason ||
 		reconciled.Message != "Suspended" {
 		resourceutil.MarkReconciledSuspended(rr)
-		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, workflowSuspendedReason, workflowSuspendedReason, "%s", eventMsg)
+		r.EventRecorder.Eventf(rr, nil, v1.EventTypeWarning, resourceutil.WorkflowSuspendedReason, resourceutil.WorkflowSuspendedReason, "%s", eventMsg)
 		return r.Client.Status().Update(ctx, rr)
 	}
 	return nil
@@ -1231,7 +1343,7 @@ func (r *DynamicResourceRequestController) setWorkflowSuspendedStatusCondition(c
 func (r *DynamicResourceRequestController) setDeleteWorkflowSuspendedCondition(ctx context.Context, logger logr.Logger, rr *unstructured.Unstructured) error {
 	deleteCompleted := resourceutil.GetCondition(rr, resourceutil.DeleteWorkflowCompletedCondition)
 	if deleteCompleted == nil ||
-		deleteCompleted.Status != v1.ConditionFalse ||
+		deleteCompleted.Status != metav1.ConditionFalse ||
 		deleteCompleted.Reason != resourceutil.DeleteWorkflowSuspendedReason {
 		resourceutil.MarkDeleteWorkflowSuspended(logger, rr)
 		return r.Client.Status().Update(ctx, rr)
@@ -1240,11 +1352,11 @@ func (r *DynamicResourceRequestController) setDeleteWorkflowSuspendedCondition(c
 }
 
 type worksStatus struct {
-	items                      []v1alpha1.Work
+	items                      []platformv1alpha1.Work
 	failed, misplaced, pending []string
 }
 
-func (r *DynamicResourceRequestController) getWorksStatus(ctx context.Context, logger logr.Logger, rr *unstructured.Unstructured, workLabels map[string]string) (worksStatus, error) {
+func (r *DynamicResourceRequestController) getWorksStatus(ctx context.Context, logger logr.Logger, namespace string, workLabels map[string]string) (worksStatus, error) {
 	workSelectorLabel := labels.FormatLabels(workLabels)
 	selector, err := labels.Parse(workSelectorLabel)
 	if err != nil {
@@ -1252,20 +1364,20 @@ func (r *DynamicResourceRequestController) getWorksStatus(ctx context.Context, l
 		return worksStatus{}, err
 	}
 
-	var works v1alpha1.WorkList
+	var works platformv1alpha1.WorkList
 	err = r.Client.List(ctx, &works, &client.ListOptions{
-		Namespace:     rr.GetNamespace(),
+		Namespace:     namespace,
 		LabelSelector: selector,
 	})
 	if err != nil {
-		logging.Error(logger, err, "failed listing works", "namespace", rr.GetNamespace(), "labelSelector", workSelectorLabel)
+		logging.Error(logger, err, "failed listing works", "namespace", namespace, "labelSelector", workSelectorLabel)
 		return worksStatus{}, err
 	}
 
-	slices.SortFunc(works.Items, func(a, b v1alpha1.Work) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(works.Items, func(a, b platformv1alpha1.Work) int { return strings.Compare(a.Name, b.Name) })
 	var status worksStatus
 	for _, work := range works.Items {
-		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
+		if work.GetLabels()[platformv1alpha1.DryRunSummaryLabel] == "true" {
 			continue
 		}
 		status.items = append(status.items, work)
@@ -1299,7 +1411,7 @@ func removeWorkflowCounters(rr *unstructured.Unstructured) bool {
 	return removed
 }
 
-func ensureRRKratixWorkflowStatusIsSetup(rr *unstructured.Unstructured, pipelines []v1alpha1.PipelineJobResources) (bool, error) {
+func ensureRRKratixWorkflowStatusIsSetup(rr *unstructured.Unstructured, pipelines []platformv1alpha1.PipelineJobResources) (bool, error) {
 	existingPipelines, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", "configure", "pipelines")
 	if err != nil {
 		return false, err
@@ -1319,21 +1431,22 @@ func ensureRRKratixWorkflowStatusIsSetup(rr *unstructured.Unstructured, pipeline
 	return false, nil
 }
 
-func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1alpha1.Promise, promiseVersion string, resourceRequest *unstructured.Unstructured) (ctrl.Result, error) {
-	if resourceutil.FinalizersAreDeleted(resourceRequest, r.getRRFinalizers()) {
+func (r *DynamicResourceRequestController) deleteResources(o opts, promise *platformv1alpha1.Promise, promiseVersion string, resourceRequest *unstructured.Unstructured) (ctrl.Result, error) {
+	if isWrittenAsV1(promise) {
+		return r.deleteV1(o, promise, promiseVersion, resourceRequest)
+	}
+
+	if resourceutil.FinalizersAreDeleted(resourceRequest, workflowRRFinalizers) {
 		if err := r.ensureResourceBindingRemoved(o, resourceRequest, promise); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
 
-	namespace := resourceRequest.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
+	namespace := promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), r.isDryRun(resourceRequest))
 
 	if controllerutil.ContainsFinalizer(resourceRequest, runDeleteWorkflowsFinalizer) {
-		pipelineResources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionDelete, resourceRequest, promiseVersion, o.logger)
+		pipelineResources, err := promise.GenerateResourcePipelines(platformv1alpha1.WorkflowActionDelete, resourceRequest, promiseVersion, r.isDryRun(resourceRequest), o.logger)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1369,11 +1482,16 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1al
 	}
 
 	if controllerutil.ContainsFinalizer(resourceRequest, workFinalizer) {
-		remaining, err := r.deleteWork(o, resourceRequest, workFinalizer, namespace)
+		// A request labelled as a dry run after it ran live has Works in both places.
+		worksNamespaces := []string{
+			promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), false),
+			promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), r.DryRunEnabled),
+		}
+		remaining, err := r.deleteWork(o, resourceRequest, workFinalizer, worksNamespaces)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.reportWorkRemovalDelivery(o, resourceRequest, remaining)
+		return r.updateReconciledConditionWhileWorksAreRemoved(o, resourceRequest, remaining)
 	}
 
 	if controllerutil.ContainsFinalizer(resourceRequest, removeAllWorkflowJobsFinalizer) {
@@ -1395,13 +1513,13 @@ func (r *DynamicResourceRequestController) deleteResources(o opts, promise *v1al
 	return fastRequeue, nil
 }
 
-func (r *DynamicResourceRequestController) handleSuspendedDeleteWorkflow(o opts, resourceRequest *unstructured.Unstructured, pipelineResources []v1alpha1.PipelineJobResources) (bool, ctrl.Result, error) {
+func (r *DynamicResourceRequestController) handleSuspendedDeleteWorkflow(o opts, resourceRequest *unstructured.Unstructured, pipelineResources []platformv1alpha1.PipelineJobResources) (bool, ctrl.Result, error) {
 	passiveRequeue, requeueResult, err := r.reconcileSuspendedWorkflow(o.ctx, o.logger, resourceRequest, pipelineResources)
 	if !passiveRequeue && requeueResult == nil && err == nil {
 		return false, ctrl.Result{}, nil
 	}
 
-	if passiveRequeue && err == nil && resourceRequest.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true" {
+	if passiveRequeue && err == nil && resourceRequest.GetLabels()[platformv1alpha1.WorkflowSuspendedLabel] == "true" {
 		if setErr := r.setDeleteWorkflowSuspendedCondition(o.ctx, o.logger, resourceRequest); setErr != nil {
 			return true, ctrl.Result{}, setErr
 		}
@@ -1412,7 +1530,7 @@ func (r *DynamicResourceRequestController) handleSuspendedDeleteWorkflow(o opts,
 	return true, ctrl.Result{}, err
 }
 
-func (r *DynamicResourceRequestController) handleDeletePipelineFailure(o opts, promise *v1alpha1.Promise, resourceRequest *unstructured.Unstructured, err error) {
+func (r *DynamicResourceRequestController) handleDeletePipelineFailure(o opts, promise *platformv1alpha1.Promise, resourceRequest *unstructured.Unstructured, err error) {
 	if !errors.Is(err, workflow.ErrDeletePipelineFailed) {
 		return
 	}
@@ -1428,7 +1546,7 @@ func (r *DynamicResourceRequestController) handleDeletePipelineFailure(o opts, p
 
 // ensureResourceBindingRemoved deletes the ResourceBinding for this resource request if it exists.
 // It is used at the end of delete reconciliation once all RR finalizers are cleared.
-func (r *DynamicResourceRequestController) ensureResourceBindingRemoved(o opts, rr *unstructured.Unstructured, promise *v1alpha1.Promise) error {
+func (r *DynamicResourceRequestController) ensureResourceBindingRemoved(o opts, rr *unstructured.Unstructured, promise *platformv1alpha1.Promise) error {
 	resourceBinding, err := r.fetchResourceBinding(o.ctx, rr, promise)
 	if err != nil {
 		if errors.Is(err, errResourceBindingNotFound) {
@@ -1442,7 +1560,7 @@ func (r *DynamicResourceRequestController) ensureResourceBindingRemoved(o opts, 
 	return nil
 }
 
-func (r *DynamicResourceRequestController) deleteResourceBinding(o opts, rr *unstructured.Unstructured, promise *v1alpha1.Promise, finalizer string) error {
+func (r *DynamicResourceRequestController) deleteResourceBinding(o opts, rr *unstructured.Unstructured, promise *platformv1alpha1.Promise, finalizer string) error {
 	resourceBinding, err := r.fetchResourceBinding(o.ctx, rr, promise)
 	if err != nil {
 		if errors.Is(err, errResourceBindingNotFound) {
@@ -1467,8 +1585,7 @@ func (r *DynamicResourceRequestController) deleteResourceBinding(o opts, rr *uns
 	return nil
 }
 
-// reportWorkRemovalDelivery sets Reconciled while a remaining Work's removal awaits delivery, failed or was rejected
-func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, resourceRequest *unstructured.Unstructured, works []v1alpha1.Work) (ctrl.Result, error) {
+func (r *DynamicResourceRequestController) updateReconciledConditionWhileWorksAreRemoved(o opts, resourceRequest *unstructured.Unstructured, works []platformv1alpha1.Work) (ctrl.Result, error) {
 	deliveries := resourceutil.DeliveryEntries(works)
 	writeFailed := resourceutil.AnyWorkWriteFailed(works)
 	if len(deliveries) == 0 && !writeFailed {
@@ -1476,7 +1593,7 @@ func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, res
 	}
 
 	rejected := slices.ContainsFunc(deliveries, func(entry resourceutil.DeliveryEntry) bool {
-		return entry.Reason == v1alpha1.WorkloadsRejectedReason
+		return entry.Reason == platformv1alpha1.WorkloadsRejectedReason
 	})
 	var changed bool
 	if rejected || writeFailed {
@@ -1496,10 +1613,16 @@ func (r *DynamicResourceRequestController) reportWorkRemovalDelivery(o opts, res
 }
 
 // deleteWork returns the Works still to be removed
-func (r *DynamicResourceRequestController) deleteWork(o opts, resourceRequest *unstructured.Unstructured, finalizer, namespace string) ([]v1alpha1.Work, error) {
-	works, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName())
-	if err != nil {
-		return nil, err
+func (r *DynamicResourceRequestController) deleteWork(
+	o opts, resourceRequest *unstructured.Unstructured, finalizer string, namespaces []string,
+) ([]platformv1alpha1.Work, error) {
+	var works []platformv1alpha1.Work
+	for _, namespace := range slices.Compact(slices.Sorted(slices.Values(namespaces))) {
+		found, err := resourceutil.GetAllWorksForResource(r.Client, namespace, r.PromiseIdentifier, resourceRequest.GetName(), resourceRequest.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
+		works = append(works, found...)
 	}
 
 	if len(works) == 0 {
@@ -1537,9 +1660,9 @@ func (r *DynamicResourceRequestController) deleteWorkflows(o opts, resourceReque
 	}
 
 	jobLabels := map[string]string{
-		v1alpha1.PromiseNameLabel:  r.PromiseIdentifier,
-		v1alpha1.ResourceNameLabel: resourceRequest.GetName(),
-		v1alpha1.WorkflowTypeLabel: string(v1alpha1.WorkflowTypeResource),
+		platformv1alpha1.PromiseNameLabel:  r.PromiseIdentifier,
+		platformv1alpha1.ResourceNameLabel: resourceRequest.GetName(),
+		platformv1alpha1.WorkflowTypeLabel: string(platformv1alpha1.WorkflowTypeResource),
 	}
 
 	resourcesRemaining, err := deleteAllResourcesWithKindMatchingLabel(o, &jobGVK, jobLabels)
@@ -1557,26 +1680,26 @@ func (r *DynamicResourceRequestController) deleteWorkflows(o opts, resourceReque
 	return nil
 }
 
-func workflowsCompletedSuccessfully(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowsCompletedSuccessfully(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionTrue &&
+		workflowCompletedCondition.Status == metav1.ConditionTrue &&
 		workflowCompletedCondition.Reason == resourceutil.PipelinesExecutedSuccessfully
 }
 
-func workflowCompletedWithFailure(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowCompletedWithFailure(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionFalse &&
+		workflowCompletedCondition.Status == metav1.ConditionFalse &&
 		workflowCompletedCondition.Reason == resourceutil.ConfigureWorkflowCompletedFailedReason
 }
 
-func workflowInProgress(workflowCompletedCondition *clusterv1.Condition) bool {
+func workflowInProgress(workflowCompletedCondition *metav1.Condition) bool {
 	return workflowCompletedCondition != nil &&
-		workflowCompletedCondition.Status == v1.ConditionFalse &&
+		workflowCompletedCondition.Status == metav1.ConditionFalse &&
 		(workflowCompletedCondition.Reason == resourceutil.PipelinesInProgressReason ||
 			workflowCompletedCondition.Reason == resourceutil.WaitingForPipelineOutputReason)
 }
 
-func (r *DynamicResourceRequestController) nextReconciliation(logger logr.Logger, promiseRevisionUsed *v1alpha1.PromiseRevision) ctrl.Result {
+func (r *DynamicResourceRequestController) nextReconciliation(logger logr.Logger, promiseRevisionUsed *platformv1alpha1.PromiseRevision) ctrl.Result {
 	interval, source := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
 	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source)
 	return ctrl.Result{RequeueAfter: interval}
@@ -1586,7 +1709,7 @@ func (r *DynamicResourceRequestController) restartOnReconciliationInterval(
 	ctx context.Context,
 	logger logr.Logger,
 	rr *unstructured.Unstructured,
-	completedCond *clusterv1.Condition,
+	completedCond *metav1.Condition,
 	forcePipelineRun bool,
 ) (bool, error) {
 	if forcePipelineRun && notManualReconcile(rr) {
@@ -1620,11 +1743,11 @@ func (r *DynamicResourceRequestController) removeManualReconcileLabel(ctx contex
 	return r.Client.Update(ctx, rr)
 }
 
-func (r *DynamicResourceRequestController) promiseCannotFulfilResourceRequests(promise *v1alpha1.Promise) bool {
+func (r *DynamicResourceRequestController) promiseCannotFulfilResourceRequests(promise *platformv1alpha1.Promise) bool {
 	if !*r.CanCreateResources {
 		return true
 	}
-	condition := promise.GetCondition(v1alpha1.PromiseAvailableConditionType)
+	condition := promise.GetCondition(platformv1alpha1.PromiseAvailableConditionType)
 	return condition != nil && condition.Status == metav1.ConditionFalse
 }
 
@@ -1653,8 +1776,8 @@ func (r *DynamicResourceRequestController) ensurePromiseIsAvailable(ctx context.
 func (r *DynamicResourceRequestController) fetchResourceBinding(
 	ctx context.Context,
 	rr *unstructured.Unstructured,
-	promise *v1alpha1.Promise,
-) (*v1alpha1.ResourceBinding, error) {
+	promise *platformv1alpha1.Promise,
+) (*platformv1alpha1.ResourceBinding, error) {
 	return findResourceBinding(ctx, r.Client, rr.GetNamespace(), rr.GetName(), promise.GetName())
 }
 
@@ -1662,10 +1785,10 @@ func (r *DynamicResourceRequestController) fetchResourceBinding(
 // of the resource request to pin a version is adopted rather than duplicated.
 func findResourceBinding(
 	ctx context.Context,
-	c client.Client,
+	c client.Reader,
 	namespace, resourceName, promiseName string,
-) (*v1alpha1.ResourceBinding, error) {
-	bindings := &v1alpha1.ResourceBindingList{}
+) (*platformv1alpha1.ResourceBinding, error) {
+	bindings := &platformv1alpha1.ResourceBindingList{}
 	if err := c.List(ctx, bindings, &client.ListOptions{
 		Namespace:     namespace,
 		LabelSelector: labels.SelectorFromSet(resourceBindingLabelsFor(resourceName, promiseName)),
@@ -1692,15 +1815,15 @@ func notManualReconcile(rr client.Object) bool {
 }
 
 func isWorkflowSuspended(rr client.Object) bool {
-	return rr.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true"
+	return rr.GetLabels()[platformv1alpha1.WorkflowSuspendedLabel] == "true"
 }
 
 func notWorkflowSuspended(rr client.Object) bool {
 	return !isWorkflowSuspended(rr)
 }
 
-func getPromiseRevisionForReconcile(ctx context.Context, rr *unstructured.Unstructured, baseLogger logr.Logger, r *DynamicResourceRequestController, promise *v1alpha1.Promise) (*v1alpha1.PromiseRevision, *v1alpha1.ResourceBinding, error) {
-	var promiseRevisionToUse *v1alpha1.PromiseRevision
+func getPromiseRevisionForReconcile(ctx context.Context, rr *unstructured.Unstructured, baseLogger logr.Logger, r *DynamicResourceRequestController, promise *platformv1alpha1.Promise) (*platformv1alpha1.PromiseRevision, *platformv1alpha1.ResourceBinding, error) {
+	var promiseRevisionToUse *platformv1alpha1.PromiseRevision
 
 	statusPromiseVersion := resourceutil.GetStatus(rr, resourcePromiseVersionStatus)
 	resourceBinding, err := r.fetchResourceBinding(ctx, rr, promise)
@@ -1717,11 +1840,11 @@ func getPromiseRevisionForReconcile(ctx context.Context, rr *unstructured.Unstru
 	}
 
 	if resourceBinding == nil {
-		resourceBinding = &v1alpha1.ResourceBinding{
-			Spec: v1alpha1.ResourceBindingSpec{
+		resourceBinding = &platformv1alpha1.ResourceBinding{
+			Spec: platformv1alpha1.ResourceBindingSpec{
 				Version: LatestVersion,
 			},
-			Status: v1alpha1.ResourceBindingStatus{
+			Status: platformv1alpha1.ResourceBindingStatus{
 				LastAppliedVersion: statusPromiseVersion,
 			},
 		}
@@ -1730,7 +1853,7 @@ func getPromiseRevisionForReconcile(ctx context.Context, rr *unstructured.Unstru
 	return promiseRevisionToUse, resourceBinding, nil
 }
 
-func getPromiseRevisionForDelete(ctx context.Context, rr *unstructured.Unstructured, baseLogger logr.Logger, r *DynamicResourceRequestController, promise *v1alpha1.Promise) (*v1alpha1.PromiseRevision, *v1alpha1.ResourceBinding, error) {
+func getPromiseRevisionForDelete(ctx context.Context, rr *unstructured.Unstructured, baseLogger logr.Logger, r *DynamicResourceRequestController, promise *platformv1alpha1.Promise) (*platformv1alpha1.PromiseRevision, *platformv1alpha1.ResourceBinding, error) {
 	statusPromiseVersion := resourceutil.GetStatus(rr, resourcePromiseVersionStatus)
 	resourceBinding, err := r.fetchResourceBinding(ctx, rr, promise)
 	if err != nil && !errors.Is(err, errResourceBindingNotFound) {
@@ -1751,11 +1874,11 @@ func getPromiseRevisionForDelete(ctx context.Context, rr *unstructured.Unstructu
 		if applied != "" && applied != LatestVersion {
 			specVer = applied
 		}
-		resourceBinding = &v1alpha1.ResourceBinding{
-			Spec: v1alpha1.ResourceBindingSpec{
+		resourceBinding = &platformv1alpha1.ResourceBinding{
+			Spec: platformv1alpha1.ResourceBindingSpec{
 				Version: specVer,
 			},
-			Status: v1alpha1.ResourceBindingStatus{
+			Status: platformv1alpha1.ResourceBindingStatus{
 				LastAppliedVersion: statusPromiseVersion,
 			},
 		}
@@ -1770,7 +1893,7 @@ func getPromiseRevisionForDelete(ctx context.Context, rr *unstructured.Unstructu
 // lastAppliedVersion is used (so binding.spec.version "latest" does not re-resolve at
 // delete time). If both promiseVersion and lastAppliedVersion are empty, returns ""
 // (caller resolves latest).
-func resolveAppliedVersionForDelete(rr *unstructured.Unstructured, binding *v1alpha1.ResourceBinding) string {
+func resolveAppliedVersionForDelete(rr *unstructured.Unstructured, binding *platformv1alpha1.ResourceBinding) string {
 	pv := resourceutil.GetStatus(rr, resourcePromiseVersionStatus)
 	if pv != "" {
 		return pv
@@ -1781,8 +1904,8 @@ func resolveAppliedVersionForDelete(rr *unstructured.Unstructured, binding *v1al
 	return ""
 }
 
-func fetchRevisionForDelete(ctx context.Context, c client.Client, promise *v1alpha1.Promise,
-	rr *unstructured.Unstructured, binding *v1alpha1.ResourceBinding) (*v1alpha1.PromiseRevision, error) {
+func fetchRevisionForDelete(ctx context.Context, c client.Client, promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured, binding *platformv1alpha1.ResourceBinding) (*platformv1alpha1.PromiseRevision, error) {
 	applied := resolveAppliedVersionForDelete(rr, binding)
 	if applied == "" || applied == LatestVersion {
 		return latestRevision(ctx, c, promise)
@@ -1790,7 +1913,7 @@ func fetchRevisionForDelete(ctx context.Context, c client.Client, promise *v1alp
 	return promiseRevisionByExactVersion(ctx, c, promise, applied)
 }
 
-func resourceBindingLabels(rr *unstructured.Unstructured, promise *v1alpha1.Promise) map[string]string {
+func resourceBindingLabels(rr *unstructured.Unstructured, promise *platformv1alpha1.Promise) map[string]string {
 	return resourceBindingLabelsFor(rr.GetName(), promise.GetName())
 }
 
@@ -1798,8 +1921,8 @@ func resourceBindingLabels(rr *unstructured.Unstructured, promise *v1alpha1.Prom
 // resource. These labels, not the object's name, are how Kratix finds a Binding; the
 // deterministic name is only used to name one that does not exist yet.
 func resourceBindingLabelsFor(resourceName, promiseName string) map[string]string {
-	l := v1alpha1.GenerateSharedLabelsForPromise(promiseName)
-	l[v1alpha1.ResourceNameLabel] = resourceNameLabelValue(resourceName)
+	l := platformv1alpha1.GenerateSharedLabelsForPromise(promiseName)
+	l[platformv1alpha1.ResourceNameLabel] = resourceNameLabelValue(resourceName)
 	return l
 }
 
@@ -1814,8 +1937,8 @@ func resourceNameLabelValue(resourceName string) string {
 	return objectutil.GenerateDeterministicObjectName(resourceName)
 }
 
-func latestRevision(ctx context.Context, c client.Client, promise *v1alpha1.Promise) (*v1alpha1.PromiseRevision, error) {
-	revisionList := &v1alpha1.PromiseRevisionList{}
+func latestRevision(ctx context.Context, c client.Client, promise *platformv1alpha1.Promise) (*platformv1alpha1.PromiseRevision, error) {
+	revisionList := &platformv1alpha1.PromiseRevisionList{}
 	if err := c.List(ctx, revisionList, &client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(promise.GenerateSharedLabels()),
 	}); err != nil {
@@ -1833,15 +1956,15 @@ func latestRevision(ctx context.Context, c client.Client, promise *v1alpha1.Prom
 		promise.GetName(), errNoLatestPromiseRevisionYet)
 }
 
-func promiseRevisionByExactVersion(ctx context.Context, c client.Client, promise *v1alpha1.Promise, version string) (*v1alpha1.PromiseRevision, error) {
-	revisionList := &v1alpha1.PromiseRevisionList{}
+func promiseRevisionByExactVersion(ctx context.Context, c client.Client, promise *platformv1alpha1.Promise, version string) (*platformv1alpha1.PromiseRevision, error) {
+	revisionList := &platformv1alpha1.PromiseRevisionList{}
 	if err := c.List(ctx, revisionList, &client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(promise.GenerateSharedLabels()),
 	}); err != nil {
 		return nil, err
 	}
 
-	revisions := []v1alpha1.PromiseRevision{}
+	revisions := []platformv1alpha1.PromiseRevision{}
 	for i := range revisionList.Items {
 		revision := &revisionList.Items[i]
 		if revision.Spec.Version == version {
@@ -1860,9 +1983,9 @@ func promiseRevisionByExactVersion(ctx context.Context, c client.Client, promise
 	return &revisions[0], nil
 }
 
-func fetchRevision(ctx context.Context, c client.Client, promise *v1alpha1.Promise,
-	binding *v1alpha1.ResourceBinding, promiseVersionFromRRStatus string,
-) (*v1alpha1.PromiseRevision, error) {
+func fetchRevision(ctx context.Context, c client.Client, promise *platformv1alpha1.Promise,
+	binding *platformv1alpha1.ResourceBinding, promiseVersionFromRRStatus string,
+) (*platformv1alpha1.PromiseRevision, error) {
 	// there is a scenario where the PromiseVersion from resource request status
 	//  is set, but no resource binding exists, which means the resource binding was
 	// deleted at some point.
@@ -1892,16 +2015,16 @@ func updateObservedGeneration(
 	return opts.client.Status().Update(opts.ctx, rr)
 }
 
-func shouldForcePipelineRun(completedCond *clusterv1.Condition, reconciliationInterval time.Duration, reconcileAfterFailure bool) bool {
+func shouldForcePipelineRun(completedCond *metav1.Condition, reconciliationInterval time.Duration, reconcileAfterFailure bool) bool {
 	if completedCond == nil || time.Since(completedCond.LastTransitionTime.Time) <= reconciliationInterval {
 		return false
 	}
-	return completedCond.Status == v1.ConditionTrue ||
+	return completedCond.Status == metav1.ConditionTrue ||
 		(reconcileAfterFailure && workflowCompletedWithFailure(completedCond))
 }
 
 func (r *DynamicResourceRequestController) setPromiseLabels(ctx context.Context, promiseName string, rr *unstructured.Unstructured, resourceLabels map[string]string, logger logr.Logger) error {
-	resourceLabels[v1alpha1.PromiseNameLabel] = promiseName
+	resourceLabels[platformv1alpha1.PromiseNameLabel] = promiseName
 	rr.SetLabels(resourceLabels)
 	if err := r.Client.Update(ctx, rr); err != nil {
 		logging.Error(logger, err, "failed updating resource request with promise label")
@@ -1910,9 +2033,14 @@ func (r *DynamicResourceRequestController) setPromiseLabels(ctx context.Context,
 	return nil
 }
 
-func (r *DynamicResourceRequestController) getRRFinalizers() []string {
-	return []string{workFinalizer, removeAllWorkflowJobsFinalizer, runDeleteWorkflowsFinalizer, resourceBindingFinalizer}
+func rrFinalizers(promise *platformv1alpha1.Promise) []string {
+	if isWrittenAsV1(promise) {
+		return []string{stepsCleanupFinalizer}
+	}
+	return workflowRRFinalizers
 }
+
+var workflowRRFinalizers = []string{workFinalizer, removeAllWorkflowJobsFinalizer, runDeleteWorkflowsFinalizer, resourceBindingFinalizer}
 
 func getResourceLabels(rr *unstructured.Unstructured) map[string]string {
 	labels := rr.GetLabels()
@@ -1923,7 +2051,7 @@ func getResourceLabels(rr *unstructured.Unstructured) map[string]string {
 }
 
 func shouldUpdateLastSuccessfulConfigureWorkflowTime(
-	workflowCompletedCondition *clusterv1.Condition,
+	workflowCompletedCondition *metav1.Condition,
 	rr *unstructured.Unstructured,
 ) bool {
 	lastTransitionTime := workflowCompletedCondition.LastTransitionTime.Format(time.RFC3339)
@@ -1933,7 +2061,7 @@ func shouldUpdateLastSuccessfulConfigureWorkflowTime(
 	return lastTransitionTime != lastSuccessfulLegacy || lastTransitionTime != lastSuccessfulKratix
 }
 
-func updateLastSuccessfulConfigureWorkflowTime(workflowCompletedCondition *clusterv1.Condition, rr *unstructured.Unstructured, opts opts) error {
+func updateLastSuccessfulConfigureWorkflowTime(workflowCompletedCondition *metav1.Condition, rr *unstructured.Unstructured, opts opts) error {
 	lastTransitionTime := workflowCompletedCondition.LastTransitionTime.Format(time.RFC3339)
 	resourceutil.SetStatus(rr, opts.logger, "lastSuccessfulConfigureWorkflowTime", lastTransitionTime)
 	if err := resourceutil.SetKratixWorkflowsStatus(rr, "lastSuccessfulConfigureWorkflowTime", lastTransitionTime); err != nil {
@@ -1952,7 +2080,7 @@ func nextRetryAtForResource(rr *unstructured.Unstructured) (time.Time, error) {
 		return time.Time{}, err
 	}
 	for _, pipeline := range pipelines {
-		if pipeline["phase"] == v1alpha1.WorkflowPhaseSuspended {
+		if pipeline["phase"] == platformv1alpha1.WorkflowPhaseSuspended {
 			if v, ok := pipeline["nextRetryAt"].(string); ok && v != "" {
 				return time.Parse(time.RFC3339, v)
 			}
@@ -1961,7 +2089,7 @@ func nextRetryAtForResource(rr *unstructured.Unstructured) (time.Time, error) {
 	return time.Time{}, nil
 }
 
-func addDynamicResourceRequestSpanAttributes(traceCtx *reconcileTrace, promise *v1alpha1.Promise, rr *unstructured.Unstructured) {
+func addDynamicResourceRequestSpanAttributes(traceCtx *reconcileTrace, promise *platformv1alpha1.Promise, rr *unstructured.Unstructured) {
 	traceCtx.AddAttributes(
 		attribute.String("kratix.promise.name", promise.GetName()),
 		attribute.String("kratix.resource_request.name", rr.GetName()),

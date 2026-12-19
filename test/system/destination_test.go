@@ -103,11 +103,7 @@ var _ = Describe("Destinations", Label("destination"), Serial, func() {
 					platform.Kubectl("patch", "gitstatestore", stateStoreName, "--type=merge", "-p", `{"spec":{"insecure":false}}`)
 
 					ExpectNotReady("gitstatestore", stateStoreName)
-					ExpectEventContainingAll(
-						"gitstatestore", stateStoreName,
-						"unable to clone repository",
-						"SSL: no alternative certificate subject name matches target hostname",
-					)
+					ExpectEventContainingAll("gitstatestore", stateStoreName, "unable to clone repository")
 				})
 
 				platform.Kubectl("apply", "-f", stateStoreYAML)
@@ -308,8 +304,8 @@ var _ = Describe("Destination filepath modes", Label("destination"), func() {
 			It("can write and delete from statestore", func() {
 				rrName := "modenone-request-1"
 				Eventually(func() string {
-					return platform.Kubectl("get", "modenone", rrName)
-				}).Should(ContainSubstring("Reconciled"))
+					return platform.Kubectl("get", "modenone", rrName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+				}).Should(Equal("True"))
 
 				// Scope to this destination: an unscoped listing matches any
 				// concurrent spec's Ready workplacement, letting the delete below

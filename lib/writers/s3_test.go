@@ -179,4 +179,32 @@ var _ = Describe("S3", func() {
 			})
 		})
 	})
+
+	Describe("UpdateFiles path containment", func() {
+		var containmentLogger logr.Logger
+
+		BeforeEach(func() {
+			containmentLogger = ctrl.Log.WithName("s3-containment")
+		})
+
+		It("refuses a workload whose filepath escapes the destination directory", func() {
+			w := &writers.S3Writer{Path: "platform", Log: containmentLogger}
+
+			_, err := w.UpdateFiles("dest/resources", "", []v1alpha1.Workload{
+				{Filepath: "../../../outside.yaml", Content: "kind: ConfigMap"},
+			}, nil)
+
+			Expect(err).To(MatchError(writers.ErrPathOutsideDestination))
+		})
+
+		It("refuses a workload targeting a sibling that shares the directory-name prefix", func() {
+			w := &writers.S3Writer{Path: "platform", Log: containmentLogger}
+
+			_, err := w.UpdateFiles("dest/resources", "", []v1alpha1.Workload{
+				{Filepath: "../resources-sibling/other.yaml", Content: "kind: ConfigMap"},
+			}, nil)
+
+			Expect(err).To(MatchError(writers.ErrPathOutsideDestination))
+		})
+	})
 })

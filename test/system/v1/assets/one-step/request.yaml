@@ -1,0 +1,7 @@
+apiVersion: test.kratix.io/v1alpha1
+kind: OneStep
+metadata:
+  name: one-step-req
+  namespace: default
+spec:
+  colour: blue

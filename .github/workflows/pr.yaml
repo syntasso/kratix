@@ -3,11 +3,12 @@ name: Test Kratix
 on:
   pull_request:
     branches: [ "main" ]
+  merge_group:
 
 jobs:
   run-tests:
     uses: syntasso/ci/.github/workflows/test-kratix.yaml@main
     secrets: inherit
     with:
-      sha: ${{ github.event.pull_request.head.sha }}
-      message: ${{ github.event.pull_request.title }}
+      sha: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+      message: ${{ github.event.pull_request.title || github.event.merge_group.head_commit.message }}

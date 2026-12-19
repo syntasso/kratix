@@ -171,11 +171,27 @@ var _ = Describe("Pipeline", func() {
 					Expect(f.Namespace).To(Equal("whale"))
 				})
 			})
+
+			When("the Promise pipelineNamespace is set", func() {
+				It("uses that namespace", func() {
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
+					Expect(f.Namespace).To(Equal("dolphin"))
+				})
+			})
+
+			When("only the resource pipelineNamespace is set", func() {
+				It("uses the system namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForPromise(promise, v1alpha1.WorkflowActionConfigure)
+					Expect(f.Namespace).To(Equal(v1alpha1.SystemNamespace))
+				})
+			})
 		})
 
 		Describe("ForResource", func() {
 			It("sets the appropriate fields", func() {
-				f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+				f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
 				Expect(f).ToNot(BeNil())
 				Expect(f.ID).To(Equal(promise.GetName() + "-resource-configure-pipelineName"))
 				Expect(f.Promise).To(Equal(promise))
@@ -196,16 +212,32 @@ var _ = Describe("Pipeline", func() {
 				Expect(err).ToNot(HaveOccurred())
 				promise.Spec.API = &runtime.RawExtension{Raw: rawCrd}
 
-				f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+				f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
 				Expect(f.ClusterScoped).To(BeTrue())
 			})
 
 			When("promise workflow config pipelineNamespace is set", func() {
 				It("uses that namespace", func() {
 					promise.Spec.Workflows.Config.PipelineNamespace = "whale"
-					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
 					Expect(f).ToNot(BeNil())
 					Expect(f.Namespace).To(Equal("whale"))
+				})
+			})
+
+			When("the resource pipelineNamespace is set", func() {
+				It("uses that namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
+					Expect(f.Namespace).To(Equal("dolphin"))
+				})
+			})
+
+			When("only the Promise pipelineNamespace is set", func() {
+				It("uses the request namespace", func() {
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dolphin"}
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
+					Expect(f.Namespace).To(Equal(resourceRequest.GetNamespace()))
 				})
 			})
 		})
@@ -1853,7 +1885,7 @@ var _ = Describe("Pipeline", func() {
 
 				BeforeEach(func() {
 					promise.Spec.Workflows.Config.PipelineNamespace = "test100"
-					f = pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest)
+					f = pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
 					Expect(f).ToNot(BeNil())
 					Expect(f.Namespace).To(Equal("test100"))
 					var err error
@@ -1923,7 +1955,7 @@ var _ = Describe("Pipeline", func() {
 
 				BeforeEach(func() {
 					promise.Spec.Workflows.Config.PipelineNamespace = "test200"
-					f = pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionDelete, resourceRequest)
+					f = pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionDelete, resourceRequest, false)
 					Expect(f).ToNot(BeNil())
 					Expect(f.Namespace).To(Equal("test200"))
 				})
@@ -1949,6 +1981,58 @@ var _ = Describe("Pipeline", func() {
 							HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, resourceRequest.GetNamespace()),
 						))
 					}
+				})
+			})
+		})
+
+		Describe("pipeline namespaces by workflow type", func() {
+			var generateJob func() *batchv1.Job
+
+			BeforeEach(func() {
+				generateJob = func() *batchv1.Job {
+					GinkgoHelper()
+					f := pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
+					resources, err := f.Resources(nil)
+					Expect(err).ToNot(HaveOccurred())
+					return resources.Job
+				}
+			})
+
+			workWriterArgs := func(job *batchv1.Job) []string {
+				containers := job.Spec.Template.Spec.InitContainers
+				return containers[len(containers)-1].Args
+			}
+
+			When("only the Promise pipelineNamespace is set", func() {
+				It("generates the same resource job as when no namespace is set", func() {
+					expected := generateJob()
+
+					promise.Spec.Workflows.Config.Promise = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "promise-ns"}
+					job := generateJob()
+
+					Expect(job.GetNamespace()).To(Equal("factoryNamespace"))
+					withoutRandomSuffix := func(name string) string { return name[:strings.LastIndex(name, "-")] }
+					Expect(withoutRandomSuffix(job.GetName())).To(Equal(withoutRandomSuffix(expected.GetName())))
+					// The hash covers the Promise spec, so it changes with any spec field.
+					Expect(job.GetLabels()).To(HaveKey(v1alpha1.KratixResourceHashLabel))
+					delete(job.Labels, v1alpha1.KratixResourceHashLabel)
+					delete(expected.Labels, v1alpha1.KratixResourceHashLabel)
+					Expect(job.GetLabels()).To(Equal(expected.GetLabels()))
+					Expect(job.GetLabels()).ToNot(HaveKey(v1alpha1.ResourceNamespaceLabel))
+					Expect(workWriterArgs(job)).To(Equal(workWriterArgs(expected)))
+					Expect(workWriterArgs(job)).ToNot(ContainElement("--resource-namespace"))
+				})
+			})
+
+			When("the resource pipelineNamespace is set", func() {
+				It("runs the job there and records the request namespace", func() {
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+					job := generateJob()
+
+					Expect(job.GetNamespace()).To(Equal("resource-ns"))
+					Expect(job.GetName()).To(ContainSubstring("kratix-promiseName-resourceName-factoryNamespace-pipe"))
+					Expect(job.GetLabels()).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, "factoryNamespace"))
+					Expect(workWriterArgs(job)).To(ContainElements("--namespace", "resource-ns", "--resource-namespace", "factoryNamespace"))
 				})
 			})
 		})
@@ -2004,7 +2088,7 @@ var _ = Describe("Pipeline", func() {
 		}
 
 		BeforeEach(func() {
-			factory = pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest)
+			factory = pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
 		})
 
 		It("adds the promise version to the resource configure job", func() {
@@ -2034,7 +2118,7 @@ var _ = Describe("Pipeline", func() {
 		})
 
 		It("adds the promise version to the resource delete job", func() {
-			factory = pipeline.ForResource(promise, "", v1alpha1.WorkflowActionDelete, resourceRequest)
+			factory = pipeline.ForResource(promise, "", v1alpha1.WorkflowActionDelete, resourceRequest, false)
 			factory.PromiseVersion = "v2.0.0"
 			resources, err := factory.Resources(nil)
 			Expect(err).ToNot(HaveOccurred())
@@ -2085,7 +2169,7 @@ var _ = Describe("Pipeline", func() {
 				promise.SetLabels(map[string]string{v1alpha1.PromiseVersionLabel: "v3.0.0"})
 				promise.Spec.Workflows.Resource.Configure = []unstructured.Unstructured{unstructuredPipeline("resource-pipe")}
 
-				resources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, resourceRequest, "v2.0.0", logr.Discard())
+				resources, err := promise.GenerateResourcePipelines(v1alpha1.WorkflowActionConfigure, resourceRequest, "v2.0.0", false, logr.Discard())
 				Expect(err).ToNot(HaveOccurred())
 				Expect(resources).To(HaveLen(1))
 				expectWorkWriterPromiseVersion(resources[0].Job, "v2.0.0")
@@ -2107,7 +2191,7 @@ var _ = Describe("Pipeline", func() {
 				}
 				generate = func(version string) v1alpha1.PipelineJobResources {
 					GinkgoHelper()
-					resources, err := pipeline.ForResource(promise, version, v1alpha1.WorkflowActionConfigure, resourceRequest).Resources(nil)
+					resources, err := pipeline.ForResource(promise, version, v1alpha1.WorkflowActionConfigure, resourceRequest, false).Resources(nil)
 					Expect(err).NotTo(HaveOccurred())
 					return resources
 				}
@@ -2187,7 +2271,7 @@ var _ = Describe("Pipeline", func() {
 		Context("resource pipeline destination selectors ConfigMap", func() {
 			generate := func(version string) v1alpha1.PipelineJobResources {
 				GinkgoHelper()
-				resources, err := pipeline.ForResource(promise, version, v1alpha1.WorkflowActionConfigure, resourceRequest).Resources(nil)
+				resources, err := pipeline.ForResource(promise, version, v1alpha1.WorkflowActionConfigure, resourceRequest, false).Resources(nil)
 				Expect(err).NotTo(HaveOccurred())
 				return resources
 			}
@@ -2405,6 +2489,165 @@ var _ = Describe("Pipeline", func() {
 			})
 		})
 	})
+
+	Describe("dry-run resource pipelines", func() {
+		var resourcesFor = func(f *v1alpha1.PipelineFactory) v1alpha1.PipelineJobResources {
+			GinkgoHelper()
+			f.CRDPlural = "promiseCrdPlural"
+			resources, err := f.Resources(nil)
+			Expect(err).ToNot(HaveOccurred())
+			return resources
+		}
+
+		var allContainers = func(resources v1alpha1.PipelineJobResources) []corev1.Container {
+			GinkgoHelper()
+			podSpec := resources.Job.Spec.Template.Spec
+			return append(append([]corev1.Container{}, podSpec.InitContainers...), podSpec.Containers...)
+		}
+
+		var dryRunEnvVar = corev1.EnvVar{Name: v1alpha1.KratixDryRunEnvVar, Value: "true"}
+
+		var workWriterArgs = func(resources v1alpha1.PipelineJobResources) []string {
+			GinkgoHelper()
+			containers := resources.Job.Spec.Template.Spec.InitContainers
+			return containers[len(containers)-1].Args
+		}
+
+		BeforeEach(func() {
+			resourceRequest.SetNamespace("team-a")
+			promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+			promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+		})
+
+		When("the request is a dry run", func() {
+			BeforeEach(func() {
+				resourceRequest.SetLabels(map[string]string{v1alpha1.DryRunLabel: "true"})
+			})
+
+			When("no dry-run pipeline namespace is set", func() {
+				It("runs in the request namespace, ignoring the live pipeline namespaces", func() {
+					f := pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, true)
+					Expect(f.DryRun).To(BeTrue())
+					Expect(f.Namespace).To(Equal("team-a"))
+
+					resources := resourcesFor(f)
+					Expect(resources.Job.Namespace).To(Equal("team-a"))
+					Expect(resources.Job.Name).To(HavePrefix("kratix-promiseName-resourceName-pipelineName-"))
+					Expect(workWriterArgs(resources)).NotTo(ContainElement("--resource-namespace"))
+					Expect(resources.Job.Labels).NotTo(HaveKey(v1alpha1.ResourceNamespaceLabel))
+					Expect(resources.Shared.ClusterRoles).To(BeEmpty())
+					Expect(resources.Shared.ClusterRoleBindings).To(BeEmpty())
+				})
+			})
+
+			It("tells every container it is a dry run and marks the request hash", func() {
+				for _, action := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
+					resources := resourcesFor(pipeline.ForResource(promise, "", action, resourceRequest, true))
+					Expect(allContainers(resources)).To(HaveEach(HaveField("Env", ContainElement(dryRunEnvVar))), string(action))
+				}
+
+				resources := resourcesFor(pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, true))
+				Expect(resources.Job.Labels).To(HaveKeyWithValue(v1alpha1.KratixResourceHashLabel,
+					combinedHash(promiseHash(promise), resourceHash(resourceRequest), "dry-run")))
+			})
+
+			When("a dry-run pipeline namespace is set", func() {
+				BeforeEach(func() {
+					promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-ns"}
+				})
+
+				It("runs in the dry-run pipeline namespace", func() {
+					f := pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, true)
+					Expect(f.Namespace).To(Equal("dry-ns"))
+
+					resources := resourcesFor(f)
+					Expect(resources.Job.Namespace).To(Equal("dry-ns"))
+					Expect(resources.Job.Name).To(HavePrefix("kratix-promiseName-resourceName-team-a-pipelineName-"))
+					Expect(workWriterArgs(resources)).To(ContainElements("--namespace", "dry-ns"))
+					Expect(strings.Join(workWriterArgs(resources), " ")).To(ContainSubstring("--resource-namespace team-a"))
+					Expect(resources.Job.Labels).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, "team-a"))
+				})
+
+				It("marks the names of the ClusterRole and ClusterRoleBinding for the request namespace", func() {
+					resources := resourcesFor(pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, true))
+
+					expectedName := "promiseName-resource-configure-pipelineName-team-a-dry-run"
+					Expect(resources.Shared.ClusterRoles).To(HaveLen(1))
+					Expect(resources.Shared.ClusterRoles[0].Name).To(Equal(expectedName))
+					Expect(resources.Shared.ClusterRoleBindings).To(HaveLen(1))
+					Expect(resources.Shared.ClusterRoleBindings[0].Name).To(Equal(expectedName))
+					Expect(resources.Shared.ClusterRoleBindings[0].RoleRef.Name).To(Equal(expectedName))
+				})
+
+				It("gives the versioned ClusterRole a different name from the live one", func() {
+					dryRunResources := resourcesFor(pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, resourceRequest, true))
+
+					live := resourceRequest.DeepCopy()
+					live.SetLabels(nil)
+					promise.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: "dry-ns"}
+					liveResources := resourcesFor(pipeline.ForResource(promise, "v1.0.0", v1alpha1.WorkflowActionConfigure, live, false))
+
+					Expect(liveResources.Job.Namespace).To(Equal(dryRunResources.Job.Namespace))
+					Expect(dryRunResources.Shared.ClusterRoles[0].Name).NotTo(Equal(liveResources.Shared.ClusterRoles[0].Name))
+					Expect(dryRunResources.Shared.ClusterRoleBindings[0].Name).NotTo(Equal(liveResources.Shared.ClusterRoleBindings[0].Name))
+				})
+			})
+		})
+
+		When("the request is labelled as a dry run but is not run as one", func() {
+			BeforeEach(func() {
+				resourceRequest.SetLabels(map[string]string{v1alpha1.DryRunLabel: "true"})
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-ns"}
+			})
+
+			It("runs as a live request in the live pipeline namespace with unmarked names", func() {
+				f := pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
+				Expect(f.Namespace).To(Equal("resource-ns"))
+
+				resources := resourcesFor(f)
+				Expect(resources.Job.Namespace).To(Equal("resource-ns"))
+				Expect(resources.Job.Name).To(HavePrefix("kratix-promiseName-resourceName-team-a-pipelineName-"))
+				Expect(strings.Join(workWriterArgs(resources), " ")).To(ContainSubstring("--resource-namespace team-a"))
+				Expect(resources.Job.Labels).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, "team-a"))
+				Expect(resources.Shared.ClusterRoles).To(HaveLen(1))
+				Expect(resources.Shared.ClusterRoles[0].Name).To(Equal("promiseName-resource-configure-pipelineName-team-a"))
+				Expect(resources.Job.Labels).To(HaveKeyWithValue(v1alpha1.KratixResourceHashLabel,
+					combinedHash(promiseHash(promise), resourceHash(resourceRequest))))
+			})
+
+			It("does not tell any container it is a dry run", func() {
+				for _, action := range []v1alpha1.Action{v1alpha1.WorkflowActionConfigure, v1alpha1.WorkflowActionDelete} {
+					resources := resourcesFor(pipeline.ForResource(promise, "", action, resourceRequest, false))
+					Expect(allContainers(resources)).To(HaveEach(HaveField("Env",
+						Not(ContainElement(HaveField("Name", v1alpha1.KratixDryRunEnvVar))))), string(action))
+				}
+			})
+		})
+
+		When("the request is live", func() {
+			BeforeEach(func() {
+				promise.Spec.Workflows.Config.DryRun = &v1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-ns"}
+			})
+
+			It("runs in the live pipeline namespace with unmarked names", func() {
+				f := pipeline.ForResource(promise, "", v1alpha1.WorkflowActionConfigure, resourceRequest, false)
+				Expect(f.DryRun).To(BeFalse())
+				Expect(f.Namespace).To(Equal("resource-ns"))
+
+				resources := resourcesFor(f)
+				Expect(resources.Job.Namespace).To(Equal("resource-ns"))
+				Expect(resources.Job.Name).To(HavePrefix("kratix-promiseName-resourceName-team-a-pipelineName-"))
+				Expect(strings.Join(workWriterArgs(resources), " ")).To(ContainSubstring("--resource-namespace team-a"))
+				Expect(resources.Job.Labels).To(HaveKeyWithValue(v1alpha1.ResourceNamespaceLabel, "team-a"))
+
+				expectedName := "promiseName-resource-configure-pipelineName-team-a"
+				Expect(resources.Shared.ClusterRoles).To(HaveLen(1))
+				Expect(resources.Shared.ClusterRoles[0].Name).To(Equal(expectedName))
+				Expect(resources.Shared.ClusterRoleBindings).To(HaveLen(1))
+				Expect(resources.Shared.ClusterRoleBindings[0].Name).To(Equal(expectedName))
+			})
+		})
+	})
 })
 
 func rbacObjects(resources v1alpha1.PipelineJobResources) []client.Object {
@@ -2481,7 +2724,7 @@ func matchResourceRolesAndBindings(roles []rbacv1.Role, bindings []rbacv1.RoleBi
 	}, rbacv1.PolicyRule{
 		APIGroups: []string{v1alpha1.GroupVersion.Group},
 		Resources: []string{"works"},
-		Verbs:     []string{"*"},
+		Verbs:     []string{"get", "list", "update", "create", "patch"},
 	}))
 
 	Expect(bindings).To(HaveLen(1))

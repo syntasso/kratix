@@ -31,6 +31,8 @@ const (
 	KratixPrefix                         = "kratix.io/"
 	PromiseVersionLabel                  = KratixPrefix + "promise-version"
 	PromiseNameLabel                     = KratixPrefix + "promise-name"
+	AggregateToViewLabel                 = KratixPrefix + "aggregate-to-view"
+	AggregateToEditLabel                 = KratixPrefix + "aggregate-to-edit"
 	ResourceNameLabel                    = KratixPrefix + "resource-name"
 	ResourceNamespaceLabel               = KratixPrefix + "resource-namespace"
 	PipelineNameLabel                    = KratixPrefix + "pipeline-name"
@@ -54,6 +56,10 @@ const (
 	DryRunOwnerLabel                  = KratixPrefix + "dry-run-owner"
 	DryRunResourceNameAnnotation      = KratixPrefix + "dry-run-resource-name"
 	DryRunResourceNamespaceAnnotation = KratixPrefix + "dry-run-resource-namespace"
+
+	// DryRunOwnerNamespaceLabel goes with DryRunOwnerLabel: DryRun names are only unique per
+	// namespace, and DryRuns from many namespaces can share one dry-run pipeline namespace.
+	DryRunOwnerNamespaceLabel = KratixPrefix + "dry-run-owner-namespace"
 
 	// RedeliverLabel on a Work or WorkPlacement asks Kratix to deliver its workloads again, even
 	// after a rejection. Kratix removes it once the delivery is accepted.

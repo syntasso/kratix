@@ -253,8 +253,8 @@ ifeq ($(shell uname -sm),Darwin arm64)
 endif
 
 .PHONY: test
-test: manifests generate fmt vet ## Run unit tests.
-	go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
+test: manifests generate fmt vet envtest ## Run unit tests.
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use -p path $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN))" go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
 
 PLATFORM_CLUSTER_NAME ?= platform
 core-test: quick-start run-core-test
@@ -271,9 +271,19 @@ build-and-push-core-test-image: # for non-kind environment where images cannot b
 # kind apiserver on machines with many cores; override with GINKGO_PROCS=--procs=N.
 GINKGO_PROCS ?= -p
 
+RUN_SYSTEM_TESTS = PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} --coverprofile cover.out ${GINKGO_PROCS} --output-interceptor-mode=none
+
 .PHONY: run-system-test
-run-system-test: fmt vet
-	PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} -r --coverprofile cover.out ${GINKGO_PROCS} --output-interceptor-mode=none ./test/system/
+run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) -r ./test/system/
+
+.PHONY: run-system-test-v1
+run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/v1/
+
+.PHONY: run-system-test-v1alpha1
+run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/
 
 .PHONY: run-git-integration-test
 run-git-integration-test: fmt vet ## Runs the integration test suite for the Git client
@@ -330,9 +340,11 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.6.0
-CONTROLLER_TOOLS_VERSION ?= v0.16.5
+KUSTOMIZE_VERSION ?= v5.8.3
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
 GOLANGCI_LINT_VERSION ?= v2.14.0
+ENVTEST_VERSION ?= release-0.24
+ENVTEST_K8S_VERSION ?= 1.36.x
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -344,6 +356,11 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
 	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: envtest
+envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
+$(ENVTEST): $(LOCALBIN)
+	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.

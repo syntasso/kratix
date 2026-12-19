@@ -122,7 +122,12 @@ func (d *destinationReconcileContext) Reconcile() (ctrl.Result, error) {
 		logging.Debug(d.logger, "updating destination finalizers")
 		if err := d.client.Update(d.ctx, d.destination); err != nil {
 			logging.Error(d.logger, err, "error adding finalizers to destination")
-			return ctrl.Result{}, d.setNotReadyStatus("DestinationFinalizerUpdateFailed", err.Error())
+			if statusErr := d.setNotReadyStatus("DestinationFinalizerUpdateFailed", err.Error()); statusErr != nil {
+				return ctrl.Result{}, errors.Join(err, statusErr)
+			}
+			// setNotReadyStatus is a no-op when the condition is unchanged
+			// return the original finalizer related error so controller-runtime requeues with backoff
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -131,25 +136,18 @@ func (d *destinationReconcileContext) Reconcile() (ctrl.Result, error) {
 		return ctrl.Result{}, d.setNotReadyStatus(v1alpha1.DestinationNotReadyReason, "Destination is not ready")
 	}
 
-	repo, err := d.repositoryCache.GetRepositoryByTypeAndName(
-		d.destination.Spec.StateStoreRef.Kind,
-		d.destination.Spec.StateStoreRef.Name,
-	)
+	ref := d.destination.Spec.StateStoreRef
+	if err := checkStateStoreUsable(d.ctx, d.client, ref, !d.destination.DeletionTimestamp.IsZero()); err != nil {
+		if errors.Is(err, errStateStoreNotFound) || errors.Is(err, errStateStoreDeleting) {
+			return d.stateStoreUnavailable(stateStoreUnusableReason(err), err)
+		}
+		return ctrl.Result{}, err
+	}
+
+	repo, err := d.repositoryCache.GetRepositoryByTypeAndName(ref.Kind, ref.Name)
 	if err != nil {
 		if errors.Is(err, ErrCacheMiss) {
-			// check if state store even exists
-			message := fmt.Sprintf("%s/%s", d.destination.Spec.StateStoreRef.Kind, d.destination.Spec.StateStoreRef.Name)
-			status := "StateStoreNotReady"
-			if !d.stateStoreExists() {
-				err = errors.New("not found")
-				status = "StateStoreNotFound"
-			}
-
-			d.logAndRecordEvent(err, message)
-			if err := d.setNotReadyStatus(status, fmt.Sprintf("%s: %s", message, err.Error())); err != nil {
-				return ctrl.Result{}, err
-			}
-			return defaultRequeue, nil
+			return d.stateStoreUnavailable("StateStoreNotReady", err)
 		}
 		return ctrl.Result{}, err
 	}
@@ -234,7 +232,7 @@ func (r *DestinationReconciler) findDestinationsForStateStore(stateStoreType str
 	return func(ctx context.Context, stateStore client.Object) []reconcile.Request {
 		destinationList := &v1alpha1.DestinationList{}
 		if err := r.Client.List(ctx, destinationList, client.MatchingFields{
-			v1alpha1.DestinationStateStoreRefIndex: r.stateStoreRefKey(stateStoreType, stateStore.GetName()),
+			v1alpha1.DestinationStateStoreRefIndex: stateStoreRefKey(stateStoreType, stateStore.GetName()),
 		}); err != nil {
 			logging.Error(r.Log, err, "error listing destinations for state store")
 			return nil
@@ -253,19 +251,21 @@ func (r *DestinationReconciler) findDestinationsForStateStore(stateStoreType str
 	}
 }
 
-func (r *DestinationReconciler) stateStoreRefKey(stateStoreKind, stateStoreName string) string {
+func stateStoreRefKey(stateStoreKind, stateStoreName string) string {
 	return fmt.Sprintf("%s.%s", stateStoreKind, stateStoreName)
+}
+
+// DestinationStateStoreRefKeys is the DestinationStateStoreRefIndex extractor.
+func DestinationStateStoreRefKeys(obj client.Object) []string {
+	ref := obj.(*v1alpha1.Destination).Spec.StateStoreRef
+	return []string{stateStoreRefKey(ref.Kind, ref.Name)}
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DestinationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Create an index on the state store reference
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.Destination{}, v1alpha1.DestinationStateStoreRefIndex,
-		func(rawObj client.Object) []string {
-			destination := rawObj.(*v1alpha1.Destination)
-			return []string{r.stateStoreRefKey(destination.Spec.StateStoreRef.Kind, destination.Spec.StateStoreRef.Name)}
-		},
-	)
+		DestinationStateStoreRefKeys)
 	if err != nil {
 		return err
 	}
@@ -402,24 +402,50 @@ func (d *destinationReconcileContext) logAndRecordEvent(err error, message strin
 	}
 }
 
-func (d *destinationReconcileContext) stateStoreExists() bool {
-	switch d.destination.Spec.StateStoreRef.Kind {
-	case "GitStateStore":
-		return !k8serrors.IsNotFound(
-			d.client.Get(
-				d.ctx,
-				client.ObjectKey{Name: d.destination.Spec.StateStoreRef.Name},
-				&v1alpha1.GitStateStore{},
-			),
-		)
-	case "BucketStateStore":
-		return !k8serrors.IsNotFound(
-			d.client.Get(
-				d.ctx,
-				client.ObjectKey{Name: d.destination.Spec.StateStoreRef.Name},
-				&v1alpha1.BucketStateStore{},
-			),
-		)
+func (d *destinationReconcileContext) stateStoreUnavailable(reason string, err error) (ctrl.Result, error) {
+	ref := d.destination.Spec.StateStoreRef
+	message := fmt.Sprintf("%s/%s", ref.Kind, ref.Name)
+	d.logAndRecordEvent(err, message)
+	if statusErr := d.setNotReadyStatus(reason, fmt.Sprintf("%s: %s", message, err.Error())); statusErr != nil {
+		return ctrl.Result{}, statusErr
 	}
-	return false
+	return defaultRequeue, nil
+}
+
+// errStateStoreDeleting means nothing new should be written to the store.
+// Callers that are removing their files can still use it, as the store may be
+// waiting for them before it goes.
+var (
+	errStateStoreNotFound = errors.New("not found")
+	errStateStoreDeleting = errors.New("being deleted")
+)
+
+func checkStateStoreUsable(ctx context.Context, c client.Client, ref *v1alpha1.StateStoreReference, removingFiles bool) error {
+	var store client.Object
+	switch ref.Kind {
+	case "GitStateStore":
+		store = &v1alpha1.GitStateStore{}
+	case "BucketStateStore":
+		store = &v1alpha1.BucketStateStore{}
+	default:
+		return errStateStoreNotFound
+	}
+
+	if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, store); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return errStateStoreNotFound
+		}
+		return err
+	}
+	if !removingFiles && !store.GetDeletionTimestamp().IsZero() {
+		return errStateStoreDeleting
+	}
+	return nil
+}
+
+func stateStoreUnusableReason(err error) string {
+	if errors.Is(err, errStateStoreDeleting) {
+		return "StateStoreDeleting"
+	}
+	return "StateStoreNotFound"
 }

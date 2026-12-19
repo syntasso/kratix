@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,8 +22,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 
-	"github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/api/conversion"
+	platformv1 "github.com/syntasso/kratix/api/v1"
+	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/ptr"
 	kratixWebhook "github.com/syntasso/kratix/internal/webhook/v1alpha1"
 )
@@ -33,29 +40,30 @@ func RawExtension(a interface{}) *runtime.RawExtension {
 
 var _ = Describe("PromiseWebhook", func() {
 	var baseCRD, newCRD *v1.CustomResourceDefinition
-	var oldPromise *v1alpha1.Promise
+	var oldPromise *platformv1alpha1.Promise
 	var fakeClient client.Client
 	var validator *kratixWebhook.PromiseCustomValidator
+	var fakeClientSet *fake.Clientset
 
 	ctx := context.TODO()
-	newPromise := func() *v1alpha1.Promise {
-		return &v1alpha1.Promise{
+	newPromise := func() *platformv1alpha1.Promise {
+		return &platformv1alpha1.Promise{
 			TypeMeta: metav1.TypeMeta{
 				Kind:       "Promise",
-				APIVersion: v1alpha1.GroupVersion.Group + "/" + v1alpha1.GroupVersion.Version,
+				APIVersion: platformv1alpha1.GroupVersion.Group + "/" + platformv1alpha1.GroupVersion.Version,
 			},
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "mypromise",
 			},
-			Spec: v1alpha1.PromiseSpec{
+			Spec: platformv1alpha1.PromiseSpec{
 				API: RawExtension(newCRD),
 			},
 		}
 	}
 
 	BeforeEach(func() {
-		fakeClientSet := fake.NewSimpleClientset()
-		err := v1alpha1.AddToScheme(scheme.Scheme)
+		fakeClientSet = fake.NewSimpleClientset()
+		err := platformv1alpha1.AddToScheme(scheme.Scheme)
 		Expect(err).NotTo(HaveOccurred())
 		fakeClient = clientfake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
 		kratixWebhook.SetClientSet(fakeClientSet)
@@ -85,11 +93,11 @@ var _ = Describe("PromiseWebhook", func() {
 				},
 			},
 		}
-		oldPromise = &v1alpha1.Promise{
+		oldPromise = &platformv1alpha1.Promise{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "mypromise",
 			},
-			Spec: v1alpha1.PromiseSpec{
+			Spec: platformv1alpha1.PromiseSpec{
 				API: RawExtension(baseCRD),
 			},
 		}
@@ -119,11 +127,11 @@ var _ = Describe("PromiseWebhook", func() {
 
 		When("the promise has no API", func() {
 			It("returns no error", func() {
-				promise := &v1alpha1.Promise{
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "mypromise",
 					},
-					Spec: v1alpha1.PromiseSpec{
+					Spec: platformv1alpha1.PromiseSpec{
 						API: nil,
 					},
 				}
@@ -133,14 +141,72 @@ var _ = Describe("PromiseWebhook", func() {
 			})
 		})
 
+		When("the CRD already exists and is owned by another Promise", func() {
+			var existing *v1.CustomResourceDefinition
+
+			BeforeEach(func() {
+				existing = baseCRD.DeepCopy()
+			})
+
+			seed := func(labels map[string]string) {
+				existing.Labels = labels
+				_, err := fakeClientSet.ApiextensionsV1().CustomResourceDefinitions().Create(ctx, existing, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			It("rejects a different Promise providing the same CRD", func() {
+				seed(map[string]string{platformv1alpha1.PromiseNameLabel: "promise-a"})
+				promise := newPromise()
+				promise.Name = "promise-b"
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring("promise-a")))
+			})
+
+			It("admits the owning Promise", func() {
+				seed(map[string]string{platformv1alpha1.PromiseNameLabel: "promise-a"})
+				promise := newPromise()
+				promise.Name = "promise-a"
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("admits an update to a Promise that already had an API but does not own the CRD", func() {
+				seed(map[string]string{platformv1alpha1.PromiseNameLabel: "promise-a"})
+				promise := newPromise()
+				promise.Name = "promise-b"
+				_, err := validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("rejects an update that adds an API already provided by another Promise", func() {
+				seed(map[string]string{platformv1alpha1.PromiseNameLabel: "promise-a"})
+				promise := newPromise()
+				promise.Name = "promise-b"
+				old := promise.DeepCopy()
+				old.Spec.API = nil
+				_, err := validator.ValidateUpdate(ctx, old, promise)
+				Expect(err).To(MatchError(ContainSubstring("promise-a")))
+			})
+
+			It("admits a Promise when the existing CRD has no owner label", func() {
+				seed(nil)
+				promise := newPromise()
+				promise.Name = "promise-b"
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+
 		When("the scope is set to cluster scoped", func() {
 			It("returns an error saying kratix support namespaced CRD only", func() {
 				baseCRD.Spec.Scope = v1.ClusterScoped
-				promise := &v1alpha1.Promise{
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "mypromise",
 					},
-					Spec: v1alpha1.PromiseSpec{
+					Spec: platformv1alpha1.PromiseSpec{
 						API: RawExtension(baseCRD),
 					},
 				}
@@ -152,7 +218,7 @@ var _ = Describe("PromiseWebhook", func() {
 	})
 
 	Describe("Pipeline", func() {
-		var promise *v1alpha1.Promise
+		var promise *platformv1alpha1.Promise
 
 		BeforeEach(func() {
 			promise = newPromise()
@@ -174,7 +240,7 @@ var _ = Describe("PromiseWebhook", func() {
 		When("multiple pipelines within the same workflow and action have the same name", func() {
 			It("errors", func() {
 				promise = newPromise()
-				pipeline := v1alpha1.Pipeline{
+				pipeline := platformv1alpha1.Pipeline{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "foo",
 					},
@@ -197,7 +263,7 @@ var _ = Describe("PromiseWebhook", func() {
 			})
 
 			It("returns an error it is too long", func() {
-				pipeline := v1alpha1.Pipeline{
+				pipeline := platformv1alpha1.Pipeline{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: randomishString(maxLimit + 1),
 					},
@@ -215,7 +281,7 @@ var _ = Describe("PromiseWebhook", func() {
 			})
 
 			It("succeeds when it is within the character limit", func() {
-				pipeline := v1alpha1.Pipeline{
+				pipeline := platformv1alpha1.Pipeline{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: randomishString(maxLimit),
 					},
@@ -232,7 +298,7 @@ var _ = Describe("PromiseWebhook", func() {
 		})
 
 		DescribeTable("validates the provided labels", func(key, val, expectedErr string) {
-			pipeline := v1alpha1.Pipeline{
+			pipeline := platformv1alpha1.Pipeline{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "pipeline-name",
 					Labels: map[string]string{
@@ -285,6 +351,67 @@ var _ = Describe("PromiseWebhook", func() {
 
 	})
 
+	Context("spec.workflows.config.dryRun.pipelineNamespace", func() {
+		var promise *platformv1alpha1.Promise
+		var jobNamespaces []string
+
+		BeforeEach(func() {
+			jobNamespaces = nil
+			fakeClient = clientfake.NewClientBuilder().WithScheme(scheme.Scheme).
+				WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kratix-platform-system"}}).
+				WithInterceptorFuncs(interceptor.Funcs{Create: rejectJobsInMissingNamespaces(&jobNamespaces)}).
+				Build()
+			kratixWebhook.SetClient(fakeClient)
+
+			promise = newPromise()
+			setPipeline(promise, platformv1alpha1.Pipeline{ObjectMeta: metav1.ObjectMeta{Name: "configure"}})
+		})
+
+		When("the dry-run pipeline namespace does not exist", func() {
+			It("rejects the Promise, naming the pipeline and the dry-run check", func() {
+				promise.Spec.Workflows.Config.DryRun = &platformv1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "missing"}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).To(MatchError(SatisfyAll(
+					ContainSubstring("resource.configure pipeline with name configure failed to generate dry-run Job definition"),
+					ContainSubstring(`namespaces "missing" not found`),
+				)))
+			})
+
+			It("rejects the update too", func() {
+				promise.Spec.Workflows.Config.DryRun = &platformv1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "missing"}
+
+				_, err := validator.ValidateUpdate(ctx, oldPromise, promise)
+
+				Expect(err).To(MatchError(ContainSubstring(`namespaces "missing" not found`)))
+			})
+		})
+
+		When("the dry-run pipeline namespace exists", func() {
+			It("accepts the Promise after checking the dry-run Job in that namespace", func() {
+				Expect(fakeClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dry-ns"}})).To(Succeed())
+				promise.Spec.Workflows.Config.DryRun = &platformv1alpha1.DryRunWorkflowConfig{Supported: true, PipelineNamespace: "dry-ns"}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(jobNamespaces).To(ConsistOf("kratix-platform-system", "dry-ns"))
+			})
+		})
+
+		When("the dry-run pipeline namespace is not set", func() {
+			It("checks only the live Jobs", func() {
+				promise.Spec.Workflows.Config.DryRun = &platformv1alpha1.DryRunWorkflowConfig{Supported: true}
+
+				_, err := validator.ValidateCreate(ctx, promise)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(jobNamespaces).To(ConsistOf("kratix-platform-system"))
+			})
+		})
+	})
+
 	Context("spec.workflows.config.reconciliationInterval", func() {
 		DescribeTable("validates the interval on create",
 			func(interval *metav1.Duration, expectErr bool) {
@@ -327,11 +454,11 @@ var _ = Describe("PromiseWebhook", func() {
 	})
 
 	Context("spec.jobOptions.ttlSecondsAfterFinished", func() {
-		pipelineWithTTL := func(ttlSecondsAfterFinished *int32) v1alpha1.Pipeline {
-			return v1alpha1.Pipeline{
+		pipelineWithTTL := func(ttlSecondsAfterFinished *int32) platformv1alpha1.Pipeline {
+			return platformv1alpha1.Pipeline{
 				ObjectMeta: metav1.ObjectMeta{Name: "pipeline-name"},
-				Spec: v1alpha1.PipelineSpec{
-					JobOptions: v1alpha1.JobOptions{TTLSecondsAfterFinished: ttlSecondsAfterFinished},
+				Spec: platformv1alpha1.PipelineSpec{
+					JobOptions: platformv1alpha1.JobOptions{TTLSecondsAfterFinished: ttlSecondsAfterFinished},
 				},
 			}
 		}
@@ -348,7 +475,7 @@ var _ = Describe("PromiseWebhook", func() {
 
 		It("accepts a TTL exactly at the minimum", func() {
 			promise := newPromise()
-			setPipeline(promise, pipelineWithTTL(ptr.To(v1alpha1.MinimumJobTTLSecondsAfterFinished)))
+			setPipeline(promise, pipelineWithTTL(ptr.To(platformv1alpha1.MinimumJobTTLSecondsAfterFinished)))
 
 			warnings, err := validator.ValidateCreate(ctx, promise)
 
@@ -379,7 +506,7 @@ var _ = Describe("PromiseWebhook", func() {
 		It("rejects a value below the floor on create", func() {
 			promise := newPromise()
 			promise.Annotations = map[string]string{
-				v1alpha1.ReconciliationIntervalAnnotation: "30s",
+				platformv1alpha1.ReconciliationIntervalAnnotation: "30s",
 			}
 			_, err := validator.ValidateCreate(ctx, promise)
 			Expect(err).To(MatchError(ContainSubstring("must be at least 1m0s")))
@@ -388,7 +515,7 @@ var _ = Describe("PromiseWebhook", func() {
 		It("rejects an unparseable value with a distinguishable message", func() {
 			promise := newPromise()
 			promise.Annotations = map[string]string{
-				v1alpha1.ReconciliationIntervalAnnotation: "soon",
+				platformv1alpha1.ReconciliationIntervalAnnotation: "soon",
 			}
 			_, err := validator.ValidateCreate(ctx, promise)
 			Expect(err).To(MatchError(ContainSubstring("must be a valid duration")))
@@ -397,7 +524,7 @@ var _ = Describe("PromiseWebhook", func() {
 		It("accepts a value exactly at the floor", func() {
 			promise := newPromise()
 			promise.Annotations = map[string]string{
-				v1alpha1.ReconciliationIntervalAnnotation: "1m",
+				platformv1alpha1.ReconciliationIntervalAnnotation: "1m",
 			}
 			_, err := validator.ValidateCreate(ctx, promise)
 			Expect(err).NotTo(HaveOccurred())
@@ -413,11 +540,11 @@ var _ = Describe("PromiseWebhook", func() {
 			It("accepts an update that leaves an existing out-of-policy value untouched", func() {
 				oldPromise := newPromise()
 				oldPromise.Annotations = map[string]string{
-					v1alpha1.ReconciliationIntervalAnnotation: "30s",
+					platformv1alpha1.ReconciliationIntervalAnnotation: "30s",
 				}
 				promise := newPromise()
 				promise.Annotations = map[string]string{
-					v1alpha1.ReconciliationIntervalAnnotation: "30s",
+					platformv1alpha1.ReconciliationIntervalAnnotation: "30s",
 				}
 				_, err := validator.ValidateUpdate(ctx, oldPromise, promise)
 				Expect(err).NotTo(HaveOccurred())
@@ -426,11 +553,11 @@ var _ = Describe("PromiseWebhook", func() {
 			It("rejects an update that changes an out-of-policy value to a different out-of-policy value", func() {
 				oldPromise := newPromise()
 				oldPromise.Annotations = map[string]string{
-					v1alpha1.ReconciliationIntervalAnnotation: "30s",
+					platformv1alpha1.ReconciliationIntervalAnnotation: "30s",
 				}
 				promise := newPromise()
 				promise.Annotations = map[string]string{
-					v1alpha1.ReconciliationIntervalAnnotation: "10s",
+					platformv1alpha1.ReconciliationIntervalAnnotation: "10s",
 				}
 				_, err := validator.ValidateUpdate(ctx, oldPromise, promise)
 				Expect(err).To(MatchError(ContainSubstring("must be at least 1m0s")))
@@ -439,7 +566,7 @@ var _ = Describe("PromiseWebhook", func() {
 			It("still rejects a create with an out-of-policy value", func() {
 				promise := newPromise()
 				promise.Annotations = map[string]string{
-					v1alpha1.ReconciliationIntervalAnnotation: "30s",
+					platformv1alpha1.ReconciliationIntervalAnnotation: "30s",
 				}
 				_, err := validator.ValidateCreate(ctx, promise)
 				Expect(err).To(MatchError(ContainSubstring("must be at least 1m0s")))
@@ -447,25 +574,216 @@ var _ = Describe("PromiseWebhook", func() {
 		})
 	})
 
+	Context("a Promise written as platform.kratix.io/v1", func() {
+		const v1Spec = `
+promise:
+  steps:
+    - id: install
+      pipeline:
+        configure:
+          containers:
+            - name: install
+              image: ghcr.io/acme/install:1.0
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers:
+            - name: provision
+              image: ghcr.io/acme/provision:1.0
+        delete:
+          containers:
+            - name: backup
+              image: ghcr.io/acme/backup:1.0
+`
+		v1WrittenPromise := func(specYAML string) *platformv1alpha1.Promise {
+			v1Promise := &platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}}
+			Expect(yaml.UnmarshalStrict([]byte(specYAML), &v1Promise.Spec)).To(Succeed())
+			v1Promise.Spec.API = RawExtension(newCRD)
+			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			return promise
+		}
+
+		It("admits it on create and update when its spec is what the v1 spec gives", func() {
+			promise := v1WrittenPromise(v1Spec)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = validator.ValidateUpdate(ctx, promise, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("admits it after its v1alpha1 spec goes through JSON, as it does in the API server", func() {
+			promise := v1WrittenPromise(v1Spec)
+			promiseJSON, err := json.Marshal(promise)
+			Expect(err).NotTo(HaveOccurred())
+			decoded := &platformv1alpha1.Promise{}
+			Expect(json.Unmarshal(promiseJSON, decoded)).To(Succeed())
+
+			_, err = validator.ValidateCreate(ctx, decoded)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		When("its v1alpha1 spec is changed", func() {
+			var promise *platformv1alpha1.Promise
+
+			BeforeEach(func() {
+				promise = v1WrittenPromise(v1Spec)
+				promise.Spec.RequiredPromises = []platformv1alpha1.RequiredPromise{{Name: "kafka"}}
+			})
+
+			It("refuses the create, saying to edit it as v1", func() {
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring("this Promise is written as platform.kratix.io/v1; edit it as v1")))
+			})
+
+			It("refuses the update", func() {
+				old := v1WrittenPromise(v1Spec)
+				_, err := validator.ValidateUpdate(ctx, old, promise)
+				Expect(err).To(MatchError(ContainSubstring("this Promise is written as platform.kratix.io/v1; edit it as v1")))
+			})
+		})
+
+		It("refuses it when the v1 spec annotation cannot be read", func() {
+			promise := v1WrittenPromise(v1Spec)
+			promise.Annotations[platformv1alpha1.V1SpecAnnotation] = "not-a-spec"
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).To(MatchError(ContainSubstring(platformv1alpha1.V1SpecAnnotation)))
+		})
+
+		DescribeTable("refuses rbac.permissions on any pipeline, naming the step",
+			func(specYAML, expectedErr string) {
+				promise := v1WrittenPromise(specYAML)
+
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+
+				_, err = validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+			},
+			Entry("promise configure", `
+promise:
+  steps:
+    - id: install
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "install" in spec.promise.steps sets pipeline.configure.rbac.permissions`),
+			Entry("promise delete", `
+promise:
+  steps:
+    - id: uninstall
+      pipeline:
+        delete:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "uninstall" in spec.promise.steps sets pipeline.delete.rbac.permissions`),
+			Entry("resource configure", `
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "provision" in spec.resource.steps sets pipeline.configure.rbac.permissions`),
+			Entry("resource delete", `
+resource:
+  steps:
+    - id: teardown
+      pipeline:
+        delete:
+          containers: [{name: a, image: a}]
+          rbac:
+            permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+`, `step "teardown" in spec.resource.steps sets pipeline.delete.rbac.permissions`),
+		)
+
+		It("admits rbac.serviceAccount", func() {
+			promise := v1WrittenPromise(`
+resource:
+  steps:
+    - id: provision
+      pipeline:
+        configure:
+          containers: [{name: a, image: a}]
+          rbac:
+            serviceAccount: my-sa
+`)
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("still admits rbac.permissions on a Promise written as v1alpha1", func() {
+			promise := newPromise()
+			setPipeline(promise, platformv1alpha1.Pipeline{
+				ObjectMeta: metav1.ObjectMeta{Name: "provision"},
+				Spec: platformv1alpha1.PipelineSpec{
+					Containers: []platformv1alpha1.Container{{Name: "a", Image: "a"}},
+					RBAC: platformv1alpha1.RBAC{Permissions: []platformv1alpha1.Permission{{
+						PolicyRule: rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
+					}}},
+				},
+			})
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	Context("metadata.annotations size", func() {
+		withAnnotationsOfSize := func(promise *platformv1alpha1.Promise, size int) {
+			promise.Annotations = map[string]string{"big": strings.Repeat("a", size-len("big"))}
+		}
+
+		It("admits annotations of exactly 256 KiB", func() {
+			promise := newPromise()
+			withAnnotationsOfSize(promise, 262144)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("refuses annotations over 256 KiB on create and update, saying how big they are", func() {
+			promise := newPromise()
+			withAnnotationsOfSize(promise, 262145)
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).To(MatchError(ContainSubstring("262145 bytes")))
+			Expect(err).To(MatchError(ContainSubstring("262144")))
+
+			_, err = validator.ValidateUpdate(ctx, oldPromise, promise)
+			Expect(err).To(MatchError(ContainSubstring("262145 bytes")))
+		})
+	})
+
 	When("Required Promises", func() {
 		When("the required promise revision cannot be found", func() {
 			It("returns warnings", func() {
-				err := fakeClient.Create(context.TODO(), &v1alpha1.Promise{
+				err := fakeClient.Create(context.TODO(), &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "kafka",
 					},
-					Status: v1alpha1.PromiseStatus{
+					Status: platformv1alpha1.PromiseStatus{
 						Version: "v1.0.0",
 					},
 				})
 				Expect(err).NotTo(HaveOccurred())
-				promise := &v1alpha1.Promise{
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "mypromise",
 					},
-					Spec: v1alpha1.PromiseSpec{
+					Spec: platformv1alpha1.PromiseSpec{
 						API: nil,
-						RequiredPromises: []v1alpha1.RequiredPromise{
+						RequiredPromises: []platformv1alpha1.RequiredPromise{
 							{
 								Name:    "redis",
 								Version: "v1.0.0",
@@ -498,18 +816,18 @@ var _ = Describe("PromiseWebhook", func() {
 
 		When("there are multiple revisions and the required revision is found", func() {
 			It("returns no warnings", func() {
-				kafka := &v1alpha1.Promise{
+				kafka := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{Name: "kafka"},
-					Status:     v1alpha1.PromiseStatus{Version: "v2.0.0"},
+					Status:     platformv1alpha1.PromiseStatus{Version: "v2.0.0"},
 				}
 				Expect(fakeClient.Create(context.TODO(), kafka)).To(Succeed())
-				Expect(fakeClient.Create(context.TODO(), v1alpha1.NewPromiseRevision(kafka, "v1.2.0"))).To(Succeed())
-				Expect(fakeClient.Create(context.TODO(), v1alpha1.NewPromiseRevision(kafka, "v2.0.0"))).To(Succeed())
+				Expect(fakeClient.Create(context.TODO(), platformv1alpha1.NewPromiseRevision(kafka, "v1.2.0"))).To(Succeed())
+				Expect(fakeClient.Create(context.TODO(), platformv1alpha1.NewPromiseRevision(kafka, "v2.0.0"))).To(Succeed())
 
-				promise := &v1alpha1.Promise{
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{Name: "mypromise"},
-					Spec: v1alpha1.PromiseSpec{
-						RequiredPromises: []v1alpha1.RequiredPromise{
+					Spec: platformv1alpha1.PromiseSpec{
+						RequiredPromises: []platformv1alpha1.RequiredPromise{
 							{Name: "kafka", Version: "v1.2.0"},
 						},
 					},
@@ -523,16 +841,16 @@ var _ = Describe("PromiseWebhook", func() {
 
 		When("a requirement pins no version and the promise is installed", func() {
 			It("returns no warnings", func() {
-				kafka := &v1alpha1.Promise{
+				kafka := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{Name: "kafka"},
-					Status:     v1alpha1.PromiseStatus{Version: "i-am-a-random-version"},
+					Status:     platformv1alpha1.PromiseStatus{Version: "i-am-a-random-version"},
 				}
 				Expect(fakeClient.Create(context.TODO(), kafka)).To(Succeed())
 
-				promise := &v1alpha1.Promise{
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{Name: "mypromise"},
-					Spec: v1alpha1.PromiseSpec{
-						RequiredPromises: []v1alpha1.RequiredPromise{{Name: "kafka"}},
+					Spec: platformv1alpha1.PromiseSpec{
+						RequiredPromises: []platformv1alpha1.RequiredPromise{{Name: "kafka"}},
 					},
 				}
 
@@ -544,25 +862,25 @@ var _ = Describe("PromiseWebhook", func() {
 
 		When("the dependencies are installed at the defined versions", func() {
 			It("returns no errors", func() {
-				kafka := &v1alpha1.Promise{
+				kafka := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "kafka",
 					},
-					Status: v1alpha1.PromiseStatus{
+					Status: platformv1alpha1.PromiseStatus{
 
 						Version: "v1.2.0",
 					},
 				}
 				err := fakeClient.Create(context.TODO(), kafka)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(fakeClient.Create(context.TODO(), v1alpha1.NewPromiseRevision(kafka, "v1.2.0"))).To(Succeed())
-				promise := &v1alpha1.Promise{
+				Expect(fakeClient.Create(context.TODO(), platformv1alpha1.NewPromiseRevision(kafka, "v1.2.0"))).To(Succeed())
+				promise := &platformv1alpha1.Promise{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "mypromise",
 					},
-					Spec: v1alpha1.PromiseSpec{
+					Spec: platformv1alpha1.PromiseSpec{
 						API: nil,
-						RequiredPromises: []v1alpha1.RequiredPromise{
+						RequiredPromises: []platformv1alpha1.RequiredPromise{
 							{
 								Name:    "kafka",
 								Version: "v1.2.0",
@@ -583,6 +901,21 @@ var _ = Describe("PromiseWebhook", func() {
 	})
 })
 
+// rejectJobsInMissingNamespaces fails a Job create in a namespace that does not exist, as the API server does
+// and the fake client does not. It records the namespace of every Job it lets through.
+func rejectJobsInMissingNamespaces(jobNamespaces *[]string) func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+	return func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*batchv1.Job); ok {
+			err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, &corev1.Namespace{})
+			if err != nil {
+				return err
+			}
+			*jobNamespaces = append(*jobNamespaces, obj.GetNamespace())
+		}
+		return c.Create(ctx, obj, opts...)
+	}
+}
+
 func randomishString(length int) string {
 	bufLen := 1 + length>>1 // half of length plus 1
 	buf := make([]byte, bufLen)
@@ -592,11 +925,29 @@ func randomishString(length int) string {
 	return fmt.Sprintf("%x", buf)[:length]
 }
 
-func setPipeline(promise *v1alpha1.Promise, pipeline v1alpha1.Pipeline) {
+func setPipeline(promise *platformv1alpha1.Promise, pipeline platformv1alpha1.Pipeline) {
 	objMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&pipeline)
 	Expect(err).NotTo(HaveOccurred())
 	unstructuredPipeline := unstructured.Unstructured{Object: objMap}
 	unstructuredPipeline.SetAPIVersion("platform.kratix.io/v1alpha1")
 	unstructuredPipeline.SetKind("Pipeline")
 	promise.Spec.Workflows.Resource.Configure = []unstructured.Unstructured{unstructuredPipeline}
+}
+
+func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise) error {
+	promiseScheme := runtime.NewScheme()
+	if err := platformv1alpha1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	if err := platformv1.AddToScheme(promiseScheme); err != nil {
+		return err
+	}
+	converter, err := conversion.NewPromiseConverter()(promiseScheme)
+	if err != nil {
+		return err
+	}
+	src = src.DeepCopy()
+	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
+	dst.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
+	return converter.ConvertObject(context.Background(), src, dst)
 }

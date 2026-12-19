@@ -92,6 +92,17 @@ var _ = Describe("dryRunEnabled", func() {
 	})
 })
 
+var _ = Describe("promiseAggregationRolesEnabled", func() {
+	It("is off unless the Kratix config turns it on", func() {
+		Expect(promiseAggregationRolesEnabled(nil)).To(BeFalse())
+		Expect(promiseAggregationRolesEnabled(&KratixConfig{FeatureFlags: &FeatureFlags{}})).To(BeFalse())
+
+		config := &KratixConfig{}
+		Expect(yaml.Unmarshal([]byte("featureFlags:\n  promiseAggregationRoles: true\n"), config)).To(Succeed())
+		Expect(promiseAggregationRolesEnabled(config)).To(BeTrue())
+	})
+})
+
 var _ = Describe("getGitMinimumFetchInterval", func() {
 	It("returns the default when config is nil", func() {
 		Expect(getGitMinimumFetchInterval(nil)).To(Equal(gitutil.DefaultMinimumFetchInterval))
@@ -189,5 +200,20 @@ var _ = Describe("getKratixConfigJobTTLSecondsAfterFinished", func() {
 		jobTTL := getKratixConfigJobTTLSecondsAfterFinished(config)
 		Expect(jobTTL).ToNot(BeNil())
 		Expect(*jobTTL).To(Equal(int32(120)))
+	})
+})
+
+var _ = Describe("getResourcePipelineNamespace", func() {
+	It("returns empty when config is nil", func() {
+		Expect(getResourcePipelineNamespace(nil)).To(Equal(""))
+	})
+
+	It("returns empty when the namespace is not set", func() {
+		Expect(getResourcePipelineNamespace(&KratixConfig{})).To(Equal(""))
+	})
+
+	It("returns the configured namespace", func() {
+		config := &KratixConfig{Workflows: Workflows{ResourcePipelineNamespace: "kratix-workflows"}}
+		Expect(getResourcePipelineNamespace(config)).To(Equal("kratix-workflows"))
 	})
 })

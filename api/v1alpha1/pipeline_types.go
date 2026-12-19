@@ -101,6 +101,10 @@ var (
 	DefaultImagePullPolicy                       corev1.PullPolicy
 	DefaultJobBackoffLimit                       *int32
 	KratixConfigJobTTLSecondsAfterFinished       *int32
+	// DefaultResourcePipelineNamespace is the platform-wide namespace that resource
+	// workflows run in when a Promise sets none of its own. Empty keeps each resource
+	// workflow in its request's namespace. Set once at startup from the Kratix config.
+	DefaultResourcePipelineNamespace string
 )
 
 // PipelineSpec defines the desired state of Pipeline.
@@ -108,6 +112,8 @@ type PipelineSpec struct {
 	// Ordered list of OCI containers to execute as part of this pipeline
 	Containers []Container `json:"containers,omitempty"`
 	// References to Secrets in the same namespace used for pulling container images
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 	// Options for the Kubernetes Job that runs this pipeline
 	JobOptions JobOptions `json:"jobOptions,omitempty"`
@@ -118,8 +124,12 @@ type PipelineSpec struct {
 	// Restart policy for the pipeline Job Pod; defaults to OnFailure
 	RestartPolicy corev1.RestartPolicy `json:"restartPolicy,omitempty"`
 	// Tolerations applied to the pipeline Job Pod for scheduling on tainted nodes
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 	// Additional volumes to mount into pipeline containers
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	Volumes []corev1.Volume `json:"volumes,omitempty"`
 }
 
@@ -157,16 +167,26 @@ type Container struct {
 	// Entrypoint command; replaces the image's default ENTRYPOINT
 	Command []string `json:"command,omitempty"`
 	// Environment variables to set in the container
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	Env []corev1.EnvVar `json:"env,omitempty"`
 	// Sources from which to populate environment variables in the container
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 	// Volumes to mount into the container's filesystem
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 	// Policy for pulling the container image; defaults to IfNotPresent
 	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
 	// Security context for this container, overriding pod-level defaults
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
 	// CPU and memory resource requests and limits for this container
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
@@ -263,15 +283,11 @@ func PipelinesFromUnstructured(pipelines []unstructured.Unstructured, logger log
 
 // ForPromise defines the PipelineFactory fields for a Promise.
 func (p *Pipeline) ForPromise(promise *Promise, action Action) *PipelineFactory {
-	namespace := SystemNamespace
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
 	return &PipelineFactory{
 		ID:             promise.GetName() + "-promise-" + string(action) + "-" + p.GetName(),
 		Promise:        promise,
 		Pipeline:       p,
-		Namespace:      namespace,
+		Namespace:      promise.PromiseWorkflowNamespace(),
 		WorkflowType:   WorkflowTypePromise,
 		WorkflowAction: action,
 		ClusterScoped:  true,
@@ -279,9 +295,10 @@ func (p *Pipeline) ForPromise(promise *Promise, action Action) *PipelineFactory 
 	}
 }
 
-// ForResource defines the PipelineFactory fields for a Resource.
+// ForResource defines the PipelineFactory fields for a Resource. dryRun places the pipeline
+// where dry runs go; it is false for a request labelled as a dry run while the dry-run feature is off.
 func (p *Pipeline) ForResource(
-	promise *Promise, promiseVersion string, action Action, resourceRequest *unstructured.Unstructured,
+	promise *Promise, promiseVersion string, action Action, resourceRequest *unstructured.Unstructured, dryRun bool,
 ) *PipelineFactory {
 	_, crd, _ := promise.GetAPI()
 	var clusterScoped bool
@@ -293,18 +310,14 @@ func (p *Pipeline) ForResource(
 		}
 	}
 
-	namespace := resourceRequest.GetNamespace()
-	if promise.WorkflowPipelineNamespaceSet() {
-		namespace = promise.Spec.Workflows.Config.PipelineNamespace
-	}
-
 	return &PipelineFactory{
 		ID:               promise.GetName() + "-resource-" + string(action) + "-" + p.GetName(),
 		Promise:          promise,
 		PromiseVersion:   promiseVersion,
 		Pipeline:         p,
 		ResourceRequest:  resourceRequest,
-		Namespace:        namespace,
+		Namespace:        promise.ResourceWorkflowNamespaceFor(resourceRequest.GetNamespace(), dryRun),
+		DryRun:           dryRun,
 		ResourceWorkflow: true,
 		WorkflowType:     WorkflowTypeResource,
 		WorkflowAction:   action,
