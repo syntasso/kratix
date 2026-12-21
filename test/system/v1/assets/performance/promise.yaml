@@ -1,0 +1,44 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: perf-RUN
+spec:
+  api:
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: perfRUNs.test.kratix.io
+    spec:
+      group: test.kratix.io
+      names:
+        kind: PerfRUN
+        plural: perfRUNs
+        singular: perfRUN
+      scope: Namespaced
+      versions:
+        - name: v1alpha1
+          served: true
+          storage: true
+          schema:
+            openAPIV3Schema:
+              type: object
+              properties:
+                spec:
+                  type: object
+                  properties:
+                    colour:
+                      type: string
+  destinationSelectors:
+    - matchLabels:
+        perf.kratix.io/run: perf-RUN
+  resource:
+    steps:
+      - id: config
+        manifests:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: perf-RUN-config
+              namespace: BENCHMARK_NAMESPACE
+            data:
+              colour: blue
