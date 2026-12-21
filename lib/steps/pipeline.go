@@ -27,5 +27,5 @@ func pipelineResources(graph Graph, step Step, obj *unstructured.Unstructured, a
 	if graph.WorkflowType == platformv1alpha1.WorkflowTypePromise {
 		factory = pipeline.ForPromise(graph.Promise, action)
 	}
-	return factory.Resources([]corev1.EnvVar{{Name: "IS_LAST_PIPELINE", Value: "true"}})
+	return factory.Resources([]corev1.EnvVar{{Name: "IS_LAST_PIPELINE", Value: "false"}})
 }

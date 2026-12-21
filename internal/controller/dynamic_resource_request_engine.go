@@ -112,6 +112,11 @@ func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, decision 
 	if len(decision.Steps) > 0 && setConfigureWorkflowCompleted(rr, decision.Steps) {
 		changed = true
 	}
+
+	if allStepsSucceeded(decision.Steps) && resourceutil.GetStatus(rr, "message") == "Pending" {
+		resourceutil.SetStatus(rr, logger, "message", "Resource requested")
+		changed = true
+	}
 	return changed, nil
 }
 

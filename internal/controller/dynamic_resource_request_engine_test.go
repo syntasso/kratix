@@ -236,6 +236,20 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(stepJobs()).To(HaveLen(1))
 		})
 
+		It("changes a Pending message to Resource requested once its steps succeed", func() {
+			reconcile()
+			request := latestRequest()
+			Expect(unstructured.SetNestedField(request.Object, "Pending", "status", "message")).To(Succeed())
+			Expect(fakeK8sClient.Status().Update(ctx, request)).To(Succeed())
+			reconcile()
+			Expect(latestRequest().Object["status"]).To(HaveKeyWithValue("message", "Pending"))
+
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+
+			Expect(latestRequest().Object["status"]).To(HaveKeyWithValue("message", "Resource requested"))
+		})
+
 		It("is Stalled and not retried when the step's Job fails", func() {
 			reconcile()
 			finishJob(batchv1.JobFailed, "BackoffLimitExceeded")

@@ -60,7 +60,7 @@ var _ = Describe("Decide", func() {
 				initImages = append(initImages, c.Image)
 			}
 			Expect(initImages).To(ContainElement("acme/provision:1.0"))
-			Expect(job.Spec.Template.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "IS_LAST_PIPELINE", Value: "true"}))
+			Expect(job.Spec.Template.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "IS_LAST_PIPELINE", Value: "false"}))
 
 			shared := objects[:len(objects)-1]
 			Expect(shared).To(ContainElement(BeAssignableToTypeOf(&corev1.ServiceAccount{})))
