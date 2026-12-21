@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.16.5
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: bucketstatestores.platform.kratix.io
 spec:
   group: platform.kratix.io
@@ -66,6 +66,21 @@ spec:
               bucketName:
                 description: Name of the bucket; required field.
                 type: string
+              delivery:
+                description: Delivery selects how documents reach this StateStore.
+                properties:
+                  config:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Config is handed to the registered writer and is not read by Kratix. Which keys it needs,
+                      and whether it needs any, depends on the mode.
+                    type: object
+                  mode:
+                    description: Mode names a registered writer. Leaving it unset
+                      writes to the StateStore directly.
+                    type: string
+                type: object
               endpoint:
                 description: |-
                   Endpoint to access the bucket.
@@ -96,6 +111,12 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              useDualStack:
+                description: |-
+                  Toggle to use AWS S3 dual-stack (IPv4/IPv6) endpoints. Only has an effect
+                  on Amazon S3 endpoints; ignored by other S3-compatible providers.
+                  Defaults to false, meaning the endpoint is used exactly as configured.
+                type: boolean
             required:
             - bucketName
             - endpoint

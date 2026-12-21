@@ -24,13 +24,13 @@ import (
 	"github.com/syntasso/kratix/internal/logging"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -46,6 +46,7 @@ type BucketStateStoreReconciler struct {
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=platform.kratix.io,resources=bucketstatestores/finalizers,verbs=update
+//+kubebuilder:rbac:groups=platform.kratix.io,resources=destinations,verbs=get;list;watch
 
 // Reconcile reconciles a BucketStateStore object.
 func (r *BucketStateStoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
@@ -72,7 +73,9 @@ func (r *BucketStateStoreReconciler) newReconcileContext(ctx context.Context, lo
 	bucketStateStore := &v1alpha1.BucketStateStore{}
 	if err := r.Get(ctx, client.ObjectKey{Name: req.Name}, bucketStateStore); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, nil
+			deleted := &v1alpha1.BucketStateStore{ObjectMeta: metav1.ObjectMeta{Name: req.Name}}
+			deleted.GetObjectKind().SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("BucketStateStore"))
+			return nil, r.RepositoryCache.Cleanup(deleted)
 		}
 		return nil, NewInitialiseWriterError(err)
 	}
@@ -96,6 +99,10 @@ func (r *BucketStateStoreReconciler) newReconcileContext(ctx context.Context, lo
 	if err != nil {
 		if r.RepositoryCache.Cleanup(bucketStateStore) != nil {
 			logging.Debug(logger, "failed to clean up repository cache")
+		}
+		if !bucketStateStore.GetDeletionTimestamp().IsZero() {
+			stateStoreCtx.secretErr = err
+			return stateStoreCtx, nil
 		}
 		return nil, stateStoreCtx.setNotReadyStatus(err)
 	}
@@ -132,10 +139,16 @@ func (r *BucketStateStoreReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.BucketStateStore{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&v1alpha1.BucketStateStore{}, builder.WithPredicates(stateStoreChangedPredicate())).
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.findStateStoresReferencingSecret()),
+		).
+		Watches(
+			&v1alpha1.Destination{},
+			handler.EnqueueRequestsFromMapFunc(stateStoreRequestsForDestination(
+				r.Client, "BucketStateStore", func() client.Object { return &v1alpha1.BucketStateStore{} },
+			)),
 		).
 		Complete(r)
 }

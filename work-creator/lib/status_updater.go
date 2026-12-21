@@ -1,10 +1,15 @@
 package lib
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"sort"
 	"time"
 
+	jsonpatch "github.com/evanphx/json-patch/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sjson "k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/yaml"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
@@ -12,25 +17,47 @@ import (
 )
 
 // MergeStatuses takes two status maps and returns a new status map that is a
-// merge of the two.
+// merge of the two, following JSON merge patch (RFC 7386): nested maps are
+// merged key by key, a null incoming value removes the key, and anything else
+// (including lists) is replaced by the incoming value.
 //
-// If a key exists in both maps, the value from the incoming map will be used.
-// `conditions` are treated differently. The incoming conditions will be merged
-// with the existing conditions.
-func MergeStatuses(existing map[string]any, incoming map[string]any) map[string]any {
-	return mergeRecursive(existing, incoming)
+// `conditions` are the exception. Like Kubernetes does, they are treated as a
+// list keyed by `type`: the incoming conditions are merged with the existing
+// ones, so a Pipeline cannot drop individual conditions it did not write.
+// Setting `conditions` to null still removes them all.
+func MergeStatuses(existing map[string]any, incoming map[string]any) (map[string]any, error) {
+	existing, incoming = maps.Clone(existing), maps.Clone(incoming)
+
+	existingConditions, existingOK := existing["conditions"].([]any)
+	incomingConditions, incomingOK := incoming["conditions"].([]any)
+	mergeConditionsByType := existingOK && incomingOK
+	if mergeConditionsByType {
+		delete(existing, "conditions")
+		delete(incoming, "conditions")
+	}
+
+	merged, err := mergePatch(existing, incoming)
+	if err != nil {
+		return nil, err
+	}
+
+	if mergeConditionsByType {
+		merged["conditions"] = mergeConditions(existingConditions, incomingConditions)
+	}
+	return merged, nil
 }
 
-// NonMessageStatusKeys finds keys from status.yaml that's not message
-// It's used in Promise workflow because Promise does not preserve unknown fields
-func NonMessageStatusKeys(status map[string]any) []string {
-	var keys []string
-	for key := range status {
-		if key != "message" {
-			keys = append(keys, key)
-		}
+// SetExpectedHealth sets expectedPromiseVersion and healthDefinitions on
+// healthStatus and leaves every other key, such as state and healthRecords, alone.
+func SetExpectedHealth(status map[string]any, promiseVersion string, healthDefinitions int) map[string]any {
+	healthStatus, ok := status["healthStatus"].(map[string]any)
+	if !ok {
+		healthStatus = map[string]any{}
 	}
-	return keys
+	healthStatus["expectedPromiseVersion"] = promiseVersion
+	healthStatus["healthDefinitions"] = int64(healthDefinitions)
+	status["healthStatus"] = healthStatus
+	return status
 }
 
 // MarkAsCompleted takes a status map and returns a new status map with the
@@ -50,9 +77,9 @@ func MarkAsCompleted(status map[string]any, workflowType v1alpha1.Type) map[stri
 
 	if kratix, ok := status["kratix"].(map[string]any); ok {
 		if workflows, ok := kratix["workflows"].(map[string]any); ok {
-			delete(workflows, "suspendedGeneration")
-			kratix["workflows"] = workflows
-			status["kratix"] = kratix
+			if configure, ok := workflows["configure"].(map[string]any); ok {
+				delete(configure, "suspendedGeneration")
+			}
 		}
 	}
 
@@ -69,7 +96,7 @@ func MarkAsCompleted(status map[string]any, workflowType v1alpha1.Type) map[stri
 	return status
 }
 
-func MarkPipelineAsSuspended(status map[string]any, pipelineName, msg, retryAtTimeStamp string, generation int64) (map[string]any, error) {
+func MarkPipelineAsSuspended(status map[string]any, pipelineName, msg, retryAtTimeStamp string, generation int64, workflowKey string) (map[string]any, error) {
 	kratix, ok := status["kratix"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("missing status.kratix while marking pipeline %q as suspended", pipelineName)
@@ -80,15 +107,16 @@ func MarkPipelineAsSuspended(status map[string]any, pipelineName, msg, retryAtTi
 		return nil, fmt.Errorf("missing status.kratix.workflows while marking pipeline %q as suspended", pipelineName)
 	}
 
-	pipelines, ok := workflows["pipelines"].([]any)
+	workflow, _ := workflows[workflowKey].(map[string]any)
+	pipelines, ok := workflow["pipelines"].([]any)
 	if !ok {
-		return nil, fmt.Errorf("missing status.kratix.workflows.pipelines while marking pipeline %q as suspended", pipelineName)
+		return nil, fmt.Errorf("missing status.kratix.workflows.%s.pipelines while marking pipeline %q as suspended", workflowKey, pipelineName)
 	}
 
 	for i, pipeline := range pipelines {
 		pipelineMap, ok := pipeline.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("invalid pipeline status type at index %d in status.kratix.workflows.pipelines", i)
+			return nil, fmt.Errorf("invalid pipeline status type at index %d in status.kratix.workflows.%s.pipelines", i, workflowKey)
 		}
 
 		if pipelineMap["name"] != pipelineName {
@@ -115,17 +143,15 @@ func MarkPipelineAsSuspended(status map[string]any, pipelineName, msg, retryAtTi
 		}
 
 		pipelines[i] = pipelineMap
-		workflows["suspendedGeneration"] = generation
-		workflows["pipelines"] = pipelines
-		kratix["workflows"] = workflows
-		status["kratix"] = kratix
+		workflow["suspendedGeneration"] = generation
+		workflow["pipelines"] = pipelines
 		return status, nil
 	}
 
-	return nil, fmt.Errorf("pipeline %q not found in status.kratix.workflows.pipelines", pipelineName)
+	return nil, fmt.Errorf("pipeline %q not found in status.kratix.workflows.%s.pipelines", pipelineName, workflowKey)
 }
 
-func ClearPipelineSuspension(status map[string]any, pipelineName string) (map[string]any, error) {
+func ClearPipelineSuspension(status map[string]any, pipelineName, workflowKey string) (map[string]any, error) {
 	kratix, ok := status["kratix"].(map[string]any)
 	if !ok {
 		return status, nil
@@ -136,7 +162,8 @@ func ClearPipelineSuspension(status map[string]any, pipelineName string) (map[st
 		return status, nil
 	}
 
-	pipelines, ok := workflows["pipelines"].([]any)
+	workflow, _ := workflows[workflowKey].(map[string]any)
+	pipelines, ok := workflow["pipelines"].([]any)
 	if !ok {
 		return status, nil
 	}
@@ -144,7 +171,7 @@ func ClearPipelineSuspension(status map[string]any, pipelineName string) (map[st
 	for i, pipeline := range pipelines {
 		pipelineMap, ok := pipeline.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("invalid pipeline status type at index %d in status.kratix.workflows.pipelines", i)
+			return nil, fmt.Errorf("invalid pipeline status type at index %d in status.kratix.workflows.%s.pipelines", i, workflowKey)
 		}
 
 		if pipelineMap["name"] != pipelineName {
@@ -156,13 +183,11 @@ func ClearPipelineSuspension(status map[string]any, pipelineName string) (map[st
 		delete(pipelineMap, "attempts")
 		delete(pipelineMap, "nextRetryAt")
 		pipelines[i] = pipelineMap
-		workflows["pipelines"] = pipelines
-		kratix["workflows"] = workflows
-		status["kratix"] = kratix
+		workflow["pipelines"] = pipelines
 		return status, nil
 	}
 
-	return nil, fmt.Errorf("pipeline %q not found in status.kratix.workflows.pipelines", pipelineName)
+	return nil, fmt.Errorf("pipeline %q not found in status.kratix.workflows.%s.pipelines", pipelineName, workflowKey)
 }
 
 func updateConditions(conditions []any, newCondition metav1.Condition) []any {
@@ -193,31 +218,29 @@ func updateConditions(conditions []any, newCondition metav1.Condition) []any {
 	return conditions
 }
 
-func mergeRecursive(existing, incoming map[string]any) map[string]any {
-	result := make(map[string]any)
-
-	// First, copy all keys from base
-	for k, v := range existing {
-		result[k] = v
+// mergePatch goes through JSON because that is what the merge patch library
+// operates on. The k8s json package turns whole numbers back into int64, which
+// is the type the rest of the status handling (and the dynamic client) uses.
+func mergePatch(existing, incoming map[string]any) (map[string]any, error) {
+	existingJSON, err := json.Marshal(existing)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal existing status: %w", err)
+	}
+	incomingJSON, err := json.Marshal(incoming)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal incoming status: %w", err)
 	}
 
-	// Then merge or overwrite with overlay
-	for k, v := range incoming {
-		// Special handling for conditions
-		if k == "conditions" {
-			if existingConditions, existingFound := result[k].([]any); existingFound {
-				if incomingConditions, incomingFound := v.([]any); incomingFound {
-					result[k] = mergeConditions(existingConditions, incomingConditions)
-					continue
-				}
-			}
-		}
-
-		// For all other keys, simply overwrite
-		result[k] = v
+	mergedJSON, err := jsonpatch.MergePatch(existingJSON, incomingJSON)
+	if err != nil {
+		return nil, fmt.Errorf("failed to merge statuses: %w", err)
 	}
 
-	return result
+	merged := map[string]any{}
+	if err := k8sjson.Unmarshal(mergedJSON, &merged); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal merged status: %w", err)
+	}
+	return merged, nil
 }
 
 func mergeConditions(existing, incoming []any) []any {
@@ -242,10 +265,16 @@ func mergeConditions(existing, incoming []any) []any {
 		}
 	}
 
-	// Convert back to slice
+	// Convert back to a slice, sorted by type so the order is stable
+	types := make([]string, 0, len(merged))
+	for condType := range merged {
+		types = append(types, condType)
+	}
+	sort.Strings(types)
+
 	result := make([]any, 0, len(merged))
-	for _, item := range merged {
-		result = append(result, item)
+	for _, condType := range types {
+		result = append(result, merged[condType])
 	}
 
 	return result

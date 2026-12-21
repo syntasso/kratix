@@ -13,17 +13,19 @@ import (
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/internal/telemetry"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const (
-	workLabelKey               = v1alpha1.KratixPrefix + "work"
+	workLabelKey               = v1alpha1.WorkLabel
 	workloadGroupIDKey         = v1alpha1.KratixPrefix + "workload-group-id"
 	misscheduledLabel          = v1alpha1.KratixPrefix + "misplaced"
 	TargetDestinationNameLabel = v1alpha1.KratixPrefix + "targetDestinationName"
@@ -51,16 +53,18 @@ func (s *Scheduler) ReconcileWork(ctx context.Context, work *v1alpha1.Work) ([]s
 		workloadGroupScheduleStatus, err := s.reconcileWorkloadGroup(ctx, wg, work)
 		if err != nil {
 			readyCond := metav1.Condition{
-				Type:    "Ready",
-				Status:  metav1.ConditionFalse,
-				Reason:  "FailedToScheduleWorkloads",
-				Message: "Pending",
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "FailedToScheduleWorkloads",
+				Message:            "Pending",
+				ObservedGeneration: work.GetGeneration(),
 			}
 			scheduleSucceededCond := metav1.Condition{
-				Type:    "ScheduleSucceeded",
-				Status:  metav1.ConditionFalse,
-				Reason:  "FailedToScheduleWorkloads",
-				Message: fmt.Sprintf("Failed to schedule or update for workloadGroups: [%s]", wg.ID),
+				Type:               "ScheduleSucceeded",
+				Status:             metav1.ConditionFalse,
+				Reason:             "FailedToScheduleWorkloads",
+				Message:            fmt.Sprintf("Failed to schedule or update for workloadGroups: [%s]", wg.ID),
+				ObservedGeneration: work.GetGeneration(),
 			}
 			apimeta.SetStatusCondition(&work.Status.Conditions, scheduleSucceededCond)
 			apimeta.SetStatusCondition(&work.Status.Conditions, readyCond)
@@ -98,12 +102,7 @@ func (s *Scheduler) updateWorkStatus(w *v1alpha1.Work, unscheduledWorkloadGroupI
 	var readyCond, scheduleSucceededCond metav1.Condition
 
 	if len(unscheduledWorkloadGroupIDs) > 0 {
-		readyCond = metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "UnscheduledWorkloads",
-			Message: "Pending",
-		}
+		readyCond = unscheduledReadyCondition(w.GetGeneration())
 		scheduleSucceededCond = metav1.Condition{
 			Type:   "ScheduleSucceeded",
 			Status: metav1.ConditionFalse,
@@ -112,6 +111,7 @@ func (s *Scheduler) updateWorkStatus(w *v1alpha1.Work, unscheduledWorkloadGroupI
 				"No matching destination found for workloadGroups: [%s]",
 				strings.Join(unscheduledWorkloadGroupIDs, ","),
 			),
+			ObservedGeneration: w.GetGeneration(),
 		}
 	} else if len(misplacedWorkloadGroupIDs) > 0 {
 		scheduleSucceededCond = metav1.Condition{
@@ -122,36 +122,52 @@ func (s *Scheduler) updateWorkStatus(w *v1alpha1.Work, unscheduledWorkloadGroupI
 			Message: fmt.Sprintf(
 				"Target destination no longer matches destinationSelectors for workloadGroups: [%s]",
 				strings.Join(misplacedWorkloadGroupIDs, ",")),
+			ObservedGeneration: w.GetGeneration(),
 		}
-		readyCond = metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Misplaced",
-			Message: "Misplaced",
-		}
+		readyCond = misplacedReadyCondition(w.GetGeneration())
 		s.EventRecorder.Eventf(w, nil, corev1.EventTypeWarning, scheduleSucceededConditionMismatchReason, scheduleSucceededConditionMismatchReason, "Target destination no longer matches destinationSelectors for workloadGroups: [%s] ",
 			strings.Join(misplacedWorkloadGroupIDs, ","))
 	} else { // all works are scheduled and none is misplaced
-		readyCond = metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionTrue,
-			Reason:  "AllWorkplacementsScheduled",
-			Message: "Ready",
-		}
 		scheduleSucceededCond = metav1.Condition{
-			Type:    "ScheduleSucceeded",
-			Status:  metav1.ConditionTrue,
-			Reason:  "AllWorkplacementsScheduled",
-			Message: "All workplacements scheduled successfully",
+			Type:               "ScheduleSucceeded",
+			Status:             metav1.ConditionTrue,
+			Reason:             "AllWorkplacementsScheduled",
+			Message:            "All workplacements scheduled successfully",
+			ObservedGeneration: w.GetGeneration(),
 		}
-		s.EventRecorder.Eventf(w, nil, corev1.EventTypeNormal, "AllWorkplacementsScheduled", "AllWorkplacementsScheduled", "All workplacements scheduled successfully")
 	}
 
 	if apimeta.SetStatusCondition(&w.Status.Conditions, scheduleSucceededCond) {
-		apimeta.SetStatusCondition(&w.Status.Conditions, readyCond)
+		if scheduleSucceededCond.Status == metav1.ConditionTrue {
+			s.EventRecorder.Eventf(w, nil, corev1.EventTypeNormal, "AllWorkplacementsScheduled", "AllWorkplacementsScheduled", "All workplacements scheduled successfully")
+		}
+		// The Work controller sets Ready once the WorkPlacements are written.
+		if scheduleSucceededCond.Status == metav1.ConditionFalse {
+			apimeta.SetStatusCondition(&w.Status.Conditions, readyCond)
+		}
 		updated = true
 	}
 	return updated
+}
+
+func unscheduledReadyCondition(generation int64) metav1.Condition {
+	return metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "UnscheduledWorkloads",
+		Message:            "Pending",
+		ObservedGeneration: generation,
+	}
+}
+
+func misplacedReadyCondition(generation int64) metav1.Condition {
+	return metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "Misplaced",
+		Message:            "Misplaced",
+		ObservedGeneration: generation,
+	}
 }
 
 func (s *Scheduler) cleanupDanglingWorkplacements(ctx context.Context, work *v1alpha1.Work) error {
@@ -193,6 +209,7 @@ func (s *Scheduler) reconcileWorkloadGroup(ctx context.Context, workloadGroup v1
 
 	status := scheduledStatus
 	outcome := telemetry.WorkPlacementOutcomeScheduled
+	isDryRun := work.GetLabels()[v1alpha1.DryRunLabel] == "true"
 	if work.IsResourceRequest() {
 		// If the Work is for a Resource Request, only one Workplacement will be created per
 		// WorkloadGroup. If this Workplacement already exists, it will be updated.
@@ -200,7 +217,7 @@ func (s *Scheduler) reconcileWorkloadGroup(ctx context.Context, workloadGroup v1
 			var errored int
 			for _, existingWorkplacement := range existingWorkplacements {
 				logging.Debug(s.Log, "found existing workplacement; will update")
-				misplaced, err := s.updateWorkPlacement(ctx, workloadGroup, &existingWorkplacement, work.GetGeneration())
+				misplaced, err := s.updateWorkPlacement(ctx, workloadGroup, &existingWorkplacement, work.GetGeneration(), isDryRun)
 				if err != nil {
 					logging.Error(s.Log, err, "error updating workplacement for work", "workplacement", existingWorkplacement.Name, "work", work.Name, "workloadGroupID", workloadGroup.ID)
 					errored++
@@ -227,6 +244,9 @@ func (s *Scheduler) reconcileWorkloadGroup(ctx context.Context, workloadGroup v1
 	}
 
 	destinationSelectors := resolveDestinationSelectorsForWorkloadGroup(workloadGroup)
+	if isDryRun {
+		destinationSelectors = map[string]string{v1alpha1.DryRunLabel: "true"}
+	}
 	targetDestinationNames, err := s.getTargetDestinationNames(ctx, destinationSelectors, work)
 	if err != nil {
 		return "", err
@@ -276,9 +296,12 @@ func (s *Scheduler) reconcileWorkloadGroup(ctx context.Context, workloadGroup v1
 	return status, nil
 }
 
-func (s *Scheduler) updateWorkPlacement(ctx context.Context, workloadGroup v1alpha1.WorkloadGroup, workPlacement *v1alpha1.WorkPlacement, workGeneration int64) (bool, error) {
+func (s *Scheduler) updateWorkPlacement(ctx context.Context, workloadGroup v1alpha1.WorkloadGroup, workPlacement *v1alpha1.WorkPlacement, workGeneration int64, dryRun bool) (bool, error) {
 	misplaced := true
 	destinationSelectors := resolveDestinationSelectorsForWorkloadGroup(workloadGroup)
+	if dryRun {
+		destinationSelectors = map[string]string{v1alpha1.DryRunLabel: "true"}
+	}
 	destinations, err := s.getDestinationsForWorkloadGroup(ctx, destinationSelectors)
 	if err != nil {
 		return false, err
@@ -294,9 +317,24 @@ func (s *Scheduler) updateWorkPlacement(ctx context.Context, workloadGroup v1alp
 		s.labelWorkplacementAsMisplaced(workPlacement)
 	}
 
-	workPlacement.Spec.WorkGeneration = workGeneration
-	workPlacement.Spec.Workloads = workloadGroup.Workloads
-	if err := s.Client.Update(ctx, workPlacement); err != nil {
+	// The WorkPlacement controller writes this same object. Retry so a 409 does not
+	// drop the workload update and fail the reconcile.
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		workPlacement.Spec.WorkGeneration = workGeneration
+		workPlacement.Spec.Workloads = workloadGroup.Workloads
+		updateErr := s.Client.Update(ctx, workPlacement)
+		if !apierrors.IsConflict(updateErr) {
+			return updateErr
+		}
+		if getErr := s.Client.Get(ctx, client.ObjectKeyFromObject(workPlacement), workPlacement); getErr != nil {
+			return getErr
+		}
+		if misplaced {
+			s.labelWorkplacementAsMisplaced(workPlacement)
+		}
+		return updateErr
+	})
+	if err != nil {
 		logging.Error(s.Log, err, "error updating WorkPlacement", "workplacement", workPlacement.Name)
 		return false, err
 	}
@@ -332,7 +370,7 @@ func (s *Scheduler) getExistingWorkPlacementsForWork(ctx context.Context, namesp
 	})
 }
 
-func listWorkplacementWithLabels(ctx context.Context, c client.Client, logger logr.Logger, namespace string, matchLabels map[string]string) ([]v1alpha1.WorkPlacement, error) {
+func listWorkplacementWithLabels(ctx context.Context, c client.Reader, logger logr.Logger, namespace string, matchLabels map[string]string) ([]v1alpha1.WorkPlacement, error) {
 	workPlacementList := &v1alpha1.WorkPlacementList{}
 	workPlacementListOptions := &client.ListOptions{
 		Namespace: namespace,
@@ -420,10 +458,26 @@ func (s *Scheduler) applyWorkplacementsForTargetDestinations(ctx context.Context
 	return containsMischeduledWorkplacement, nil
 }
 
+// updateWorkPlacementStatus re-reads the WorkPlacement and retries on conflict, since
+// the WorkPlacement controller writes the same object's status.
 func (s *Scheduler) updateWorkPlacementStatus(ctx context.Context, workPlacement *v1alpha1.WorkPlacement, misplaced bool) error {
+	var updatedwp *v1alpha1.WorkPlacement
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var attemptErr error
+		updatedwp, attemptErr = s.updateWorkPlacementStatusOnce(ctx, workPlacement, misplaced)
+		return attemptErr
+	})
+	// Publish once, outside the retry loop, so a conflict retry does not repeat the event.
+	if misplaced && updatedwp != nil {
+		s.EventRecorder.Eventf(updatedwp, nil, corev1.EventTypeWarning, scheduleSucceededConditionMismatchReason, scheduleSucceededConditionMismatchReason, "labels for destination: %s no longer match the expected labels, marking this workplacement as misplaced", updatedwp.Spec.TargetDestinationName)
+	}
+	return err
+}
+
+func (s *Scheduler) updateWorkPlacementStatusOnce(ctx context.Context, workPlacement *v1alpha1.WorkPlacement, misplaced bool) (*v1alpha1.WorkPlacement, error) {
 	updatedwp := &v1alpha1.WorkPlacement{}
 	if err := s.Client.Get(ctx, client.ObjectKeyFromObject(workPlacement), updatedwp); err != nil {
-		return err
+		return nil, err
 	}
 
 	var desiredScheduleCond metav1.Condition
@@ -434,19 +488,20 @@ func (s *Scheduler) updateWorkPlacementStatus(ctx context.Context, workPlacement
 			Type:               v1alpha1.ScheduleSucceededConditionType,
 			Status:             metav1.ConditionFalse,
 			LastTransitionTime: metav1.NewTime(time.Now()),
+			ObservedGeneration: updatedwp.GetGeneration(),
 		}
 		readyUpdated := apimeta.SetStatusCondition(&updatedwp.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Misplaced",
-			Message: "Misplaced",
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             "Misplaced",
+			Message:            "Misplaced",
+			ObservedGeneration: updatedwp.GetGeneration(),
 		})
 		scheduleUpdated := apimeta.SetStatusCondition(&updatedwp.Status.Conditions, desiredScheduleCond)
-		s.EventRecorder.Eventf(updatedwp, nil, corev1.EventTypeWarning, scheduleSucceededConditionMismatchReason, scheduleSucceededConditionMismatchReason, "labels for destination: %s no longer match the expected labels, marking this workplacement as misplaced", updatedwp.Spec.TargetDestinationName)
 		if scheduleUpdated || readyUpdated {
-			return s.Client.Status().Update(ctx, updatedwp)
+			return updatedwp, s.Client.Status().Update(ctx, updatedwp)
 		}
-		return nil
+		return updatedwp, nil
 	}
 
 	desiredScheduleCond = metav1.Condition{
@@ -455,6 +510,7 @@ func (s *Scheduler) updateWorkPlacementStatus(ctx context.Context, workPlacement
 		Type:               v1alpha1.ScheduleSucceededConditionType,
 		Status:             metav1.ConditionTrue,
 		LastTransitionTime: metav1.NewTime(time.Now()),
+		ObservedGeneration: updatedwp.GetGeneration(),
 	}
 	scheduleUpdated := apimeta.SetStatusCondition(&updatedwp.Status.Conditions, desiredScheduleCond)
 
@@ -463,18 +519,19 @@ func (s *Scheduler) updateWorkPlacementStatus(ctx context.Context, workPlacement
 		writeSucceededCond := apimeta.FindStatusCondition(updatedwp.Status.Conditions, v1alpha1.WriteSucceededConditionType)
 		if writeSucceededCond == nil || writeSucceededCond.Status != metav1.ConditionTrue {
 			readyUpdated = apimeta.SetStatusCondition(&updatedwp.Status.Conditions, metav1.Condition{
-				Type:    "Ready",
-				Status:  metav1.ConditionFalse,
-				Reason:  "ScheduledToDestination",
-				Message: "Pending",
+				Type:               "Ready",
+				Status:             metav1.ConditionFalse,
+				Reason:             "ScheduledToDestination",
+				Message:            "Pending",
+				ObservedGeneration: updatedwp.GetGeneration(),
 			})
 		}
 	}
 
 	if scheduleUpdated || readyUpdated {
-		return s.Client.Status().Update(ctx, updatedwp)
+		return updatedwp, s.Client.Status().Update(ctx, updatedwp)
 	}
-	return nil
+	return updatedwp, nil
 }
 
 // Where Work is a Resource Request return one random Destination name, where Work is a
@@ -532,10 +589,15 @@ func (s *Scheduler) getDestinationsForWorkloadGroup(ctx context.Context, destina
 		return nil, err
 	}
 
+	isDryRunScheduling := destinationSelectors[v1alpha1.DryRunLabel] == "true"
 	destinations := []v1alpha1.Destination{}
 	for _, destination := range destinationList.Items {
 		if !destination.DeletionTimestamp.IsZero() ||
 			(len(destinationSelectors) == 0 && (destination.Spec.StrictMatchLabels && len(destination.GetLabels()) > 0)) {
+			continue
+		}
+		// Never route normal Works to the dry-run Destination
+		if !isDryRunScheduling && destination.GetLabels()[v1alpha1.DryRunLabel] == "true" {
 			continue
 		}
 		destinations = append(destinations, destination)

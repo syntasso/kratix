@@ -59,11 +59,13 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/internal/telemetry"
 	"github.com/syntasso/kratix/lib/fetchers"
+	gitutil "github.com/syntasso/kratix/util/git"
 	//+kubebuilder:scaffold:imports
 )
 
@@ -71,18 +73,33 @@ var setupLog = ctrl.Log.WithName("setup")
 
 func init() {
 	utilruntime.Must(platformv1alpha1.AddToScheme(scheme.Scheme))
+	utilruntime.Must(platformv1.AddToScheme(scheme.Scheme))
 	//+kubebuilder:scaffold:scheme
 }
 
 type KratixConfig struct {
-	Workflows                      Workflows                     `json:"workflows"`
-	NumberOfJobsToKeep             int                           `json:"numberOfJobsToKeep,omitempty"`
-	ControllerLeaderElection       *LeaderElectionConfig         `json:"controllerLeaderElection,omitempty"`
-	SelectiveCache                 bool                          `json:"selectiveCache,omitempty"`
-	ReconciliationInterval         *metav1.Duration              `json:"reconciliationInterval,omitempty"`
-	Telemetry                      *telemetry.Config             `json:"telemetry,omitempty"`
-	Logging                        *LoggingConfig                `json:"logging,omitempty"`
-	ResourceBindingVersionStrategy ResourceBindingDefaultVersion `json:"resourceBindingVersionStrategy,omitempty"`
+	Workflows                        Workflows                     `json:"workflows"`
+	NumberOfJobsToKeep               int                           `json:"numberOfJobsToKeep,omitempty"`
+	ControllerLeaderElection         *LeaderElectionConfig         `json:"controllerLeaderElection,omitempty"`
+	SelectiveCache                   bool                          `json:"selectiveCache,omitempty"`
+	ReconciliationInterval           *metav1.Duration              `json:"reconciliationInterval,omitempty"`
+	StateStoreReconciliationInterval *metav1.Duration              `json:"stateStoreReconciliationInterval,omitempty"`
+	Telemetry                        *telemetry.Config             `json:"telemetry,omitempty"`
+	Logging                          *LoggingConfig                `json:"logging,omitempty"`
+	ResourceBindingVersionStrategy   ResourceBindingDefaultVersion `json:"resourceBindingVersionStrategy,omitempty"`
+	Git                              *GitConfig                    `json:"git,omitempty"`
+	FeatureFlags                     *FeatureFlags                 `json:"featureFlags,omitempty"`
+}
+
+// FeatureFlags opts in to features that are off by default. Flags are read once
+// at startup, so toggling one requires restarting the controller manager.
+type FeatureFlags struct {
+	// DryRun starts the DryRun controller, which previews the output of a
+	// Promise's workflows without scheduling to a real Destination.
+	DryRun bool `json:"dryRun,omitempty"`
+	// PromiseAggregationRoles writes <promise>-promise-view and <promise>-promise-edit ClusterRoles for each
+	// Promise API, labelled kratix.io/aggregate-to-view and kratix.io/aggregate-to-edit for aggregation.
+	PromiseAggregationRoles bool `json:"promiseAggregationRoles,omitempty"`
 }
 
 // ResourceBindingDefaultVersion controls the version strategy for ResourceBindings.
@@ -100,16 +117,26 @@ type LoggingConfig struct {
 	Level      *string `json:"level,omitempty"`
 }
 
+type GitConfig struct {
+	MinimumFetchInterval *metav1.Duration `json:"minimumFetchInterval,omitempty"`
+}
+
 type Workflows struct {
 	DefaultContainerSecurityContext corev1.SecurityContext       `json:"defaultContainerSecurityContext"`
 	DefaultImagePullPolicy          corev1.PullPolicy            `json:"defaultImagePullPolicy,omitempty"`
 	DefaultContainerResources       *corev1.ResourceRequirements `json:"defaultContainerResources,omitempty"`
 	JobOptions                      JobOptions                   `json:"jobOptions,omitempty"`
+	ReconcileAfterFailure           *bool                        `json:"reconcileAfterFailure,omitempty"`
+	// ResourcePipelineNamespace runs every resource workflow in this namespace unless the
+	// Promise sets its own. Empty keeps each resource workflow in its request's namespace.
+	// The namespace must already exist; Kratix does not create it.
+	ResourcePipelineNamespace string `json:"resourcePipelineNamespace,omitempty"`
 }
 
 type JobOptions struct {
-	DefaultBackoffLimit        *int32 `json:"defaultBackoffLimit,omitempty"`
-	PodTTLSecondsAfterFinished *int32 `json:"podTTLSecondsAfterFinished,omitempty"`
+	DefaultBackoffLimit            *int32 `json:"defaultBackoffLimit,omitempty"`
+	DefaultTTLSecondsAfterFinished *int32 `json:"defaultTTLSecondsAfterFinished,omitempty"`
+	PodTTLSecondsAfterFinished     *int32 `json:"podTTLSecondsAfterFinished,omitempty"`
 }
 
 // LeaderElectionConfig duration default can be found in:
@@ -125,9 +152,23 @@ var probeAddr string
 var secureMetrics bool
 var pprofAddr string
 var enableLeaderElection bool
+var kubeAPIQPS float64
+var kubeAPIBurst int
 
 // wrapConfigWithOTel wraps the Kubernetes REST config's HTTP transport with OpenTelemetry
 // instrumentation to automatically trace all Kubernetes API calls.
+// applyKubeAPIRateLimits overrides client-go's default QPS/Burst on the
+// supplied rest.Config. Pass-through when the corresponding flag is 0 so the
+// upstream defaults (20/30) remain in force.
+func applyKubeAPIRateLimits(cfg *rest.Config) {
+	if kubeAPIQPS > 0 {
+		cfg.QPS = float32(kubeAPIQPS)
+	}
+	if kubeAPIBurst > 0 {
+		cfg.Burst = kubeAPIBurst
+	}
+}
+
 func wrapConfigWithOTel(config *rest.Config) *rest.Config {
 	config.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 		return otelhttp.NewTransport(rt,
@@ -153,6 +194,13 @@ func main() {
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
+	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 0,
+		"Sustained queries-per-second for outbound Kubernetes API calls. "+
+			"0 means use client-go's default (20). Raise for clusters with many resource requests "+
+			"or controllers that issue several writes per reconcile.")
+	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 0,
+		"Burst capacity for outbound Kubernetes API calls. "+
+			"0 means use client-go's default (30). Should be at least 2x kube-api-qps.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -167,6 +215,7 @@ func main() {
 	setupLog = ctrl.Log.WithName("setup")
 
 	kClientConfig := wrapConfigWithOTel(ctrl.GetConfigOrDie())
+	applyKubeAPIRateLimits(kClientConfig)
 	kClient, err := client.New(kClientConfig, client.Options{})
 	if err != nil {
 		panic(err)
@@ -198,10 +247,14 @@ func main() {
 			platformv1alpha1.DefaultResourceRequirements = kratixConfig.Workflows.DefaultContainerResources
 		}
 	}
+	platformv1alpha1.KratixConfigJobTTLSecondsAfterFinished = getKratixConfigJobTTLSecondsAfterFinished(kratixConfig)
+	platformv1alpha1.DefaultResourcePipelineNamespace = getResourcePipelineNamespace(kratixConfig)
 
 	podTTLAfterFinished := getPodTTLAfterFinished(kratixConfig)
 	resourceBindingDefaultVersion := getResourceBindingDefaultVersion(kratixConfig)
 	setupLog.Info("resource binding default version strategy configured", "defaultVersion", resourceBindingDefaultVersion)
+	dryRunFeatureEnabled := dryRunEnabled(kratixConfig)
+	setupLog.Info("dry run feature flag configured", "enabled", dryRunFeatureEnabled)
 
 	telemetryShutdown := func(context.Context) error { return nil }
 	if shutdown, err := telemetry.SetupTracerProvider(context.Background(), ctrl.Log.WithName("telemetry"), "kratix-controller-manager", telemetryConfigFromKratixConfig(kratixConfig)); err != nil {
@@ -218,6 +271,7 @@ func main() {
 	}
 
 	config := wrapConfigWithOTel(ctrl.GetConfigOrDie())
+	applyKubeAPIRateLimits(config)
 	apiextensionsClient := clientset.NewForConfigOrDie(config)
 	metricsServerOptions := metricsserver.Options{
 		BindAddress:   metricsAddr,
@@ -278,7 +332,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	repositoryCache := controller.NewRepositoryCache()
+	repositoryCache := controller.NewRepositoryCache(
+		controller.WithGitMinimumFetchInterval(getGitMinimumFetchInterval(kratixConfig)),
+	)
 
 	scheduler := controller.Scheduler{
 		Client:        mgr.GetClient(),
@@ -287,15 +343,19 @@ func main() {
 	}
 
 	if err = (&controller.PromiseReconciler{
-		ApiextensionsClient:    apiextensionsClient.ApiextensionsV1(),
-		Client:                 mgr.GetClient(),
-		Log:                    ctrl.Log.WithName("controllers").WithName("Promise"),
-		Manager:                mgr,
-		Scheme:                 mgr.GetScheme(),
-		NumberOfJobsToKeep:     getNumJobsToKeep(kratixConfig),
-		ReconciliationInterval: getRegularReconciliationInterval(kratixConfig),
-		EventRecorder:          mgr.GetEventRecorder("PromiseController"),
-		ResourceBindingPinned:  resourceBindingDefaultVersion == ResourceBindingDefaultVersionPinned,
+		ApiextensionsClient:            apiextensionsClient.ApiextensionsV1(),
+		Client:                         mgr.GetClient(),
+		APIReader:                      mgr.GetAPIReader(),
+		Log:                            ctrl.Log.WithName("controllers").WithName("Promise"),
+		Manager:                        mgr,
+		Scheme:                         mgr.GetScheme(),
+		NumberOfJobsToKeep:             getNumJobsToKeep(kratixConfig),
+		ReconciliationInterval:         getRegularReconciliationInterval(kratixConfig),
+		ReconcileAfterFailure:          getReconcileAfterFailure(kratixConfig),
+		EventRecorder:                  mgr.GetEventRecorder("PromiseController"),
+		ResourceBindingPinned:          resourceBindingDefaultVersion == ResourceBindingDefaultVersionPinned,
+		DryRunEnabled:                  dryRunFeatureEnabled,
+		PromiseAggregationRolesEnabled: promiseAggregationRolesEnabled(kratixConfig),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Promise")
 		os.Exit(1)
@@ -312,6 +372,7 @@ func main() {
 	}
 	if err = (&controller.WorkReconciler{
 		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
 		Log:           ctrl.Log.WithName("controllers").WithName("Work"),
 		Scheduler:     &scheduler,
 		EventRecorder: mgr.GetEventRecorder("WorkController"),
@@ -384,17 +445,23 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.WorkPlacementReconciler{
-		Client:          mgr.GetClient(),
-		Log:             ctrl.Log.WithName("controllers").WithName("WorkPlacementController"),
-		VersionCache:    make(map[string]string),
-		RepositoryCache: repositoryCache,
-		EventRecorder:   mgr.GetEventRecorder("WorkPlacementController"),
+		Client:                           mgr.GetClient(),
+		APIReader:                        mgr.GetAPIReader(),
+		Log:                              ctrl.Log.WithName("controllers").WithName("WorkPlacementController"),
+		VersionCache:                     make(map[string]string),
+		RepositoryCache:                  repositoryCache,
+		EventRecorder:                    mgr.GetEventRecorder("WorkPlacementController"),
+		StateStoreReconciliationInterval: getStateStoreReconciliationInterval(kratixConfig),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WorkPlacement")
 		os.Exit(1)
 	}
-	if err = kratixWebhook.SetupBucketStateStoreWebhookWithManager(mgr); err != nil {
+	if err = kratixWebhook.SetupBucketStateStoreWebhookWithManager(mgr, mgr.GetClient()); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "BucketStateStore")
+		os.Exit(1)
+	}
+	if err = kratixWebhook.SetupGitStateStoreWebhookWithManager(mgr, mgr.GetClient()); err != nil {
+		setupLog.Error(err, "unable to create webhook", "webhook", "GitStateStore")
 		os.Exit(1)
 	}
 	if err := (&controller.PromiseRevisionReconciler{
@@ -415,6 +482,22 @@ func main() {
 	if err := kratixWebhook.SetupPromiseRevisionWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "PromiseRevision")
 		os.Exit(1)
+	}
+	if err := kratixWebhook.SetupDryRunWebhookWithManager(mgr, dryRunFeatureEnabled); err != nil {
+		setupLog.Error(err, "unable to create webhook", "webhook", "DryRun")
+		os.Exit(1)
+	}
+
+	if dryRunFeatureEnabled {
+		if err := (&controller.DryRunReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Scheme:    mgr.GetScheme(),
+			Log:       ctrl.Log.WithName("controllers").WithName("DryRunController"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DryRun")
+			os.Exit(1)
+		}
 	}
 
 	//+kubebuilder:scaffold:builder
@@ -523,6 +606,36 @@ func getPodTTLAfterFinished(kratixConfig *KratixConfig) *time.Duration {
 	return &ttl
 }
 
+func getKratixConfigJobTTLSecondsAfterFinished(kratixConfig *KratixConfig) *int32 {
+	if kratixConfig == nil || kratixConfig.Workflows.JobOptions.DefaultTTLSecondsAfterFinished == nil {
+		return nil
+	}
+
+	configuredTTLSecondsAfterFinished := *kratixConfig.Workflows.JobOptions.DefaultTTLSecondsAfterFinished
+	if configuredTTLSecondsAfterFinished < platformv1alpha1.MinimumJobTTLSecondsAfterFinished {
+		logging.Warn(setupLog,
+			"workflows.jobOptions.defaultTTLSecondsAfterFinished is below the minimum; using the minimum",
+			"configuredTTLSecondsAfterFinished", configuredTTLSecondsAfterFinished,
+			"minimumTTLSecondsAfterFinished", platformv1alpha1.MinimumJobTTLSecondsAfterFinished,
+		)
+		return ptr.To(platformv1alpha1.MinimumJobTTLSecondsAfterFinished)
+	}
+
+	return &configuredTTLSecondsAfterFinished
+}
+
+// promiseAggregationRolesEnabled reports whether featureFlags.promiseAggregationRoles is set. Off unless the
+// Kratix ConfigMap explicitly opts in.
+func promiseAggregationRolesEnabled(kratixConfig *KratixConfig) bool {
+	return kratixConfig != nil && kratixConfig.FeatureFlags != nil && kratixConfig.FeatureFlags.PromiseAggregationRoles
+}
+
+// dryRunEnabled reports whether featureFlags.dryRun is set. Off unless the
+// Kratix ConfigMap explicitly opts in.
+func dryRunEnabled(kratixConfig *KratixConfig) bool {
+	return kratixConfig != nil && kratixConfig.FeatureFlags != nil && kratixConfig.FeatureFlags.DryRun
+}
+
 func getResourceBindingDefaultVersion(kratixConfig *KratixConfig) ResourceBindingDefaultVersion {
 	if kratixConfig == nil || kratixConfig.ResourceBindingVersionStrategy == "" {
 		return ResourceBindingDefaultVersionFloating
@@ -537,6 +650,23 @@ func getResourceBindingDefaultVersion(kratixConfig *KratixConfig) ResourceBindin
 	return v
 }
 
+func getGitMinimumFetchInterval(kratixConfig *KratixConfig) time.Duration {
+	if kratixConfig == nil || kratixConfig.Git == nil || kratixConfig.Git.MinimumFetchInterval == nil {
+		return gitutil.DefaultMinimumFetchInterval
+	}
+
+	interval := kratixConfig.Git.MinimumFetchInterval.Duration
+	if interval < 0 {
+		setupLog.Error(fmt.Errorf("invalid Kratix Config"),
+			"git.minimumFetchInterval cannot be negative; set to default value",
+			"minimumFetchInterval", interval,
+			"defaultMinimumFetchInterval", gitutil.DefaultMinimumFetchInterval)
+		return gitutil.DefaultMinimumFetchInterval
+	}
+
+	return interval
+}
+
 func getRegularReconciliationInterval(kratixConfig *KratixConfig) time.Duration {
 	if kratixConfig == nil || kratixConfig.ReconciliationInterval == nil {
 		setupLog.Info("reconciliationInterval is nil; setting to the default value",
@@ -544,6 +674,29 @@ func getRegularReconciliationInterval(kratixConfig *KratixConfig) time.Duration 
 		return controller.DefaultReconciliationInterval
 	}
 	return kratixConfig.ReconciliationInterval.Duration
+}
+
+func getStateStoreReconciliationInterval(kratixConfig *KratixConfig) time.Duration {
+	if kratixConfig == nil || kratixConfig.StateStoreReconciliationInterval == nil {
+		setupLog.Info("stateStoreReconciliationInterval is nil; setting to the default value",
+			"defaultStateStoreReconciliationInterval", controller.DefaultReconciliationInterval)
+		return controller.DefaultReconciliationInterval
+	}
+	return kratixConfig.StateStoreReconciliationInterval.Duration
+}
+
+func getReconcileAfterFailure(kratixConfig *KratixConfig) bool {
+	if kratixConfig == nil || kratixConfig.Workflows.ReconcileAfterFailure == nil {
+		return true
+	}
+	return *kratixConfig.Workflows.ReconcileAfterFailure
+}
+
+func getResourcePipelineNamespace(kratixConfig *KratixConfig) string {
+	if kratixConfig == nil {
+		return ""
+	}
+	return kratixConfig.Workflows.ResourcePipelineNamespace
 }
 
 func telemetryConfigFromKratixConfig(cfg *KratixConfig) *telemetry.Config {
@@ -644,15 +797,15 @@ func configureLoggerFromConfig(opts *zap.Options, cfg *KratixConfig, logger logr
 func setLeaderElectConfig(mgrOptions *ctrl.Options, kConfig *KratixConfig) {
 	if kConfig.ControllerLeaderElection.LeaseDuration != nil {
 		mgrOptions.LeaseDuration = &kConfig.ControllerLeaderElection.LeaseDuration.Duration
-		setupLog.Info("controller leader election configured", "LeaseDuration", mgrOptions.LeaseDuration)
+		setupLog.Info("controller leader election configured", "LeaseDuration", *mgrOptions.LeaseDuration)
 	}
 	if kConfig.ControllerLeaderElection.RenewDeadline != nil {
 		mgrOptions.RenewDeadline = &kConfig.ControllerLeaderElection.RenewDeadline.Duration
-		setupLog.Info("controller leader election configured", "RenewDeadline", mgrOptions.RenewDeadline)
+		setupLog.Info("controller leader election configured", "RenewDeadline", *mgrOptions.RenewDeadline)
 	}
 	if kConfig.ControllerLeaderElection.RetryPeriod != nil {
 		mgrOptions.RetryPeriod = &kConfig.ControllerLeaderElection.RetryPeriod.Duration
-		setupLog.Info("controller leader election configured", "RetryPeriod", mgrOptions.RetryPeriod)
+		setupLog.Info("controller leader election configured", "RetryPeriod", *mgrOptions.RetryPeriod)
 	}
 }
 

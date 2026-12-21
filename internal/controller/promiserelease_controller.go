@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
-	"sigs.k8s.io/cluster-api/util/annotations"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -85,7 +84,7 @@ func (r *PromiseReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	)
 
 	logging.Info(logger, "reconciliation started")
-	defer logReconcileDuration(logger, time.Now(), result, retErr)()
+	defer logReconcileDuration(logger, time.Now(), &result, &retErr)()
 
 	opts := opts{
 		client: r.Client,
@@ -185,7 +184,7 @@ func (r *PromiseReleaseReconciler) installPromise(o opts, promiseRelease *v1alph
 		existingPromise.SetLabels(labels.Merge(existingPromise.Labels, promise.Labels))
 		existingPromise.Labels[promiseReleaseNameLabel] = promiseRelease.GetName()
 
-		annotations.AddAnnotations(&existingPromise.ObjectMeta, promise.Annotations)
+		existingPromise.SetAnnotations(labels.Merge(existingPromise.Annotations, promise.Annotations))
 
 		return ctrl.SetControllerReference(promiseRelease, &existingPromise, r.Scheme)
 	})

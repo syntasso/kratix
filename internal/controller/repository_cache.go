@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/delivery"
 	"github.com/syntasso/kratix/lib/writers"
+	gitutil "github.com/syntasso/kratix/util/git"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -16,7 +19,9 @@ type Repository struct {
 	Path          string
 	Branch        string
 	SecretVersion string
-	Writer        writers.StateStoreWriter
+	Writer        delivery.Writer
+	// DeliveryMode is the delivery mode Writer was built for.
+	DeliveryMode string
 }
 
 //counterfeiter:generate . RepositoryCache
@@ -28,15 +33,29 @@ type RepositoryCache interface {
 
 type repositoryCache struct {
 	sync.Mutex
-	gitRepositoryCache map[string]*Repository
-	s3RepositoryCache  map[string]*Repository
+	gitRepositoryCache      map[string]*Repository
+	s3RepositoryCache       map[string]*Repository
+	gitMinimumFetchInterval time.Duration
 }
 
-func NewRepositoryCache() RepositoryCache {
-	return &repositoryCache{
-		gitRepositoryCache: map[string]*Repository{},
-		s3RepositoryCache:  map[string]*Repository{},
+type RepositoryCacheOption func(*repositoryCache)
+
+func WithGitMinimumFetchInterval(interval time.Duration) RepositoryCacheOption {
+	return func(c *repositoryCache) {
+		c.gitMinimumFetchInterval = interval
 	}
+}
+
+func NewRepositoryCache(opts ...RepositoryCacheOption) RepositoryCache {
+	cache := &repositoryCache{
+		gitRepositoryCache:      map[string]*Repository{},
+		s3RepositoryCache:       map[string]*Repository{},
+		gitMinimumFetchInterval: gitutil.DefaultMinimumFetchInterval,
+	}
+	for _, opt := range opts {
+		opt(cache)
+	}
+	return cache
 }
 
 func (c *repositoryCache) InitRepository(logger logr.Logger, stateStore StateStore, secret corev1.Secret) (*Repository, *StateStoreError) {
@@ -117,6 +136,7 @@ func (c *repositoryCache) initGitRepository(logger logr.Logger, store StateStore
 		stateStore.Spec,
 		"",
 		secret.Data,
+		writers.WithMinimumFetchInterval(c.gitMinimumFetchInterval),
 	)
 	if err != nil {
 		return nil, NewInitialiseWriterError(fmt.Errorf("unable to create git writer: %w", err))
@@ -127,13 +147,46 @@ func (c *repositoryCache) initGitRepository(logger logr.Logger, store StateStore
 		return nil, NewInitialiseWriterError(fmt.Errorf("unable to clone repository: %w", err))
 	}
 
+	writer, deliveryErr := writerForDelivery(store, gitWriter, secret.Data)
+	if deliveryErr != nil {
+		return nil, deliveryErr
+	}
+
 	repo := &Repository{
 		Path:          repoDir,
 		Branch:        stateStore.Spec.Branch,
 		SecretVersion: secret.ResourceVersion,
-		Writer:        gitWriter,
+		Writer:        writer,
+		DeliveryMode:  storeDeliveryMode(store),
 	}
 	return repo, nil
+}
+
+func storeDeliveryMode(store StateStore) string {
+	if deliverySpec := store.GetDelivery(); deliverySpec != nil {
+		return deliverySpec.Mode
+	}
+	return delivery.BuiltIn
+}
+
+// writerForDelivery wraps the writer the state store built for itself, which every write path uses.
+func writerForDelivery(store StateStore, base writers.StateStoreWriter,
+	creds map[string][]byte) (delivery.Writer, *StateStoreError) {
+	mode, config := storeDeliveryMode(store), map[string]string(nil)
+	if deliverySpec := store.GetDelivery(); deliverySpec != nil {
+		config = deliverySpec.Config
+	}
+
+	factory, err := delivery.For(mode)
+	if err != nil {
+		return nil, NewInitialiseWriterError(err)
+	}
+
+	writer, err := factory(base, config, creds)
+	if err != nil {
+		return nil, NewInitialiseWriterError(fmt.Errorf("delivery mode %q: %w", mode, err))
+	}
+	return writer, nil
 }
 
 func (c *repositoryCache) initBucketRepository(logger logr.Logger, store StateStore, secret corev1.Secret) (*Repository, *StateStoreError) {
@@ -149,9 +202,15 @@ func (c *repositoryCache) initBucketRepository(logger logr.Logger, store StateSt
 		return nil, NewInitialiseWriterError(fmt.Errorf("unable to create bucket writer: %w", err))
 	}
 
+	writer, deliveryErr := writerForDelivery(store, s3Writer, secret.Data)
+	if deliveryErr != nil {
+		return nil, deliveryErr
+	}
+
 	repo := &Repository{
-		Writer:        s3Writer,
+		Writer:        writer,
 		SecretVersion: secret.ResourceVersion,
+		DeliveryMode:  storeDeliveryMode(store),
 	}
 	return repo, nil
 }

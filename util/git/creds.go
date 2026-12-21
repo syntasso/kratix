@@ -145,7 +145,24 @@ func domainFromBaseURL(baseURL string) (string, error) {
 }
 
 // TODO: migrate the test from the writers/git to a package level test
-func SetAuth(stateStoreSpec v1alpha1.GitStateStoreSpec, creds map[string][]byte) (*Auth, error) {
+// AuthOption tweaks how SetAuth builds credentials.
+type AuthOption func(*authConfig)
+
+type authConfig struct {
+	githubAPIURL string
+}
+
+func WithGitHubAPIURL(apiURL string) AuthOption {
+	return func(c *authConfig) {
+		c.githubAPIURL = apiURL
+	}
+}
+
+func SetAuth(stateStoreSpec v1alpha1.GitStateStoreSpec, creds map[string][]byte, opts ...AuthOption) (*Auth, error) {
+	config := authConfig{}
+	for _, opt := range opts {
+		opt(&config)
+	}
 
 	var (
 		authCreds Creds
@@ -176,13 +193,13 @@ func SetAuth(stateStoreSpec v1alpha1.GitStateStoreSpec, creds map[string][]byte)
 			"",
 			"",
 			"",
-			false,
+			stateStoreSpec.TLSVerificationDisabled(),
 			NoopCredsStore{},
 			true,
 		)
 
 	case v1alpha1.GitHubAppAuthMethod:
-		appCreds, err := newGithubAppCreds(stateStoreSpec, creds)
+		appCreds, err := newGithubAppCreds(stateStoreSpec, creds, config.githubAPIURL)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +209,7 @@ func SetAuth(stateStoreSpec v1alpha1.GitStateStoreSpec, creds map[string][]byte)
 			return nil, fmt.Errorf("failed to generate GitHub App JWT: %w", err)
 		}
 
-		_, err = GetGitHubInstallationToken(appCreds.ApiUrl, appCreds.InstallationID, j)
+		_, err = GetGitHubInstallationToken(appCreds.ApiUrl, appCreds.InstallationID, j, stateStoreSpec.TLSVerificationDisabled())
 		if err != nil {
 			return nil, fmt.Errorf("failed to get GitHub installation token: %w", err)
 		}
@@ -214,10 +231,10 @@ func SetAuth(stateStoreSpec v1alpha1.GitStateStoreSpec, creds map[string][]byte)
 			int64(appID),
 			int64(installationID),
 			appCreds.PrivateKey,
-			"https://api.github.com",
+			appCreds.ApiUrl,
 			"",
 			"",
-			false,
+			stateStoreSpec.TLSVerificationDisabled(),
 			"",
 			"",
 			NoopCredsStore{})

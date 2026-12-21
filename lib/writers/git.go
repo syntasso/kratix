@@ -1,11 +1,15 @@
 package writers
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/syntasso/kratix/api/v1alpha1"
@@ -19,6 +23,7 @@ type GitWriter struct {
 	Path      string
 	Log       logr.Logger
 	BasicAuth bool
+	Insecure  bool
 
 	Runner GitExecutor
 }
@@ -36,11 +41,12 @@ type gitAuthor struct {
 type GitExecutor interface {
 	Add(files ...string) (string, error)
 	Clone(branch string) (repoDir string, err error)
-	CommitAndPush(branch, message, author, email string) (string, error)
+	Commit(message, author, email string) (sha string, err error)
+	// Push passes branch to git as a refspec, i.e. "HEAD:refs/heads/<name>"
 	Push(branch string, force bool) (string, error)
 	Root() string
 	HasChanges() (bool, error)
-	Checkout(revision string) (string, error)
+	ResetToRemote(branch string) error
 	// TODO: merge these two methods
 	RemoveDirectory(dir string) error
 	RemoveFile(file string) error
@@ -50,13 +56,34 @@ type batchFileRemover interface {
 	RemoveFiles(files ...string) error
 }
 
-func NewGitWriter(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec, destinationPath string, creds map[string][]byte) (StateStoreWriter, error) {
-	repoPath := strings.TrimPrefix(path.Join(
-		stateStoreSpec.Path,
-		destinationPath,
-	), "/")
+type GitWriterOption func(*gitWriterConfig)
 
-	auth, err := git.SetAuth(stateStoreSpec, creds)
+type gitWriterConfig struct {
+	minimumFetchInterval time.Duration
+	githubAPIURL         string
+}
+
+func WithMinimumFetchInterval(interval time.Duration) GitWriterOption {
+	return func(c *gitWriterConfig) {
+		c.minimumFetchInterval = interval
+	}
+}
+
+func WithGitHubAPIURL(apiURL string) GitWriterOption {
+	return func(c *gitWriterConfig) {
+		c.githubAPIURL = apiURL
+	}
+}
+
+func NewGitExecutor(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec, repoPath string, creds map[string][]byte, opts ...GitWriterOption) (GitExecutor, error) {
+	config := gitWriterConfig{
+		minimumFetchInterval: git.DefaultMinimumFetchInterval,
+	}
+	for _, opt := range opts {
+		opt(&config)
+	}
+
+	auth, err := git.SetAuth(stateStoreSpec, creds, git.WithGitHubAPIURL(config.githubAPIURL))
 	if err != nil {
 		return nil, fmt.Errorf("could not create auth method: %w", err)
 	}
@@ -66,19 +93,33 @@ func NewGitWriter(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec,
 			RawRepoURL: stateStoreSpec.URL,
 			Root:       repoPath,
 			Auth:       auth,
-			// NOTE: intentionally allowing insecure connections,
-			// due to pre-existing setting:
-			// https://github.com/syntasso/kratix/blob/59231e70b0a4a428067e3b909fd2e9dc07110997/lib/writers/git.go#L373
-			Insecure: true,
-			Log:      logger,
+			Insecure:   stateStoreSpec.TLSVerificationDisabled(),
+			Log:        logger,
+			Opts: []git.ClientOpts{
+				git.WithMinimumFetchInterval(config.minimumFetchInterval),
+			},
 		})
 	if err != nil {
 		return nil, fmt.Errorf("could not create git native client: %w", err)
+	}
+	return nativeGitClient, nil
+}
+
+func NewGitWriter(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec, destinationPath string, creds map[string][]byte, opts ...GitWriterOption) (StateStoreWriter, error) {
+	repoPath := strings.TrimPrefix(path.Join(
+		stateStoreSpec.Path,
+		destinationPath,
+	), "/")
+
+	executor, err := NewGitExecutor(logger, stateStoreSpec, repoPath, creds, opts...)
+	if err != nil {
+		return nil, err
 	}
 
 	gw := &GitWriter{
 		// TODO: use this value for forceBasicAuth in git native client
 		BasicAuth: stateStoreSpec.AuthMethod == v1alpha1.BasicAuthMethod,
+		Insecure:  stateStoreSpec.TLSVerificationDisabled(),
 		GitServer: gitServer{
 			URL:    stateStoreSpec.URL,
 			Branch: stateStoreSpec.Branch,
@@ -92,7 +133,7 @@ func NewGitWriter(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec,
 			"branch", stateStoreSpec.Branch,
 		),
 		Path:   repoPath,
-		Runner: nativeGitClient,
+		Runner: executor,
 	}
 
 	return gw, nil
@@ -107,59 +148,17 @@ func (g *GitWriter) update(subDir, workPlacementName string, workloadsToCreate [
 		return "", nil
 	}
 
-	localDir := g.Runner.Root()
-
 	dirInGitRepo := filepath.Join(g.Runner.Root(), g.Path, subDir)
 	logger := g.Log.WithValues(
 		"dir", dirInGitRepo,
 		"branch", g.GitServer.Branch,
 	)
 
-	err := g.deleteExistingFiles(subDir != "", dirInGitRepo, workloadsToDelete, logger)
-	if err != nil {
+	if err := g.Stage(subDir, workloadsToCreate, workloadsToDelete); err != nil {
+		if errors.Is(err, ErrPathOutsideRepository) {
+			return "", nil
+		}
 		return "", err
-	}
-
-	filesToAdd := make([]string, 0, len(workloadsToCreate))
-	for _, file := range workloadsToCreate {
-		//worker-cluster/resources/<rr-namespace>/<promise-name>/<rr-name>/foo/bar/baz.yaml
-		log := logger.WithValues(
-			"filepath", file.Filepath,
-		)
-
-		///tmp/git-dir/worker-cluster/resources/<rr-namespace>/<promise-name>/<rr-name>/foo/bar/baz.yaml
-		absoluteFilePath := filepath.Join(dirInGitRepo, file.Filepath)
-
-		//We need to protect against paths containing `..`
-		//filepath.Join expands any '../' in the Path to the actual, e.g. /tmp/foo/../ resolves to /tmp/
-		//To ensure they can't write to files on disk outside the tmp git repository we check the absolute Path
-		//returned by `filepath.Join` is still contained with the git repository:
-		// Note: This means `../` can still be used, but only if the end result is still contained within the git repository
-		if !strings.HasPrefix(absoluteFilePath, localDir) {
-			logging.Warn(log,
-				"path of file to write is not located within the git repository",
-				"absolutePath",
-				absoluteFilePath, "tmpDir", localDir)
-			return "", nil //We don't want to retry as this isn't a recoverable error. Log error and return nil.
-		}
-
-		if err := os.MkdirAll(filepath.Dir(absoluteFilePath), 0700); err != nil {
-			logging.Error(log, err, "could not generate local directories")
-			return "", err
-		}
-
-		if err := os.WriteFile(absoluteFilePath, []byte(file.Content), 0644); err != nil {
-			logging.Error(log, err, "could not write to file")
-			return "", err
-		}
-		filesToAdd = append(filesToAdd, absoluteFilePath)
-	}
-
-	if len(filesToAdd) > 0 {
-		if _, err := g.Runner.Add(filesToAdd...); err != nil {
-			logging.Error(logger, err, "could not add files to worktree")
-			return "", err
-		}
 	}
 
 	// TODO: make it a type
@@ -168,6 +167,17 @@ func (g *GitWriter) update(subDir, workPlacementName string, workloadsToCreate [
 		action = "Update"
 	}
 	return g.commitAndPush(action, workPlacementName, logger)
+}
+
+// Stage puts a change in the worktree without committing it. A named subDir is replaced wholesale.
+func (g *GitWriter) Stage(subDir string, workloadsToCreate []v1alpha1.Workload, workloadsToDelete []string) error {
+	dirInGitRepo := filepath.Join(g.Runner.Root(), g.Path, subDir)
+	logger := g.Log.WithValues("dir", dirInGitRepo, "branch", g.GitServer.Branch)
+
+	if err := g.deleteExistingFiles(subDir != "", dirInGitRepo, workloadsToDelete, logger); err != nil {
+		return err
+	}
+	return WriteFiles(g.Runner, dirInGitRepo, workloadsToCreate, logger)
 }
 
 // deleteExistingFiles removes all files in dir when removeDirectory is set to true
@@ -220,6 +230,47 @@ func (g *GitWriter) deleteExistingFiles(removeDirectory bool, dir string, worklo
 	return nil
 }
 
+var ErrPathOutsideRepository = fmt.Errorf("workload path is outside the git repository")
+
+// WriteFiles writes each workload under dir in the clone and stages it.
+func WriteFiles(runner GitExecutor, dir string, workloads []v1alpha1.Workload, logger logr.Logger) error {
+	filesToAdd := make([]string, 0, len(workloads))
+	for _, file := range workloads {
+		log := logger.WithValues("filepath", file.Filepath)
+
+		// Anchor containment at the destination directory (dir), not the clone
+		// root, so a path cannot resolve into a sibling destination directory.
+		absoluteFilePath, ok := pathWithinDir(dir, file.Filepath)
+		if !ok {
+			logging.Warn(log,
+				"path of file to write is outside its destination directory",
+				"destinationDir", dir, "filepath", file.Filepath)
+			return ErrPathOutsideRepository
+		}
+
+		if err := os.MkdirAll(filepath.Dir(absoluteFilePath), 0700); err != nil {
+			logging.Error(log, err, "could not generate local directories")
+			return err
+		}
+
+		if err := os.WriteFile(absoluteFilePath, []byte(file.Content), 0644); err != nil {
+			logging.Error(log, err, "could not write to file")
+			return err
+		}
+		filesToAdd = append(filesToAdd, absoluteFilePath)
+	}
+
+	if len(filesToAdd) == 0 {
+		return nil
+	}
+
+	if _, err := runner.Add(filesToAdd...); err != nil {
+		logging.Error(logger, err, "could not add files to worktree")
+		return err
+	}
+	return nil
+}
+
 func (g *GitWriter) ReadFile(filePath string) ([]byte, error) {
 	fullPath := filepath.Join(g.Runner.Root(), g.Path, filePath)
 	logger := g.Log.WithValues(
@@ -265,10 +316,14 @@ func (g *GitWriter) commitAndPush(action, workPlacementName string, logger logr.
 
 	logging.Info(logger, "pushing changes")
 
-	// Run a commit with author and message
 	commitMsg := fmt.Sprintf("%s from: %s", action, workPlacementName)
-	commitSha, err := g.Runner.CommitAndPush(g.GitServer.Branch, commitMsg, g.Author.Name, g.Author.Email)
+	commitSha, err := g.Runner.Commit(commitMsg, g.Author.Name, g.Author.Email)
 	if err != nil {
+		logging.Error(logger, err, "could not commit changes")
+		return "", err
+	}
+
+	if _, err := g.Runner.Push(g.GitServer.Branch, false); err != nil {
 		logging.Error(logger, err, "could not push changes")
 		return "", err
 	}
@@ -280,8 +335,7 @@ func (g *GitWriter) Init(branch string) (string, error) {
 }
 
 func (g *GitWriter) Reset() error {
-	_, err := g.Runner.Checkout(g.GitServer.Branch)
-	return err
+	return g.Runner.ResetToRemote(g.GitServer.Branch)
 }
 
 func (g *GitWriter) DeleteFiles(workplacementName string, files []string) error {
@@ -308,4 +362,23 @@ func (g *GitWriter) DeleteFiles(workplacementName string, files []string) error 
 
 	_, err := g.commitAndPush("Delete", workplacementName, g.Log)
 	return err
+}
+
+// apiHTTPTimeout matches the git client's.
+const apiHTTPTimeout = 15 * time.Second
+
+// APIHTTPClient talks to the state store host's API with the trust the git connection uses.
+func (g *GitWriter) APIHTTPClient() *http.Client {
+	var host string
+	if parsed, err := url.Parse(g.GitServer.URL); err == nil {
+		host = parsed.Host
+	}
+
+	return &http.Client{
+		Timeout: apiHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: git.APITLSConfig(host, g.Insecure),
+		},
+	}
 }

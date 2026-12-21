@@ -17,16 +17,12 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	"github.com/syntasso/kratix/lib/objectutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
-
-// SkipResourceRequestCleanupOnDeleteAnnotation is set on a PromiseRevision that is being removed
-// only to replace its object (for example legacy DNS name → deterministic name) while keeping the
-// same promise version. When present, the PromiseRevision controller must not delete ResourceRequests
-// for this revision and must only drop its resource-request cleanup finalizer.
-const SkipResourceRequestCleanupOnDeleteAnnotation = KratixPrefix + "skip-resource-request-cleanup-on-delete"
 
 // LatestRevisionLabel marks the PromiseRevision that is currently latest for the promise (at most
 // one revision per promise should carry this label).
@@ -103,24 +99,6 @@ func (pr *PromiseRevision) GetPromiseName() string {
 	return pr.Spec.PromiseRef.Name
 }
 
-// SetSkipResourceRequestCleanupOnDelete sets SkipResourceRequestCleanupOnDeleteAnnotation so
-// deletion of this object does not trigger ResourceRequest cleanup (name migration only).
-func (pr *PromiseRevision) SetSkipResourceRequestCleanupOnDelete() {
-	ann := pr.GetAnnotations()
-	if ann == nil {
-		pr.SetAnnotations(map[string]string{
-			SkipResourceRequestCleanupOnDeleteAnnotation: MetadataBoolTrue,
-		})
-		return
-	}
-	ann[SkipResourceRequestCleanupOnDeleteAnnotation] = MetadataBoolTrue
-}
-
-// SkipResourceRequestCleanupOnDelete reports whether ResourceRequest cleanup must be skipped on delete.
-func (pr *PromiseRevision) SkipResourceRequestCleanupOnDelete() bool {
-	return pr.GetAnnotations()[SkipResourceRequestCleanupOnDeleteAnnotation] == MetadataBoolTrue
-}
-
 // HasLatestRevisionLabel reports whether this revision carries the latest-revision label.
 func (pr *PromiseRevision) HasLatestRevisionLabel() bool {
 	return pr.GetLabels()[LatestRevisionLabel] == MetadataBoolTrue
@@ -143,6 +121,38 @@ func (pr *PromiseRevision) ClearLatestRevisionLabel() {
 		return
 	}
 	delete(l, LatestRevisionLabel)
+}
+
+// MinReconciliationInterval is the smallest allowed reconciliation interval.
+const MinReconciliationInterval = time.Minute
+
+// ReconciliationIntervalAnnotation overrides a revision's reconciliation interval.
+//
+// The revision for the Promise's current version mirrors this annotation from the Promise on
+// every reconcile. PromiseRelease-managed Promises and older revisions keep their annotation
+// unchanged.
+const ReconciliationIntervalAnnotation = KratixPrefix + "reconciliation-interval"
+
+type ReconciliationIntervalSource string
+
+const (
+	ReconciliationIntervalFromAnnotation    ReconciliationIntervalSource = "annotation"
+	ReconciliationIntervalFromRevision      ReconciliationIntervalSource = "revision"
+	ReconciliationIntervalFromGlobalDefault ReconciliationIntervalSource = "globalDefault"
+)
+
+// ReconciliationInterval returns the interval and its source.
+func (pr *PromiseRevision) ReconciliationInterval(fallback time.Duration) (time.Duration, ReconciliationIntervalSource) {
+	if raw, ok := pr.GetAnnotations()[ReconciliationIntervalAnnotation]; ok {
+		if d, err := time.ParseDuration(raw); err == nil && d >= MinReconciliationInterval {
+			return d, ReconciliationIntervalFromAnnotation
+		}
+	}
+	interval := pr.Spec.PromiseSpec.Workflows.Config.ReconciliationInterval
+	if interval == nil {
+		return fallback, ReconciliationIntervalFromGlobalDefault
+	}
+	return interval.Duration, ReconciliationIntervalFromRevision
 }
 
 func NewPromiseRevision(promise *Promise, version string) *PromiseRevision {

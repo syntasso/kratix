@@ -60,11 +60,11 @@ IsDeleteAction returns true if the KRATIX_WORKFLOW_ACTION environment variable i
 
 **`WriteSuspend(message string) error`**
 
-WriteSuspend suspends the Workflow by writing workflow-control.yaml with suspend: true. Kratix will stop any further pipeline execution and set the current pipeline execution phase to Suspended. If a message is provided, it will be surfaced in the object's status (status.kratix.workflows.pipelines[PIPELINE_NAME].message).
+WriteSuspend suspends the Workflow by writing workflow-control.yaml with suspend: true. Kratix will stop any further pipeline execution and set the current pipeline execution phase to Suspended. If a message is provided, it will be surfaced in the object's status (status.kratix.workflows.<workflow-key>.pipelines[PIPELINE_NAME].message).
 
 **`WriteRetryAfter(duration string, message string) error`**
 
-WriteRetryAfter configures the current pipeline to be retried after the given duration. The duration must be a valid Go duration string (e.g. "5m", "1h30m", "300ms"). Kratix will requeue this pipeline after the specified duration and increment the attempt counter in the object's status (status.kratix.workflows.pipelines[PIPELINE_NAME].attempts). If a message is provided, it will be surfaced in the object's status (status.kratix.workflows.pipelines[PIPELINE_NAME].message).
+WriteRetryAfter configures the current pipeline to be retried after the given duration. The duration must be a valid Go duration string (e.g. "5m", "1h30m", "300ms"). Kratix will requeue this pipeline after the specified duration and increment the attempt counter in the object's status (status.kratix.workflows.<workflow-key>.pipelines[PIPELINE_NAME].attempts). If a message is provided, it will be surfaced in the object's status (status.kratix.workflows.<workflow-key>.pipelines[PIPELINE_NAME].message).
 
 **`PipelineName() string`**
 
@@ -120,15 +120,15 @@ The Status interface provides helpers for manipulating a structured status
 
 **`Get(string) any`**
 
-Get queries the Status and retrieves the value at the specified path e.g. healthStatus.state
+Get queries the Status and retrieves the value at the specified path e.g. connectionDetails.host
 
 **`Set(string, any) error`**
 
-Set updates the value at the specified path e.g. healthStatus.state
+Set updates the value at the specified path e.g. connectionDetails.host
 
 **`Remove(string) error`**
 
-Set removes the value at the specified path e.g. healthStatus.state
+Set removes the value at the specified path e.g. connectionDetails.host
 
 ## DestinationSelector Object
 

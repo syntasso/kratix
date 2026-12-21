@@ -49,6 +49,7 @@ func NewS3Writer(
 		"authMethod", stateStoreSpec.AuthMethod,
 		"endpoint", endpoint,
 		"insecure", stateStoreSpec.Insecure,
+		"useDualStack", stateStoreSpec.UseDualStack,
 	)
 
 	switch stateStoreSpec.AuthMethod {
@@ -74,17 +75,22 @@ func NewS3Writer(
 		return nil, fmt.Errorf("unknown authMethod: %s", stateStoreSpec.AuthMethod)
 	}
 
-	minioClient, err := minio.New(endpoint, opts)
+	s3Client, err := minio.New(endpoint, opts)
 
 	if err != nil {
-		logging.Error(logger, err, "error initialising Minio client")
+		logging.Error(logger, err, "error initialising S3 client")
 		err = fmt.Errorf("error initialising S3 client: %w", err)
 		return nil, err
 	}
 
+	// minio-go rewrites Amazon S3 endpoints to their dual-stack variant by default,
+	// which is unreachable from IPv4-only VPCs. Honour the configured endpoint unless
+	// dual-stack is explicitly requested. No-op for non-Amazon endpoints.
+	s3Client.SetS3EnableDualstack(stateStoreSpec.UseDualStack)
+
 	return &S3Writer{
 		Log:        logger,
-		RepoClient: minioClient,
+		RepoClient: s3Client,
 		BucketName: stateStoreSpec.BucketName,
 		Path:       filepath.Join(stateStoreSpec.Path, destinationPath),
 	}, nil
@@ -115,6 +121,10 @@ func (b *S3Writer) ReadFile(filename string) ([]byte, error) {
 
 }
 
+// ErrPathOutsideDestination is returned when a workload's filepath resolves
+// outside its destination directory in the bucket.
+var ErrPathOutsideDestination = errors.New("workload path is outside the destination directory")
+
 func (b *S3Writer) UpdateFiles(subDir string, _ string, workloadsToCreate []v1alpha1.Workload, workloadsToDelete []string) (string, error) {
 	return b.update(subDir, workloadsToCreate, workloadsToDelete)
 }
@@ -123,6 +133,17 @@ func (b *S3Writer) update(subDir string, workloadsToCreate []v1alpha1.Workload, 
 	ctx := context.Background()
 	logger := b.Log.WithValues("bucketName", b.BucketName, "path", b.Path)
 	objectsToDeleteMap := map[string]minio.ObjectInfo{}
+
+	// Validate every workload path stays within its destination directory
+	// before touching the bucket, so an out-of-bounds path writes nothing.
+	destinationDir := filepath.Join(b.Path, subDir)
+	for _, work := range workloadsToCreate {
+		if _, ok := pathWithinDir(destinationDir, work.Filepath); !ok {
+			logging.Warn(logger, "workload path is outside the destination directory; refusing to write",
+				"filepath", work.Filepath, "destinationDir", destinationDir)
+			return "", ErrPathOutsideDestination
+		}
+	}
 
 	//Get a list of all the old workload files, we delete any that aren't part of the new workload at the end of this function.
 	if subDir != "" {
@@ -156,7 +177,7 @@ func (b *S3Writer) update(subDir string, workloadsToCreate []v1alpha1.Workload, 
 	var versionID string
 
 	for _, work := range workloadsToCreate {
-		objectFullPath := filepath.Join(b.Path, subDir, work.Filepath)
+		objectFullPath := filepath.Join(destinationDir, work.Filepath)
 		delete(objectsToDeleteMap, objectFullPath)
 		log := logger.WithValues("objectName", objectFullPath)
 

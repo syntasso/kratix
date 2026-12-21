@@ -53,6 +53,11 @@ var (
 	t                       *testReconciler
 	interceptorsFuncs       interceptor.Funcs
 	errSubResourceUpdate    error
+	// errSubResourceUpdateOnce fails a single status write, for the paths that retry one.
+	errSubResourceUpdateOnce error
+
+	// Lets a spec reorder List results, which a real cache does not guarantee.
+	reorderListResults func(client.ObjectList)
 )
 
 var _ = BeforeSuite(func(_ SpecContext) {
@@ -79,13 +84,30 @@ var _ = BeforeEach(func() {
 		if errSubResourceUpdate != nil {
 			return errSubResourceUpdate
 		}
+		if errSubResourceUpdateOnce != nil {
+			err := errSubResourceUpdateOnce
+			errSubResourceUpdateOnce = nil
+			return err
+		}
 		return client.Status().Update(ctx, obj, opts...)
+	}
+	interceptorsFuncs.List = func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if err := cli.List(ctx, list, opts...); err != nil {
+			return err
+		}
+		if reorderListResults != nil {
+			reorderListResults(list)
+		}
+		return nil
 	}
 
 	fakeK8sClient = fake.NewClientBuilder().
 		WithInterceptorFuncs(interceptorsFuncs).
 		WithScheme(scheme.Scheme).
+		WithIndex(&v1alpha1.HealthRecord{}, controller.HealthRecordResourceIndex, controller.HealthRecordResourceKeys).
+		WithIndex(&v1alpha1.Destination{}, v1alpha1.DestinationStateStoreRefIndex, controller.DestinationStateStoreRefKeys).
 		WithStatusSubresource(
+			&v1alpha1.DryRun{},
 			&v1alpha1.PromiseRelease{},
 			&v1alpha1.Promise{},
 			&v1alpha1.Work{},
@@ -98,13 +120,6 @@ var _ = BeforeEach(func() {
 			//Add redis.marketplace.kratix.io/v1alpha1 so we can update its status
 			resReq,
 		).
-		WithIndex(&v1alpha1.ResourceBinding{}, "spec.version", func(rawObj client.Object) []string {
-			rb := rawObj.(*v1alpha1.ResourceBinding)
-			if rb.Spec.Version == "" {
-				return nil
-			}
-			return []string{rb.Spec.Version}
-		}).
 		Build()
 
 	fakeApiExtensionsClient = fakeclientset.NewSimpleClientset().ApiextensionsV1()
@@ -123,6 +138,7 @@ var _ = BeforeEach(func() {
 
 var _ = AfterEach(func() {
 	errSubResourceUpdate = nil
+	reorderListResults = nil
 })
 
 func TestControllers(t *testing.T) {

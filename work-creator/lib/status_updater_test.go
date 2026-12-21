@@ -46,7 +46,8 @@ var _ = Describe("StatusUpdater", func() {
 					},
 				},
 			}
-			result := lib.MergeStatuses(existing, incoming)
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(SatisfyAll(
 				HaveKeyWithValue("message", "Resource requested"),
 				HaveKeyWithValue("extra", "value"),
@@ -71,25 +72,117 @@ var _ = Describe("StatusUpdater", func() {
 			))
 			Expect(result).To(HaveLen(5))
 		})
-	})
 
-	Describe("NonMessageStatusKeys", func() {
-		It("returns non-message keys", func() {
-			keys := lib.NonMessageStatusKeys(map[string]any{
-				"message": "ok",
-				"bear":    "1",
-				"lizard":  "2",
-			})
+		It("merges nested maps, keeping keys only present in the existing map", func() {
+			existing := map[string]any{
+				"message": "User created",
+				"iam":     map[string]any{"user": "admin", "roles": map[string]any{"a": "read"}},
+			}
+			incoming := map[string]any{
+				"message": "User created and vault secret created",
+				"iam":     map[string]any{"password": "vault-ref", "roles": map[string]any{"b": "write"}},
+			}
 
-			Expect(keys).To(ConsistOf("lizard", "bear"))
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(result).To(Equal(map[string]any{
+				"message": "User created and vault secret created",
+				"iam": map[string]any{
+					"user":     "admin",
+					"password": "vault-ref",
+					"roles":    map[string]any{"a": "read", "b": "write"},
+				},
+			}))
 		})
 
-		It("returns an empty list when 'message' is the only key", func() {
-			keys := lib.NonMessageStatusKeys(map[string]any{
-				"message": "ok",
-			})
+		It("removes a key when the incoming value is null", func() {
+			existing := map[string]any{
+				"message": "User created",
+				"iam":     map[string]any{"user": "admin", "password": "vault-ref"},
+				"extra":   "value",
+			}
+			incoming := map[string]any{
+				"iam":   map[string]any{"password": nil},
+				"extra": nil,
+			}
 
-			Expect(keys).To(BeEmpty())
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(result).To(Equal(map[string]any{
+				"message": "User created",
+				"iam":     map[string]any{"user": "admin"},
+			}))
+		})
+
+		It("keeps whole numbers as int64", func() {
+			existing := map[string]any{"count": int64(1), "nested": map[string]any{"a": int64(2)}}
+			incoming := map[string]any{"nested": map[string]any{"b": int64(3)}}
+
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(result).To(Equal(map[string]any{
+				"count":  int64(1),
+				"nested": map[string]any{"a": int64(2), "b": int64(3)},
+			}))
+		})
+
+		It("returns conditions in a stable order, sorted by type", func() {
+			existing := map[string]any{"conditions": []any{
+				map[string]any{"type": "Zeta", "status": "True"},
+				map[string]any{"type": "Alpha", "status": "True"},
+			}}
+			incoming := map[string]any{"conditions": []any{
+				map[string]any{"type": "Mid", "status": "True"},
+			}}
+
+			for i := 0; i < 20; i++ {
+				result, err := lib.MergeStatuses(existing, incoming)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result["conditions"]).To(HaveExactElements(
+					HaveKeyWithValue("type", "Alpha"),
+					HaveKeyWithValue("type", "Mid"),
+					HaveKeyWithValue("type", "Zeta"),
+				))
+			}
+		})
+
+		It("overwrites when the existing and incoming types differ", func() {
+			existing := map[string]any{"iam": map[string]any{"user": "admin"}}
+			incoming := map[string]any{"iam": "none"}
+
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveKeyWithValue("iam", "none"))
+		})
+
+		It("keeps existing conditions the incoming conditions do not mention", func() {
+			existing := map[string]any{"conditions": []any{
+				map[string]any{"type": "Ready", "status": "True"},
+			}}
+			incoming := map[string]any{"conditions": []any{
+				map[string]any{"type": "Other", "status": "True"},
+			}}
+
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result["conditions"]).To(ConsistOf(
+				HaveKeyWithValue("type", "Ready"),
+				HaveKeyWithValue("type", "Other"),
+			))
+		})
+
+		It("removes all conditions when the incoming conditions are null", func() {
+			existing := map[string]any{"conditions": []any{
+				map[string]any{"type": "Ready", "status": "True"},
+			}}
+			incoming := map[string]any{"conditions": nil}
+
+			result, err := lib.MergeStatuses(existing, incoming)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).NotTo(HaveKey("conditions"))
 		})
 	})
 
@@ -185,13 +278,13 @@ var _ = Describe("StatusUpdater", func() {
 				It("clears the suspended generation when workflows are completed", func() {
 					result := lib.MarkAsCompleted(map[string]any{
 						"kratix": map[string]any{
-							"workflows": map[string]any{
+							"workflows": map[string]any{"configure": map[string]any{
 								"suspendedGeneration": int64(2),
-							},
+							}},
 						},
 					}, workflowType)
 
-					workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+					workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 					Expect(workflows).NotTo(HaveKey("suspendedGeneration"))
 				})
 			}
@@ -203,7 +296,7 @@ var _ = Describe("StatusUpdater", func() {
 		It("marks the pipeline as suspended", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":  "pipeline-a",
@@ -214,15 +307,15 @@ var _ = Describe("StatusUpdater", func() {
 								"phase": "Running",
 							},
 						},
-					},
+					}},
 				},
 				"message": "leave me alone",
 			}
 
-			result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", "", 7)
+			result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", "", 7, "configure")
 
 			Expect(err).NotTo(HaveOccurred())
-			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 			pipelines := workflows["pipelines"].([]any)
 			Expect(pipelines).To(HaveLen(2))
 			Expect(pipelines[0]).To(SatisfyAll(
@@ -241,7 +334,7 @@ var _ = Describe("StatusUpdater", func() {
 		It("cleans up existing message when message is not provided anymore", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":    "pipeline-a",
@@ -249,14 +342,14 @@ var _ = Describe("StatusUpdater", func() {
 								"message": "old message",
 							},
 						},
-					},
+					}},
 				},
 			}
 
-			result, err := lib.MarkPipelineAsSuspended(status, "pipeline-a", "", "", 3)
+			result, err := lib.MarkPipelineAsSuspended(status, "pipeline-a", "", "", 3, "configure")
 
 			Expect(err).NotTo(HaveOccurred())
-			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 			pipeline := workflows["pipelines"].([]any)[0]
 			Expect(pipeline).To(SatisfyAll(
 				HaveKeyWithValue("name", "pipeline-a"),
@@ -269,27 +362,27 @@ var _ = Describe("StatusUpdater", func() {
 		It("fails when it cannot find the pipeline", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":  "pipeline-a",
 								"phase": "Running",
 							},
 						},
-					},
+					}},
 				},
 			}
 
-			_, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "", "", 0)
+			_, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "", "", 0, "configure")
 
-			Expect(err).To(MatchError(ContainSubstring("\"pipeline-b\" not found in status.kratix.workflows.pipelines")))
+			Expect(err).To(MatchError(ContainSubstring("\"pipeline-b\" not found in status.kratix.workflows.configure.pipelines")))
 		})
 
 		When("retryAt is not set but the pipeline previously had retry related status fields", func() {
 			It("clears nextRetryAt and attempts", func() {
 				status := map[string]any{
 					"kratix": map[string]any{
-						"workflows": map[string]any{
+						"workflows": map[string]any{"configure": map[string]any{
 							"pipelines": []any{
 								map[string]any{
 									"name":        "pipeline-a",
@@ -298,14 +391,14 @@ var _ = Describe("StatusUpdater", func() {
 									"attempts":    int64(3),
 								},
 							},
-						},
+						}},
 					},
 				}
 
-				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-a", "waiting for a shooting star", "", 1)
+				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-a", "waiting for a shooting star", "", 1, "configure")
 
 				Expect(err).NotTo(HaveOccurred())
-				pipeline := result["kratix"].(map[string]any)["workflows"].(map[string]any)["pipelines"].([]any)[0]
+				pipeline := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)["pipelines"].([]any)[0]
 				Expect(pipeline).To(SatisfyAll(
 					HaveKeyWithValue("phase", "Suspended"),
 					HaveKeyWithValue("message", "waiting for a shooting star"),
@@ -319,7 +412,7 @@ var _ = Describe("StatusUpdater", func() {
 			It("sets the timestamp and increments the attempts counter", func() {
 				status := map[string]any{
 					"kratix": map[string]any{
-						"workflows": map[string]any{
+						"workflows": map[string]any{"configure": map[string]any{
 							"pipelines": []any{
 								map[string]any{
 									"name":  "pipeline-a",
@@ -331,17 +424,17 @@ var _ = Describe("StatusUpdater", func() {
 									"attempts": int64(17),
 								},
 							},
-						},
+						}},
 					},
 					"message": "leave me alone",
 				}
 
 				expectedTimestamp := "2026-03-25T14:22:00Z"
 
-				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", expectedTimestamp, 7)
+				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", expectedTimestamp, 7, "configure")
 
 				Expect(err).NotTo(HaveOccurred())
-				workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+				workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 				pipelines := workflows["pipelines"].([]any)
 				Expect(pipelines).To(HaveLen(2))
 				Expect(pipelines[0]).To(SatisfyAll(
@@ -361,7 +454,7 @@ var _ = Describe("StatusUpdater", func() {
 			It("can increments the attempts counter when it wasn't set before", func() {
 				status := map[string]any{
 					"kratix": map[string]any{
-						"workflows": map[string]any{
+						"workflows": map[string]any{"configure": map[string]any{
 							"pipelines": []any{
 								map[string]any{
 									"name":  "pipeline-a",
@@ -372,17 +465,17 @@ var _ = Describe("StatusUpdater", func() {
 									"phase": "Running",
 								},
 							},
-						},
+						}},
 					},
 					"message": "leave me alone",
 				}
 
 				expectedTimestamp := "2026-03-25T14:22:00Z"
 
-				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", expectedTimestamp, 7)
+				result, err := lib.MarkPipelineAsSuspended(status, "pipeline-b", "waiting for approval", expectedTimestamp, 7, "configure")
 
 				Expect(err).NotTo(HaveOccurred())
-				workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+				workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 				pipelines := workflows["pipelines"].([]any)
 				Expect(pipelines).To(HaveLen(2))
 				Expect(pipelines[0]).To(SatisfyAll(
@@ -406,7 +499,7 @@ var _ = Describe("StatusUpdater", func() {
 		It("resets a suspended pipeline to running and clears the message", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":  "pipeline-a",
@@ -418,14 +511,14 @@ var _ = Describe("StatusUpdater", func() {
 								"message": "waiting for approval",
 							},
 						},
-					},
+					}},
 				},
 			}
 
-			result, err := lib.ClearPipelineSuspension(status, "pipeline-b")
+			result, err := lib.ClearPipelineSuspension(status, "pipeline-b", "configure")
 
 			Expect(err).NotTo(HaveOccurred())
-			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 			pipelines := workflows["pipelines"].([]any)
 			Expect(pipelines[0]).To(SatisfyAll(
 				HaveKeyWithValue("name", "pipeline-a"),
@@ -441,7 +534,7 @@ var _ = Describe("StatusUpdater", func() {
 		It("resets a suspended pipeline to running and clears any retry status fields", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":  "pipeline-a",
@@ -455,14 +548,14 @@ var _ = Describe("StatusUpdater", func() {
 								"nextRetryAt": time.RFC3339,
 							},
 						},
-					},
+					}},
 				},
 			}
 
-			result, err := lib.ClearPipelineSuspension(status, "pipeline-b")
+			result, err := lib.ClearPipelineSuspension(status, "pipeline-b", "configure")
 
 			Expect(err).NotTo(HaveOccurred())
-			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)
+			workflows := result["kratix"].(map[string]any)["workflows"].(map[string]any)["configure"].(map[string]any)
 			pipelines := workflows["pipelines"].([]any)
 			Expect(pipelines[0]).To(SatisfyAll(
 				HaveKeyWithValue("name", "pipeline-a"),
@@ -480,25 +573,25 @@ var _ = Describe("StatusUpdater", func() {
 		It("fails when the pipeline does not exist", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"pipelines": []any{
 							map[string]any{
 								"name":  "pipeline-a",
 								"phase": "Suspended",
 							},
 						},
-					},
+					}},
 				},
 			}
 
-			_, err := lib.ClearPipelineSuspension(status, "pipeline-b")
+			_, err := lib.ClearPipelineSuspension(status, "pipeline-b", "configure")
 
-			Expect(err).To(MatchError(ContainSubstring("\"pipeline-b\" not found in status.kratix.workflows.pipelines")))
+			Expect(err).To(MatchError(ContainSubstring("\"pipeline-b\" not found in status.kratix.workflows.configure.pipelines")))
 		})
 
 		It("is a no-op when status.kratix is missing", func() {
 			status := map[string]any{"message": "Pending"}
-			result, err := lib.ClearPipelineSuspension(status, "promise-configure")
+			result, err := lib.ClearPipelineSuspension(status, "promise-configure", "configure")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(status))
 		})
@@ -507,22 +600,67 @@ var _ = Describe("StatusUpdater", func() {
 			status := map[string]any{
 				"kratix": map[string]any{"kind": "Jenkins"},
 			}
-			result, err := lib.ClearPipelineSuspension(status, "promise-configure")
+			result, err := lib.ClearPipelineSuspension(status, "promise-configure", "configure")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(status))
 		})
 
-		It("is a no-op when status.kratix.workflows.pipelines is missing", func() {
+		It("is a no-op when status.kratix.workflows.configure.pipelines is missing", func() {
 			status := map[string]any{
 				"kratix": map[string]any{
-					"workflows": map[string]any{
+					"workflows": map[string]any{"configure": map[string]any{
 						"suspendedGeneration": int64(3),
-					},
+					}},
 				},
 			}
-			result, err := lib.ClearPipelineSuspension(status, "promise-configure")
+			result, err := lib.ClearPipelineSuspension(status, "promise-configure", "configure")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(status))
 		})
+	})
+})
+
+var _ = Describe("SetExpectedHealth", func() {
+	It("records the version and the count, keeping state and healthRecords", func() {
+		status := map[string]any{
+			"message": "Resource requested",
+			"healthStatus": map[string]any{
+				"state":         "healthy",
+				"healthRecords": []any{map[string]any{"name": "a"}},
+			},
+		}
+
+		result := lib.SetExpectedHealth(status, "v2.0.0", 2)
+
+		Expect(result).To(HaveKeyWithValue("healthStatus", Equal(map[string]any{
+			"state":                  "healthy",
+			"healthRecords":          []any{map[string]any{"name": "a"}},
+			"expectedPromiseVersion": "v2.0.0",
+			"healthDefinitions":      int64(2),
+		})))
+	})
+
+	It("creates healthStatus when absent", func() {
+		result := lib.SetExpectedHealth(map[string]any{}, "v2.0.0", 0)
+
+		Expect(result).To(HaveKeyWithValue("healthStatus", Equal(map[string]any{
+			"expectedPromiseVersion": "v2.0.0",
+			"healthDefinitions":      int64(0),
+		})))
+	})
+
+	It("leaves other top-level keys untouched", func() {
+		status := map[string]any{
+			"message":    "Resource requested",
+			"conditions": []any{map[string]any{"type": "Ready"}},
+		}
+
+		result := lib.SetExpectedHealth(status, "v2.0.0", 1)
+
+		Expect(result).To(SatisfyAll(
+			HaveKeyWithValue("message", "Resource requested"),
+			HaveKeyWithValue("conditions", ConsistOf(map[string]any{"type": "Ready"})),
+			HaveLen(3),
+		))
 	})
 })

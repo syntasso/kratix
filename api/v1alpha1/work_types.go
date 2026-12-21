@@ -21,6 +21,7 @@ import (
 
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/hash"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -30,12 +31,15 @@ const (
 	KratixPrefix                         = "kratix.io/"
 	PromiseVersionLabel                  = KratixPrefix + "promise-version"
 	PromiseNameLabel                     = KratixPrefix + "promise-name"
+	AggregateToViewLabel                 = KratixPrefix + "aggregate-to-view"
+	AggregateToEditLabel                 = KratixPrefix + "aggregate-to-edit"
 	ResourceNameLabel                    = KratixPrefix + "resource-name"
 	ResourceNamespaceLabel               = KratixPrefix + "resource-namespace"
 	PipelineNameLabel                    = KratixPrefix + "pipeline-name"
 	PipelineNamespaceLabel               = KratixPrefix + "pipeline-namespace"
 	WorkTypeLabel                        = KratixPrefix + "work-type"
 	WorkActionLabel                      = KratixPrefix + "work-action"
+	WorkLabel                            = KratixPrefix + "work"
 	UserPermissionResourceNamespaceLabel = KratixPrefix + "resource-namespace"
 
 	// Job annotations for cross-namespace resource identification
@@ -44,9 +48,37 @@ const (
 	JobResourceKindAnnotation       = KratixPrefix + "job-resource-kind"
 	JobResourceAPIVersionAnnotation = KratixPrefix + "job-resource-api-version"
 
-	WorkTypePromise          = "promise"
-	WorkTypeResource         = "resource"
-	WorkTypeStaticDependency = "static-dependency"
+	WorkTypePromise                   = "promise"
+	WorkTypeResource                  = "resource"
+	WorkTypeStaticDependency          = "static-dependency"
+	DryRunLabel                       = KratixPrefix + "dry-run"
+	DryRunSummaryLabel                = KratixPrefix + "dry-run-summary"
+	DryRunOwnerLabel                  = KratixPrefix + "dry-run-owner"
+	DryRunResourceNameAnnotation      = KratixPrefix + "dry-run-resource-name"
+	DryRunResourceNamespaceAnnotation = KratixPrefix + "dry-run-resource-namespace"
+
+	// DryRunOwnerNamespaceLabel goes with DryRunOwnerLabel: DryRun names are only unique per
+	// namespace, and DryRuns from many namespaces can share one dry-run pipeline namespace.
+	DryRunOwnerNamespaceLabel = KratixPrefix + "dry-run-owner-namespace"
+
+	// RedeliverLabel on a Work or WorkPlacement asks Kratix to deliver its workloads again, even
+	// after a rejection. Kratix removes it once the delivery is accepted.
+	RedeliverLabel = KratixPrefix + "redeliver"
+
+	// Compound Promise traceability. A compound Promise's workflow labels the
+	// component resource requests it emits, linking each back to the compound
+	// request that produced it. These are not dry-run specific: in a normal run
+	// the labels travel with the request onto the platform, so "which compound
+	// request created this?" is a label selector. Dry run additionally uses
+	// ParentResourceNameLabel to tell a component request apart from an ordinary
+	// workload in the compound Promise's pipeline output.
+	ParentPromiseNameLabel       = KratixPrefix + "parent-promise-name"
+	ParentResourceNameLabel      = KratixPrefix + "parent-resource-name"
+	ParentResourceNamespaceLabel = KratixPrefix + "parent-resource-namespace"
+
+	// DryRunParentLabel links a component DryRun back to the compound DryRun that
+	// raised it, so the compound one can find its children and aggregate them.
+	DryRunParentLabel = KratixPrefix + "dry-run-parent"
 )
 
 // WorkStatus defines the observed state of Work
@@ -57,7 +89,39 @@ type WorkStatus struct {
 	WorkPlacements int `json:"workPlacements,omitempty"`
 	// Total number of WorkPlacements that have been created for this Work
 	WorkPlacementsCreated int `json:"workPlacementsCreated,omitempty"`
+	// Write state of each WorkPlacement of this Work, sorted by WorkPlacement name.
+	// WorkPlacements that are being deleted are not listed.
+	// +optional
+	WorkPlacementStatuses []WorkPlacementWriteStatus `json:"workPlacementStatuses,omitempty"`
 }
+
+// WorkPlacementWriteStatus is the write state of one WorkPlacement of a Work.
+type WorkPlacementWriteStatus struct {
+	// Name of the WorkPlacement
+	Name string `json:"name"`
+	// Name of the Destination the WorkPlacement writes to
+	Destination string `json:"destination"`
+	// Status of the WorkPlacement's WriteSucceeded condition: True, False or Unknown.
+	// Empty when the WorkPlacement has not been written yet.
+	Status string `json:"status"`
+	// Reason of the WorkPlacement's WriteSucceeded condition
+	Reason string `json:"reason"`
+	// Message of the WorkPlacement's WriteSucceeded condition
+	Message string `json:"message"`
+	// Link to the latest delivery of the WorkPlacement's workloads, such as a pull request.
+	// Empty when the Destination's StateStore has no delivery mode.
+	// +optional
+	DeliveryURL string `json:"deliveryURL,omitempty"`
+}
+
+const (
+	// Reasons for the Work's WriteSucceeded condition.
+	WorkplacementsFailingReason                  = "WorkplacementsFailing"
+	WorkplacementsRejectedReason                 = "WorkplacementsRejected"
+	WorkplacementsAwaitingDeliveryReason         = "WorkplacementsAwaitingDelivery"
+	WorkplacementsWrittenReason                  = "WorkplacementsWritten"
+	WaitingForWorkplacementsToBeReconciledReason = "WaitingForWorkplacementsToBeReconciled"
+)
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
@@ -131,6 +195,11 @@ func NewPromiseDependenciesWork(promise *Promise, name string) (*Work, error) {
 	}
 
 	return work, nil
+}
+
+func (w *Work) IsReadyAtCurrentGeneration() bool {
+	ready := meta.FindStatusCondition(w.Status.Conditions, "Ready")
+	return ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == w.GetGeneration()
 }
 
 func (w *Work) IsResourceRequest() bool {

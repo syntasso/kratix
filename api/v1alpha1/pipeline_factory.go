@@ -23,6 +23,7 @@ import (
 type PipelineFactory struct {
 	ID               string
 	Promise          *Promise
+	PromiseVersion   string
 	Pipeline         *Pipeline
 	Namespace        string
 	ResourceRequest  *unstructured.Unstructured
@@ -31,6 +32,16 @@ type PipelineFactory struct {
 	WorkflowType     Type
 	ClusterScoped    bool
 	CRDPlural        string
+	// DryRun is decided by the caller, not read from the request's dry-run label, because the label
+	// only counts when the dry-run feature is on.
+	DryRun bool
+}
+
+func (p *PipelineFactory) promiseVersion() string {
+	if p.PromiseVersion == PlaceholderPromiseVersion {
+		return ""
+	}
+	return p.PromiseVersion
 }
 
 // Resources configures the job Resources for a pipeline.
@@ -79,11 +90,15 @@ func (p *PipelineFactory) Resources(jobEnv []corev1.EnvVar) (PipelineJobResource
 	}, nil
 }
 
-func (p *PipelineFactory) serviceAccount() *corev1.ServiceAccount {
-	serviceAccountName := p.ID
+func (p *PipelineFactory) ServiceAccountName() string {
 	if p.Pipeline.Spec.RBAC.ServiceAccount != "" {
-		serviceAccountName = p.Pipeline.Spec.RBAC.ServiceAccount
+		return p.Pipeline.Spec.RBAC.ServiceAccount
 	}
+	return p.versionedName(p.ID)
+}
+
+func (p *PipelineFactory) serviceAccount() *corev1.ServiceAccount {
+	serviceAccountName := p.ServiceAccountName()
 	return &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: "v1",
@@ -92,7 +107,7 @@ func (p *PipelineFactory) serviceAccount() *corev1.ServiceAccount {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      serviceAccountName,
 			Namespace: p.Namespace,
-			Labels:    promiseNameLabel(p.Promise.GetName()),
+			Labels:    p.defaultLabels(),
 		},
 	}
 }
@@ -101,10 +116,18 @@ func (p *PipelineFactory) configMap(workloadGroupScheduling []WorkloadGroupSched
 	if p.WorkflowAction != WorkflowActionConfigure {
 		return nil, nil
 	}
+
 	cmName := "destination-selectors-" + p.Promise.GetName()
-	if p.WorkflowType != WorkflowTypePromise && p.WorkflowType != WorkflowTypeResource {
+	cmLabels := promiseNameLabel(p.Promise.GetName())
+	switch p.WorkflowType {
+	case WorkflowTypePromise:
+	case WorkflowTypeResource:
+		cmName = p.versionedName(cmName)
+		cmLabels = p.defaultLabels()
+	default:
 		cmName = objectutil.GenerateDeterministicObjectName(fmt.Sprintf("%s-%s", cmName, string(p.WorkflowType)))
 	}
+
 	schedulingYAML, err := yaml.Marshal(workloadGroupScheduling)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling destinationSelectors to yaml: %w", err)
@@ -113,7 +136,7 @@ func (p *PipelineFactory) configMap(workloadGroupScheduling []WorkloadGroupSched
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cmName,
 			Namespace: p.Namespace,
-			Labels:    promiseNameLabel(p.Promise.GetName()),
+			Labels:    cmLabels,
 		},
 		Data: map[string]string{
 			"destinationSelectors": string(schedulingYAML),
@@ -171,11 +194,12 @@ func (p *PipelineFactory) defaultEnvVars() []corev1.EnvVar {
 		objNamespace = p.ResourceRequest.GetNamespace()
 		objKind = p.ResourceRequest.GroupVersionKind().Kind
 	}
-	return []corev1.EnvVar{
+	envVars := []corev1.EnvVar{
 		{Name: KratixActionEnvVar, Value: string(p.WorkflowAction)},
 		{Name: KratixTypeEnvVar, Value: string(p.WorkflowType)},
 		{Name: KratixPromiseNameEnvVar, Value: p.Promise.GetName()},
 		{Name: KratixPipelineNameEnvVar, Value: p.Pipeline.Name},
+		{Name: KratixPromiseVersionEnvVar, Value: p.promiseVersion()},
 		{Name: KratixObjectKindEnvVar, Value: objKind},
 		{Name: KratixObjectGroupEnvVar, Value: objGroup},
 		{Name: KratixObjectVersionEnvVar, Value: objVersion},
@@ -184,6 +208,10 @@ func (p *PipelineFactory) defaultEnvVars() []corev1.EnvVar {
 		{Name: KratixCrdPlural, Value: p.CRDPlural},
 		{Name: KratixClusterScoped, Value: strconv.FormatBool(p.ClusterScoped)},
 	}
+	if p.DryRun {
+		envVars = append(envVars, corev1.EnvVar{Name: KratixDryRunEnvVar, Value: "true"})
+	}
+	return envVars
 }
 
 func (p *PipelineFactory) readerContainer() corev1.Container {
@@ -206,19 +234,47 @@ func (p *PipelineFactory) readerContainer() corev1.Container {
 func (p *PipelineFactory) workCreatorContainer() corev1.Container {
 	args := []string{
 		"work-creator",
-		"--input-directory", "/work-creator-files",
+		"--workloads-directory", "/work-creator-files/input",
+		"--metadata-directory", "/work-creator-files/metadata",
+		"--promise-scheduling-directory", "/work-creator-files/kratix-system",
 		"--promise-name", p.Promise.GetName(),
 		"--pipeline-name", p.Pipeline.GetName(),
 		"--namespace", p.Namespace,
 		"--workflow-type", string(p.WorkflowType),
 	}
 
+	if v := p.promiseVersion(); v != "" {
+		args = append(args, "--promise-version", v)
+	}
+
 	if p.ResourceWorkflow {
 		args = append(args, "--resource-name", p.ResourceRequest.GetName())
 	}
 
-	if p.ResourceWorkflow && p.Promise.WorkflowPipelineNamespaceSet() {
+	if p.ResourceWorkflow && p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 		args = append(args, "--resource-namespace", p.ResourceRequest.GetNamespace())
+	}
+
+	env := []corev1.EnvVar{
+		{
+			Name: telemetry.TraceParentEnvVar,
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: fmt.Sprintf("metadata.annotations['%s']", telemetry.TraceParentAnnotation),
+				},
+			},
+		},
+		{
+			Name: telemetry.TraceStateEnvVar,
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: fmt.Sprintf("metadata.annotations['%s']", telemetry.TraceStateAnnotation),
+				},
+			},
+		},
+	}
+	if p.DryRun {
+		env = append(env, corev1.EnvVar{Name: KratixDryRunEnvVar, Value: "true"})
 	}
 
 	return corev1.Container{
@@ -226,24 +282,7 @@ func (p *PipelineFactory) workCreatorContainer() corev1.Container {
 		Image:   os.Getenv("PIPELINE_ADAPTER_IMG"),
 		Command: []string{"/bin/pipeline-adapter"},
 		Args:    args,
-		Env: []corev1.EnvVar{
-			{
-				Name: telemetry.TraceParentEnvVar,
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.annotations['%s']", telemetry.TraceParentAnnotation),
-					},
-				},
-			},
-			{
-				Name: telemetry.TraceStateEnvVar,
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.annotations['%s']", telemetry.TraceStateAnnotation),
-					},
-				},
-			},
-		},
+		Env:     env,
 		VolumeMounts: []corev1.VolumeMount{
 			{MountPath: "/work-creator-files/input", Name: "shared-output"},
 			{MountPath: "/work-creator-files/metadata", Name: "shared-metadata"},
@@ -326,6 +365,15 @@ func (p *PipelineFactory) pipelineJob(
 	if backoffLimit == nil {
 		backoffLimit = DefaultJobBackoffLimit
 	}
+	ttlSecondsAfterFinished := p.Pipeline.Spec.JobOptions.TTLSecondsAfterFinished
+	if ttlSecondsAfterFinished == nil {
+		ttlSecondsAfterFinished = KratixConfigJobTTLSecondsAfterFinished
+	}
+
+	restartPolicy := p.Pipeline.Spec.RestartPolicy
+	if restartPolicy == "" {
+		restartPolicy = DefaultRestartPolicy
+	}
 
 	var initContainers []corev1.Container
 	var containers []corev1.Container
@@ -358,21 +406,22 @@ func (p *PipelineFactory) pipelineJob(
 			Annotations: jobAnnotations,
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: backoffLimit,
+			BackoffLimit:            backoffLimit,
+			TTLSecondsAfterFinished: ttlSecondsAfterFinished,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels:      p.pipelineJobLabels(objHash),
 					Annotations: podAnnotations,
 				},
 				Spec: corev1.PodSpec{
-					RestartPolicy:      corev1.RestartPolicyOnFailure,
-					ServiceAccountName: serviceAccount.GetName(),
 					Containers:         containers,
 					ImagePullSecrets:   imagePullSecrets,
 					InitContainers:     initContainers,
-					Volumes:            volumes,
 					NodeSelector:       nodeSelector,
+					RestartPolicy:      restartPolicy,
+					ServiceAccountName: serviceAccount.GetName(),
 					Tolerations:        tolerations,
+					Volumes:            volumes,
 				},
 			},
 		},
@@ -417,7 +466,7 @@ func (p *PipelineFactory) pipelineJobName() string {
 
 	if p.ResourceWorkflow {
 		name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetName())
-		if p.Promise.WorkflowPipelineNamespaceSet() {
+		if p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 			name = fmt.Sprintf("%s-%s", name, p.ResourceRequest.GetNamespace())
 		}
 	}
@@ -428,13 +477,13 @@ func (p *PipelineFactory) pipelineJobName() string {
 
 func (p *PipelineFactory) pipelineJobLabels(requestSHA string) map[string]string {
 	ls := labels.Merge(
-		promiseNameLabel(p.Promise.GetName()),
+		p.defaultLabels(),
 		workflowLabels(string(p.WorkflowType), string(p.WorkflowAction), p.Pipeline.GetName()),
 	)
 	ls = labels.Merge(ls, managedByKratixLabel())
 	if p.ResourceWorkflow {
 		ls = labels.Merge(ls, resourceNameLabel(p.ResourceRequest.GetName()))
-		if p.Promise.WorkflowPipelineNamespaceSet() {
+		if p.Promise.ResourceWorkflowNamespaceSetFor(p.DryRun) {
 			ls = labels.Merge(ls, resourceNamespaceLabel(p.ResourceRequest.GetNamespace()))
 		}
 	}
@@ -442,7 +491,12 @@ func (p *PipelineFactory) pipelineJobLabels(requestSHA string) map[string]string
 		ls[KratixResourceHashLabel] = requestSHA
 	}
 
-	return labels.Merge(ls, p.Pipeline.GetLabels())
+	ls = labels.Merge(ls, p.Pipeline.GetLabels())
+	if pipelineHash := ls[KratixPipelineHashLabel]; pipelineHash != "" {
+		ls[KratixResourceHashLabel] = hash.ComputeHash(ls[KratixResourceHashLabel] + "-" + pipelineHash)
+		delete(ls, KratixPipelineHashLabel)
+	}
+	return ls
 }
 
 func (p *PipelineFactory) pipelineJobAnnotations(obj *unstructured.Unstructured) map[string]string {
@@ -479,7 +533,13 @@ func (p *PipelineFactory) getObjAndHash() (*unstructured.Unstructured, string, e
 		return nil, "", err
 	}
 
-	return p.ResourceRequest, hash.ComputeHash(fmt.Sprintf("%s-%s", promiseHash, resourceHash)), nil
+	// Switching between dry run and live must start a new Job, even when the request's spec is unchanged.
+	dryRunSuffix := ""
+	if p.DryRun {
+		dryRunSuffix = "-dry-run"
+	}
+
+	return p.ResourceRequest, hash.ComputeHash(fmt.Sprintf("%s-%s%s", promiseHash, resourceHash, dryRunSuffix)), nil
 }
 
 func (p *PipelineFactory) role() ([]rbacv1.Role, error) {
@@ -491,8 +551,8 @@ func (p *PipelineFactory) role() ([]rbacv1.Role, error) {
 		}
 		roles = append(roles, rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      p.ID,
-				Labels:    promiseNameLabel(p.Promise.GetName()),
+				Name:      p.versionedName(p.ID),
+				Labels:    p.defaultLabels(),
 				Namespace: p.Namespace,
 			},
 			TypeMeta: metav1.TypeMeta{
@@ -502,7 +562,7 @@ func (p *PipelineFactory) role() ([]rbacv1.Role, error) {
 			Rules: append(rules, rbacv1.PolicyRule{
 				APIGroups: []string{GroupVersion.Group},
 				Resources: []string{"works"},
-				Verbs:     []string{"*"},
+				Verbs:     []string{"get", "list", "update", "create", "patch"},
 			}),
 		})
 	}
@@ -518,7 +578,7 @@ func (p *PipelineFactory) role() ([]rbacv1.Role, error) {
 		if len(rules) > 0 {
 			roles = append(roles, rbacv1.Role{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      objectutil.GenerateDeterministicObjectName(p.ID),
+					Name:      p.versionedName(objectutil.GenerateDeterministicObjectName(p.ID)),
 					Namespace: p.Namespace,
 					Labels:    p.userPermissionPipelineLabels(),
 				},
@@ -570,7 +630,7 @@ func (p *PipelineFactory) roleBindings(
 		if ok && ns != userPermissionResourceNamespaceLabelAll {
 			bindings = append(bindings, rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      objectutil.GenerateDeterministicObjectName(p.ID + "-" + serviceAccount.GetNamespace()),
+					Name:      p.versionedName(objectutil.GenerateDeterministicObjectName(p.ID + "-" + serviceAccount.GetNamespace())),
 					Namespace: ns,
 					Labels:    clusterRoleLabels,
 				},
@@ -626,8 +686,8 @@ func (p *PipelineFactory) clusterRole() ([]rbacv1.ClusterRole, error) {
 		}
 		clusterRoles = append(clusterRoles, rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:   fmt.Sprintf("%s-%s", p.ID, p.ResourceRequest.GetNamespace()),
-				Labels: promiseNameLabel(p.Promise.GetName()),
+				Name:   p.versionedName(p.requestNamespaceClusterRoleName()),
+				Labels: p.defaultLabels(),
 			},
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: rbacv1.SchemeGroupVersion.String(),
@@ -657,7 +717,7 @@ func (p *PipelineFactory) clusterRole() ([]rbacv1.ClusterRole, error) {
 				labels[UserPermissionResourceNamespaceLabel] = userPermissionResourceNamespaceLabelAll
 			}
 
-			generatedName := objectutil.GenerateDeterministicObjectName(p.ID + "-" + userPermissionResourceNamespaceLabel)
+			generatedName := p.versionedName(objectutil.GenerateDeterministicObjectName(p.ID + "-" + userPermissionResourceNamespaceLabel))
 
 			clusterRole := rbacv1.ClusterRole{
 				ObjectMeta: metav1.ObjectMeta{
@@ -678,6 +738,16 @@ func (p *PipelineFactory) clusterRole() ([]rbacv1.ClusterRole, error) {
 	return clusterRoles, nil
 }
 
+// Dry-run and live pipelines for the same request namespace can run in different namespaces,
+// so each needs its own ClusterRoleBinding or they would keep replacing each other's ServiceAccount.
+func (p *PipelineFactory) requestNamespaceClusterRoleName() string {
+	name := fmt.Sprintf("%s-%s", p.ID, p.ResourceRequest.GetNamespace())
+	if p.DryRun {
+		name += "-dry-run"
+	}
+	return name
+}
+
 func (p *PipelineFactory) clusterRoleBinding(
 	clusterRoles []rbacv1.ClusterRole, serviceAccount *corev1.ServiceAccount,
 ) []rbacv1.ClusterRoleBinding {
@@ -687,7 +757,7 @@ func (p *PipelineFactory) clusterRoleBinding(
 			clusterRoleBindings = append(clusterRoleBindings, rbacv1.ClusterRoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:   r.GetName(),
-					Labels: promiseNameLabel(p.Promise.GetName()),
+					Labels: p.defaultLabels(),
 				},
 				TypeMeta: metav1.TypeMeta{
 					APIVersion: rbacv1.SchemeGroupVersion.String(),
@@ -709,7 +779,7 @@ func (p *PipelineFactory) clusterRoleBinding(
 		} else if ns == userPermissionResourceNamespaceLabelAll {
 			clusterRoleBindings = append(clusterRoleBindings, rbacv1.ClusterRoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:   objectutil.GenerateDeterministicObjectName(p.ID + "-" + serviceAccount.GetNamespace()),
+					Name:   p.versionedName(objectutil.GenerateDeterministicObjectName(p.ID + "-" + serviceAccount.GetNamespace())),
 					Labels: p.userPermissionPipelineLabels(),
 				},
 				TypeMeta: metav1.TypeMeta{
@@ -735,9 +805,31 @@ func (p *PipelineFactory) clusterRoleBinding(
 }
 
 func (p *PipelineFactory) userPermissionPipelineLabels() map[string]string {
-	return UserPermissionPipelineResourcesLabels(
+	return labels.Merge(p.defaultLabels(), UserPermissionPipelineResourcesLabels(
 		p.Promise.GetName(), p.Pipeline.GetName(), p.Namespace,
-		string(p.WorkflowType), string(p.WorkflowAction))
+		string(p.WorkflowType), string(p.WorkflowAction)))
+}
+
+// versionedName gives each promise version its own copy of a resource pipeline
+// object, so that pipelines of different versions never overwrite or prune each
+// other's objects. Unversioned promises get names without a version hash.
+func (p *PipelineFactory) versionedName(name string) string {
+	if !p.isVersioned() {
+		return name
+	}
+	return objectutil.GenerateDeterministicObjectName(name, name, p.PromiseVersion)
+}
+
+func (p *PipelineFactory) isVersioned() bool {
+	return p.ResourceWorkflow && p.PromiseVersion != "" && p.PromiseVersion != PlaceholderPromiseVersion
+}
+
+func (p *PipelineFactory) defaultLabels() map[string]string {
+	ls := promiseNameLabel(p.Promise.GetName())
+	if p.ResourceWorkflow && p.PromiseVersion != "" {
+		ls[PromiseVersionLabel] = p.PromiseVersion
+	}
+	return ls
 }
 
 func (p *PipelineFactory) resourcePolicyRule() ([]rbacv1.PolicyRule, error) {

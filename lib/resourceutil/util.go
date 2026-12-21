@@ -3,7 +3,6 @@ package resourceutil
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -14,126 +13,159 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 )
 
 const (
-	ConfigureWorkflowCompletedCondition    = clusterv1.ConditionType("ConfigureWorkflowCompleted")
+	ConfigureWorkflowCompletedCondition    = "ConfigureWorkflowCompleted"
 	ConfigureWorkflowCompletedFailedReason = "ConfigureWorkflowFailed"
-	DeleteWorkflowCompletedCondition       = clusterv1.ConditionType("DeleteWorkflowCompleted")
+	DeleteWorkflowCompletedCondition       = "DeleteWorkflowCompleted"
 	DeleteWorkflowCompletedFailedReason    = "DeleteWorkflowFailed"
 	DeleteWorkflowSuspendedReason          = "DeleteWorkflowSuspended"
 	DeleteWorkflowSuspendedMessage         = "The delete workflow is suspended"
 	PipelinesExecutedSuccessfully          = "PipelinesExecutedSuccessfully"
 	PipelinesInProgressReason              = "PipelinesInProgress"
+	WaitingForPipelineOutputReason         = "WaitingForPipelineOutput"
 	ManualReconciliationLabel              = "kratix.io/manual-reconciliation"
 	WorkflowRunFromStartLabel              = "internal.workflows.kratix.io/run-from-start"
 	ReconcileResourcesLabel                = "kratix.io/reconcile-resources"
-	promiseAvailableCondition              = clusterv1.ConditionType("PromiseAvailable")
+	PromiseAvailableCondition              = "PromiseAvailable"
 	promiseRequirementsNotMetReason        = "PromiseRequirementsNotInstalled"
 	promiseRequirementsNotMetMessage       = "Promise Requirements are not installed"
 	promiseRequirementsMetReason           = "PromiseAvailable"
 	promiseRequirementsMetMessage          = "Promise Requirements are met"
-	WorksSucceededCondition                = clusterv1.ConditionType("WorksSucceeded")
-	ReconciledCondition                    = clusterv1.ConditionType("Reconciled")
-	pausedReconciliationReason             = "PausedReconciliation"
-	workflowSuspendedReason                = "WorkflowSuspended"
+	WorksSucceededCondition                = "WorksSucceeded"
+	ReconciledCondition                    = "Reconciled"
+	PausedReconciliationReason             = "PausedReconciliation"
+	WorkflowSuspendedReason                = "WorkflowSuspended"
+	DryRunWorksSucceededReason             = "DryRunSucceeded"
+
+	ReadyCondition       = "Ready"
+	ReconcilingCondition = "Reconciling"
+	StalledCondition     = "Stalled"
+
+	HealthChecksSucceededCondition      = "HealthChecksSucceeded"
+	HealthChecksAllRecordsHealthyReason = "AllRecordsHealthy"
+	HealthChecksNoHealthChecksReason    = "NoHealthChecks"
+	HealthChecksUnhealthyReason         = "Unhealthy"
+	HealthChecksDegradedReason          = "Degraded"
+	HealthChecksWaitingForRecordsReason = "WaitingForRecords"
 )
 
-func GetConfigureWorkflowCompletedConditionStatus(obj *unstructured.Unstructured) v1.ConditionStatus {
+func GetConfigureWorkflowCompletedConditionStatus(obj *unstructured.Unstructured) metav1.ConditionStatus {
 	condition := GetCondition(obj, ConfigureWorkflowCompletedCondition)
 	if condition == nil {
-		return v1.ConditionUnknown
+		return metav1.ConditionUnknown
 	}
 	return condition.Status
 }
 
 func MarkConfigureWorkflowAsRunning(logger logr.Logger, obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Pipelines are still in progress",
 		Reason:             PipelinesInProgressReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
-	logging.Info(logger, "marking configure workflow as running", "condition", ConfigureWorkflowCompletedCondition, "value", v1.ConditionFalse, "reason", PipelinesInProgressReason)
+	logging.Info(logger, "marking configure workflow as running", "condition", ConfigureWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", PipelinesInProgressReason)
+}
+
+func MarkConfigureWorkflowAsWaitingForPipelineOutput(obj *unstructured.Unstructured, message string) bool {
+	condition := metav1.Condition{
+		Type:               ConfigureWorkflowCompletedCondition,
+		Status:             metav1.ConditionFalse,
+		Message:            message,
+		Reason:             WaitingForPipelineOutputReason,
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	}
+	return SetConditionIfChanged(obj, &condition)
 }
 
 func MarkConfigureWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructured, failedPipeline string) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ConfigureWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            fmt.Sprintf("A Configure Pipeline has failed: %s", failedPipeline),
 		Reason:             ConfigureWorkflowCompletedFailedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
-	logging.Warn(logger, "marking configure workflow as failed", "condition", ConfigureWorkflowCompletedCondition, "value", v1.ConditionFalse, "reason", ConfigureWorkflowCompletedFailedReason)
+	logging.Warn(logger, "marking configure workflow as failed", "condition", ConfigureWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", ConfigureWorkflowCompletedFailedReason)
 }
 
-func MarkResourceRequestAsWorksFailed(obj *unstructured.Unstructured, works []string) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkResourceRequestAsWorksFailed(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionFalse,
-		Message:            fmt.Sprintf("Some works associated with this resource failed: [%s]", strings.Join(works, ",")),
+		Status:             metav1.ConditionFalse,
+		Message:            worksMessage("Some works associated with this resource failed", works, entries),
 		Reason:             "WorksFailing",
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkResourceRequestAsWorksMisplaced(obj *unstructured.Unstructured, works []string) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkResourceRequestAsWorksMisplaced(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionFalse,
-		Message:            fmt.Sprintf("Some works associated with this resource are misplaced: [%s]", strings.Join(works, ",")),
+		Status:             metav1.ConditionFalse,
+		Message:            worksMessage("Some works associated with this resource are misplaced", works, entries),
 		Reason:             "WorksMisplaced",
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkResourceRequestAsWorksPending(obj *unstructured.Unstructured, works []string) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkResourceRequestAsWorksPending(obj *unstructured.Unstructured, works []string, entries []DeliveryEntry) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionUnknown,
-		Message:            fmt.Sprintf("Some works associated with this resource are not ready: [%s]", strings.Join(works, ",")),
+		Status:             metav1.ConditionUnknown,
+		Message:            worksMessage("Some works associated with this resource are not ready", works, entries),
 		Reason:             "WorksPending",
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkResourceRequestAsWorksSucceeded(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkResourceRequestAsWorksSucceeded(obj *unstructured.Unstructured) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               WorksSucceededCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "All works associated with this resource are ready",
 		Reason:             "WorksSucceeded",
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkReconciledPending(obj *unstructured.Unstructured, reason string) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkReconciledAsDryRun(obj *unstructured.Unstructured) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionTrue,
+		Message:            "Dry run completed",
+		Reason:             DryRunWorksSucceededReason,
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	})
+}
+
+func MarkReconciledPending(obj *unstructured.Unstructured, reason string) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
+		Type:               ReconciledCondition,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Pending",
 		Reason:             reason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkReconciledFailing(obj *unstructured.Unstructured, reason string) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkReconciledFailing(obj *unstructured.Unstructured, reason string) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "Failing",
 		Reason:             reason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkReconciledTrue(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+func MarkReconciledTrue(obj *unstructured.Unstructured) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionTrue,
+		Status:             metav1.ConditionTrue,
 		Message:            "Reconciled",
 		Reason:             "Reconciled",
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -141,41 +173,69 @@ func MarkReconciledTrue(obj *unstructured.Unstructured) {
 }
 
 func MarkReconciledPaused(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Paused",
-		Reason:             pausedReconciliationReason,
+		Reason:             PausedReconciliationReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
 func MarkReconciledSuspended(obj *unstructured.Unstructured) {
-	SetCondition(obj, &clusterv1.Condition{
+	SetCondition(obj, &metav1.Condition{
 		Type:               ReconciledCondition,
-		Status:             v1.ConditionUnknown,
+		Status:             metav1.ConditionUnknown,
 		Message:            "Suspended",
-		Reason:             workflowSuspendedReason,
+		Reason:             WorkflowSuspendedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	})
 }
 
-func MarkDeleteWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructured) {
-	condition := clusterv1.Condition{
+// MarkDeleteWorkflowAsFailed reports whether the condition changed, so callers only
+// announce the failure once rather than on every retried reconcile.
+func MarkDeleteWorkflowAsFailed(logger logr.Logger, obj *unstructured.Unstructured) bool {
+	condition := metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            "The Delete Pipeline has failed",
 		Reason:             DeleteWorkflowCompletedFailedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	}
-	SetCondition(obj, &condition)
+	if !SetConditionIfChanged(obj, &condition) {
+		return false
+	}
 	logging.Warn(logger, "marking delete workflow as failed", "condition", condition.Type, "value", condition.Status, "reason", condition.Reason)
+	return true
+}
+
+func MarkDeleteWorkflowAsRunning(logger logr.Logger, obj *unstructured.Unstructured) {
+	SetCondition(obj, &metav1.Condition{
+		Type:               DeleteWorkflowCompletedCondition,
+		Status:             metav1.ConditionFalse,
+		Message:            "Pipelines are still in progress",
+		Reason:             PipelinesInProgressReason,
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	})
+	logging.Info(logger, "marking delete workflow as running", "condition", DeleteWorkflowCompletedCondition, "value", metav1.ConditionFalse, "reason", PipelinesInProgressReason)
+}
+
+// MarkDeleteWorkflowAsCompleted reports whether the condition changed, so callers
+// only write status when it did.
+func MarkDeleteWorkflowAsCompleted(obj *unstructured.Unstructured) bool {
+	return SetConditionIfChanged(obj, &metav1.Condition{
+		Type:               DeleteWorkflowCompletedCondition,
+		Status:             metav1.ConditionTrue,
+		Message:            "Pipelines completed",
+		Reason:             PipelinesExecutedSuccessfully,
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	})
 }
 
 func MarkDeleteWorkflowSuspended(logger logr.Logger, obj *unstructured.Unstructured) {
-	condition := clusterv1.Condition{
+	condition := metav1.Condition{
 		Type:               DeleteWorkflowCompletedCondition,
-		Status:             v1.ConditionFalse,
+		Status:             metav1.ConditionFalse,
 		Message:            DeleteWorkflowSuspendedMessage,
 		Reason:             DeleteWorkflowSuspendedReason,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -328,41 +388,47 @@ func GetStatus(rr *unstructured.Unstructured, key string) string {
 	return nestedMap[key].(string)
 }
 
-func GetWorkflowsCounterStatus(rr *unstructured.Unstructured, key string) int64 {
-	if rr.Object["status"] == nil {
+// CountPipelinesInPhase returns how many workflow pipelines are in the given
+// phase, or -1 when the pipeline status has not been initialised yet.
+func CountPipelinesInPhase(obj *unstructured.Unstructured, phase string) int64 {
+	pipelines, found, err := unstructured.NestedSlice(obj.Object, "status", "kratix", "workflows", "configure", "pipelines")
+	if err != nil || !found {
 		return -1
 	}
 
-	nestedMap := rr.Object["status"].(map[string]interface{})
-	value := nestedMap[key]
-	if value == nil {
-		return -1
+	var count int64
+	for _, p := range pipelines {
+		pipeline, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		if pipeline["phase"] == phase {
+			count++
+		}
 	}
 
-	switch v := value.(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	}
-
-	return -1
+	return count
 }
 
-func MarkCurrentPipelineAsSucceeded(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job) error {
-	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseSucceeded, rr, logger, job)
+// HasPipelineInPhase reports whether any workflow pipeline is in the given phase.
+func HasPipelineInPhase(obj *unstructured.Unstructured, phase string) bool {
+	return CountPipelinesInPhase(obj, phase) > 0
 }
 
-func MarkCurrentPipelineAsFailed(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job) error {
-	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseFailed, rr, logger, job)
+func MarkCurrentPipelineAsSucceeded(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job, workflowKey string) error {
+	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseSucceeded, rr, logger, job, workflowKey)
 }
 
-func MarkCurrentPipelineAsRunning(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job) error {
-	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseRunning, rr, logger, job)
+func MarkCurrentPipelineAsFailed(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job, workflowKey string) error {
+	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseFailed, rr, logger, job, workflowKey)
 }
 
-func GetCurrentPipelinePhase(rr *unstructured.Unstructured, job *batchv1.Job) string {
-	workflows, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", "pipelines")
+func MarkCurrentPipelineAsRunning(rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job, workflowKey string) error {
+	return MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseRunning, rr, logger, job, workflowKey)
+}
+
+func GetCurrentPipelinePhase(rr *unstructured.Unstructured, job *batchv1.Job, workflowKey string) string {
+	workflows, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", workflowKey, "pipelines")
 	if err != nil || !found {
 		return ""
 	}
@@ -380,8 +446,8 @@ func GetCurrentPipelinePhase(rr *unstructured.Unstructured, job *batchv1.Job) st
 	return ""
 }
 
-func MarkCurrentPipelineAs(status string, rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job) error {
-	workflows, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", "pipelines")
+func MarkCurrentPipelineAs(status string, rr *unstructured.Unstructured, logger logr.Logger, job *batchv1.Job, workflowKey string) error {
+	workflows, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", workflowKey, "pipelines")
 	if err != nil {
 		logging.Warn(logger, "failed to get workflow pipeline status", "error", err)
 		return err
@@ -407,36 +473,74 @@ func MarkCurrentPipelineAs(status string, rr *unstructured.Unstructured, logger 
 	}
 
 	pipeline := workflows[pipelineIndex].(map[string]any)
-	if previousPhase, ok := pipeline["phase"].(string); ok && previousPhase == status {
+	if pipeline["phase"] == status && pipeline["job"] == job.Name && pipeline["hash"] == job.Labels[v1alpha1.KratixResourceHashLabel] {
 		return nil
 	}
 	if previousPhase, ok := pipeline["phase"].(string); ok &&
 		previousPhase == v1alpha1.WorkflowPhaseSuspended && status != v1alpha1.WorkflowPhaseSuspended {
 		delete(pipeline, "message")
 	}
+	pipelineIsLeavingPending := pipeline["phase"] == v1alpha1.WorkflowPhasePending && status != v1alpha1.WorkflowPhasePending
+	if pipelineIsLeavingPending {
+		delete(pipeline, "message")
+	}
 
 	pipeline["phase"] = status
+	pipeline["hash"] = job.Labels[v1alpha1.KratixResourceHashLabel]
+	pipeline["job"] = job.Name
 	pipeline["lastTransitionTime"] = metav1.Now().Format(time.RFC3339)
 	workflows[pipelineIndex] = pipeline
-	return unstructured.SetNestedSlice(rr.Object, workflows, "status", "kratix", "workflows", "pipelines")
+	return unstructured.SetNestedSlice(rr.Object, workflows, "status", "kratix", "workflows", workflowKey, "pipelines")
 }
 
-func ResetPipelineStatusToPending(obj *unstructured.Unstructured, pipelines []v1alpha1.PipelineJobResources) error {
+func SetPipelineMessage(obj *unstructured.Unstructured, pipelineName, message, workflowKey string) (bool, error) {
+	pipelines, found, err := unstructured.NestedSlice(obj.Object, "status", "kratix", "workflows", workflowKey, "pipelines")
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+
+	for i, entry := range pipelines {
+		pipeline, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if pipeline["name"] != pipelineName {
+			continue
+		}
+		if pipeline["message"] == message {
+			return false, nil
+		}
+		pipeline["message"] = message
+		pipelines[i] = pipeline
+		return true, unstructured.SetNestedSlice(obj.Object, pipelines, "status", "kratix", "workflows", workflowKey, "pipelines")
+	}
+	return false, nil
+}
+
+func ResetPipelineStatusToPending(obj *unstructured.Unstructured, pipelines []v1alpha1.PipelineJobResources, workflowKey string) error {
+	if obj.Object["status"] == nil {
+		obj.Object["status"] = map[string]any{}
+	}
+
 	workflows := make([]any, 0, len(pipelines))
 	for _, pipeline := range pipelines {
 		workflows = append(workflows, map[string]any{
 			"name":               pipeline.Name,
+			"hash":               pipeline.Job.Labels[v1alpha1.KratixResourceHashLabel],
 			"phase":              v1alpha1.WorkflowPhasePending,
 			"lastTransitionTime": metav1.Now().Format(time.RFC3339),
 		})
 	}
 
-	unstructured.RemoveNestedField(obj.Object, "status", "kratix", "workflows", "suspendedGeneration")
-	return unstructured.SetNestedSlice(obj.Object, workflows, "status", "kratix", "workflows", "pipelines")
+	unstructured.RemoveNestedField(obj.Object, "status", "kratix", "workflows", workflowKey, "suspendedGeneration")
+	return unstructured.SetNestedSlice(obj.Object, workflows, "status", "kratix", "workflows", workflowKey, "pipelines")
 }
 
-func GetSuspendedPipelineIndex(obj *unstructured.Unstructured) (int, error) {
-	workflows, found, err := unstructured.NestedSlice(obj.Object, "status", "kratix", "workflows", "pipelines")
+func GetSuspendedPipelineIndex(obj *unstructured.Unstructured, workflowKey string) (int, error) {
+	workflows, found, err := unstructured.NestedSlice(obj.Object, "status", "kratix", "workflows", workflowKey, "pipelines")
 	if err != nil || !found {
 		return -1, err
 	}
@@ -485,9 +589,9 @@ func GetResourceNames(items []unstructured.Unstructured) []string {
 func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger logr.Logger) {
 	SetStatus(obj, logger, "message", "Pending")
 
-	condition := &clusterv1.Condition{
-		Type:               promiseAvailableCondition,
-		Status:             v1.ConditionFalse,
+	condition := &metav1.Condition{
+		Type:               PromiseAvailableCondition,
+		Status:             metav1.ConditionFalse,
 		Reason:             promiseRequirementsNotMetReason,
 		Message:            promiseRequirementsNotMetMessage,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -497,9 +601,9 @@ func MarkPromiseConditionAsNotAvailable(obj *unstructured.Unstructured, logger l
 }
 
 func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr.Logger) {
-	condition := &clusterv1.Condition{
-		Type:               promiseAvailableCondition,
-		Status:             v1.ConditionTrue,
+	condition := &metav1.Condition{
+		Type:               PromiseAvailableCondition,
+		Status:             metav1.ConditionTrue,
 		Reason:             promiseRequirementsMetReason,
 		Message:            promiseRequirementsMetMessage,
 		LastTransitionTime: metav1.NewTime(time.Now()),
@@ -509,24 +613,24 @@ func MarkPromiseConditionAsAvailable(obj *unstructured.Unstructured, logger logr
 }
 
 func IsPromiseMarkedAsUnavailable(obj *unstructured.Unstructured) bool {
-	condition := GetCondition(obj, promiseAvailableCondition)
+	condition := GetCondition(obj, PromiseAvailableCondition)
 	if condition == nil {
 		return false
 	}
 
-	return condition.Status == v1.ConditionFalse
+	return condition.Status == metav1.ConditionFalse
 }
 
 func SetKratixWorkflowsStatus(rr *unstructured.Unstructured, key, value string) error {
-	return unstructured.SetNestedField(rr.Object, value, "status", "kratix", "workflows", key)
+	return unstructured.SetNestedField(rr.Object, value, "status", "kratix", "workflows", "configure", key)
 }
 
 func SetKratixWorkflowsInt64Status(rr *unstructured.Unstructured, key string, value int64) error {
-	return unstructured.SetNestedField(rr.Object, value, "status", "kratix", "workflows", key)
+	return unstructured.SetNestedField(rr.Object, value, "status", "kratix", "workflows", "configure", key)
 }
 
 func GetKratixWorkflowsStatus(rr *unstructured.Unstructured, key string) string {
-	value, found, err := unstructured.NestedString(rr.Object, "status", "kratix", "workflows", key)
+	value, found, err := unstructured.NestedString(rr.Object, "status", "kratix", "workflows", "configure", key)
 	if err != nil || !found {
 		return ""
 	}
@@ -534,15 +638,15 @@ func GetKratixWorkflowsStatus(rr *unstructured.Unstructured, key string) string 
 }
 
 func GetKratixWorkflowsInt64Status(rr *unstructured.Unstructured, key string) int64 {
-	value, found, err := unstructured.NestedInt64(rr.Object, "status", "kratix", "workflows", key)
+	value, found, err := unstructured.NestedInt64(rr.Object, "status", "kratix", "workflows", "configure", key)
 	if err != nil || !found {
 		return 0
 	}
 	return value
 }
 
-func GetResourceRequestStatusPipelines(rr *unstructured.Unstructured) (updatedPipelines []map[string]any, err error) {
-	pipelines, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", "pipelines")
+func GetResourceRequestStatusPipelines(rr *unstructured.Unstructured, workflowKey string) (updatedPipelines []map[string]any, err error) {
+	pipelines, found, err := unstructured.NestedSlice(rr.Object, "status", "kratix", "workflows", workflowKey, "pipelines")
 	if !found || err != nil {
 		return updatedPipelines, fmt.Errorf("error fetching workflow pipelines for resource %s/%s from status", rr.GetName(), rr.GetKind())
 	}

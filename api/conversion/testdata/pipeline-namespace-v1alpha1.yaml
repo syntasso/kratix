@@ -1,0 +1,10 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: database
+spec:
+  workflows:
+    config:
+      pipelineNamespace: shared
+      resource:
+        pipelineNamespace: resource-pipelines

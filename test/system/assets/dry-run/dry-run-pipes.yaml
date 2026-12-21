@@ -1,0 +1,14 @@
+# Same value as the live request, so the summary reads "No changes."
+apiVersion: platform.kratix.io/v1alpha1
+kind: DryRun
+metadata:
+  name: same-value
+  namespace: dryrun-team
+spec:
+  promiseRef:
+    name: drypipes
+  resourceRequestRef:
+    name: my-app
+    namespace: dryrun-team
+  resource:
+    value: v1

@@ -73,7 +73,7 @@ fast-quick-start: teardown ## Install Kratix without recreating the local cluste
 	RECREATE=false make quick-start
 
 quick-start: generate distribution ## Recreates the clusters and install Kratix
-	VERSION=dev DOCKER_BUILDKIT=1 ./scripts/quick-start.sh $(RECREATE_FLAG)  --local --git-and-minio
+	VERSION=dev DOCKER_BUILDKIT=1 ./scripts/quick-start.sh $(RECREATE_FLAG)  --local --git-and-bucket
 
 prepare-platform-as-destination: ## Installs flux onto platform cluster and registers as a destination
 	./scripts/register-destination --with-label environment=platform --context kind-platform --name platform-cluster
@@ -88,6 +88,13 @@ install-cert-manager: ## Install cert-manager on the platform cluster; used in t
 	kubectl wait --for condition=available -n cert-manager deployment/cert-manager --timeout 120s
 	kubectl wait --for condition=available -n cert-manager deployment/cert-manager-cainjector --timeout 120s
 	kubectl wait --for condition=available -n cert-manager deployment/cert-manager-webhook --timeout 120s
+
+s5cmd-cli: ## Install the s5cmd S3 CLI into ./bin, preconfigured for the local bucket
+	mkdir -p bin
+	$(call get-s5cmd-cli)
+
+bucket-env: ## Print the bucket env vars for other S3 tools. Apply with: eval "$(make -s bucket-env)"
+	@./scripts/s5cmd print-env
 
 ##@ Container Images
 
@@ -200,15 +207,32 @@ gitea-cli:
 	mkdir -p bin
 	$(call get-gitea-cli)
 
-define get-mc-cli
-@[ -f $(PROJECT_DIR)/bin/mc ] || { \
-curl --silent --output $(PROJECT_DIR)/bin/mc https://dl.min.io/aistor/mc/release/$(PLATFORM)-$(ARCH)/mc; \
-chmod +x $(PROJECT_DIR)/bin/mc; \
+S5CMD_VERSION ?= v2.3.0-acb67716
+# Release assets are named <os>-<arch>.tar.gz in s5cmd's own spelling: macOS/Linux,
+# and 64bit for x86.
+S5CMD_OS=Linux
+ifeq ($(PLATFORM),darwin)
+	S5CMD_OS=macOS
+endif
+S5CMD_ARCH=$(ARCH)
+ifneq (,$(filter $(ARCH),x86_64 amd64))
+	S5CMD_ARCH=64bit
+endif
+
+# bin/s5cmd is the wrapper in scripts/; the binary itself goes to bin/.s5cmd.
+# Extracting via a temp dir keeps tar from following that symlink and overwriting
+# the wrapper with the binary.
+define get-s5cmd-cli
+@[ -f $(PROJECT_DIR)/bin/.s5cmd ] || { \
+tmp=$$(mktemp -d); \
+curl --silent --location https://github.com/coreweave/s5cmd/releases/download/$(S5CMD_VERSION)/s5cmd_$(S5CMD_VERSION:v%=%)_$(S5CMD_OS)-$(S5CMD_ARCH).tar.gz \
+| tar --extract --gzip --directory $$tmp s5cmd; \
+mv $$tmp/s5cmd $(PROJECT_DIR)/bin/.s5cmd; \
+rm -rf $$tmp; \
+chmod +x $(PROJECT_DIR)/bin/.s5cmd; \
 }
+@ln -sf ../scripts/s5cmd $(PROJECT_DIR)/bin/s5cmd
 endef
-minio-cli:
-	mkdir -p bin
-	$(call get-mc-cli)
 
 .PHONY: list
 list:
@@ -229,8 +253,8 @@ ifeq ($(shell uname -sm),Darwin arm64)
 endif
 
 .PHONY: test
-test: manifests generate fmt vet ## Run unit tests.
-	go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
+test: manifests generate fmt vet envtest ## Run unit tests.
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use -p path $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN))" go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
 
 PLATFORM_CLUSTER_NAME ?= platform
 core-test: quick-start run-core-test
@@ -243,9 +267,23 @@ run-core-test:
 build-and-push-core-test-image: # for non-kind environment where images cannot be loaded
 	cd test/core/assets/workflows/ && docker buildx build --builder kratix-image-builder --push --platform linux/arm64,linux/amd64 -t syntasso/test-bundle-image:v0.1.0 -t syntasso/test-bundle-image:v0.1.0 .
 
+# Parallel ginkgo procs for the system suite. -p (one per CPU) overloads the
+# kind apiserver on machines with many cores; override with GINKGO_PROCS=--procs=N.
+GINKGO_PROCS ?= -p
+
+RUN_SYSTEM_TESTS = PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} --coverprofile cover.out ${GINKGO_PROCS} --output-interceptor-mode=none
+
 .PHONY: run-system-test
-run-system-test: fmt vet
-	PATH="$(PROJECT_DIR)/bin:${PATH}" PLATFORM_DESTINATION_IP=`docker inspect ${PLATFORM_CLUSTER_NAME}-control-plane | grep '"IPAddress": "172' | awk -F '"' '{print $$4}'` go run ${GINKGO} -v ${GINKGO_FLAGS} -r --coverprofile cover.out -p --output-interceptor-mode=none ./test/system/
+run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) -r ./test/system/
+
+.PHONY: run-system-test-v1
+run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/v1/
+
+.PHONY: run-system-test-v1alpha1
+run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
+	$(RUN_SYSTEM_TESTS) ./test/system/
 
 .PHONY: perf-test
 perf-test: fmt vet ## Run the controller perf rig against an existing kind-platform cluster (PERF_N=2500 PERF_RUN=baseline-2500 make perf-test; PERF_KEEP=true to leave promise+RRs in place; PERF_PROMISE / PERF_PROMISE_NAME to point at a non-default promise)
@@ -321,9 +359,11 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.6.0
-CONTROLLER_TOOLS_VERSION ?= v0.16.5
-GOLANGCI_LINT_VERSION ?= v2.11.4
+KUSTOMIZE_VERSION ?= v5.8.3
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
+GOLANGCI_LINT_VERSION ?= v2.14.0
+ENVTEST_VERSION ?= release-0.24
+ENVTEST_K8S_VERSION ?= 1.36.x
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -335,6 +375,11 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
 	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: envtest
+envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
+$(ENVTEST): $(LOCALBIN)
+	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.

@@ -23,12 +23,15 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -230,95 +233,187 @@ var _ = Describe("PromiseRevisionController", func() {
 				Expect(result).To(Equal(ctrl.Result{}))
 			})
 
-			It("deletes the request alongside the revision", func() {
-				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
-				result, err := t.reconcileUntilCompletion(reconciler, revision)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
-
-				By("deleting the resource request", func() {
-					err = fakeK8sClient.Get(
-						ctx,
-						types.NamespacedName{
-							Name:      rr.GetName(),
-							Namespace: rr.GetNamespace(),
-						},
-						rr,
-					)
-					Expect(err).To(MatchError(ContainSubstring("not found")))
-				})
-
-				By("deleting the resourceBinding as part of revision teardown", func() {
-					err = fakeK8sClient.Get(
-						ctx,
-						types.NamespacedName{
-							Name:      resourceBinding.Name,
-							Namespace: resourceBinding.Namespace,
-						},
-						resourceBinding,
-					)
-					Expect(err).To(MatchError(ContainSubstring("not found")))
-				})
-
-				err = fakeK8sClient.Get(
-					ctx,
-					types.NamespacedName{
-						Name:      revision.GetName(),
-						Namespace: revision.GetNamespace(),
-					},
-					revision,
-				)
-				Expect(err).To(MatchError(ContainSubstring("not found")))
+			BeforeEach(func() {
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(revision), revision)).To(Succeed())
+				revision.ClearLatestRevisionLabel()
+				Expect(fakeK8sClient.Update(ctx, revision)).To(Succeed())
+				_, err := t.reconcileUntilCompletion(reconciler, revision)
+				Expect(err).NotTo(HaveOccurred())
 			})
 
-			It("deletes an orphan resourceBinding when the resource request was already removed", func() {
+			expectWaiting := func() {
+				GinkgoHelper()
+				result, err := t.reconcileUntilCompletion(reconciler, revision, &opts{requeueExpected: true})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(revision), revision)).To(Succeed())
+				Expect(revision.GetFinalizers()).To(ContainElement("kratix.io/resource-request-cleanup"))
+			}
+
+			expectRevisionGone := func() {
+				GinkgoHelper()
+				_, err := t.reconcileUntilCompletion(reconciler, revision)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(revision), revision)).To(
+					MatchError(ContainSubstring("not found")))
+			}
+
+			moveBindingTo := func(version string) {
+				GinkgoHelper()
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resourceBinding), resourceBinding)).To(Succeed())
+				resourceBinding.Spec.Version = version
+				Expect(fakeK8sClient.Update(ctx, resourceBinding)).To(Succeed())
+				resourceBinding.Status.LastAppliedVersion = version
+				Expect(fakeK8sClient.Status().Update(ctx, resourceBinding)).To(Succeed())
+			}
+
+			It("keeps the resource request and its binding, and waits for them to leave the version", func() {
+				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+				expectWaiting()
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(rr), rr)).To(Succeed())
+				Expect(rr.GetDeletionTimestamp()).To(BeNil())
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resourceBinding), resourceBinding)).To(Succeed())
+				Expect(resourceBinding.GetDeletionTimestamp()).To(BeNil())
+			})
+
+			It("removes the revision once no binding uses its version", func() {
+				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+				expectWaiting()
+
+				moveBindingTo("v2.0.0")
+				expectRevisionGone()
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(rr), rr)).To(Succeed())
+			})
+
+			It("waits while a resource last ran at the version, even though its binding asks for another", func() {
+				moveBindingTo(promiseVersion)
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resourceBinding), resourceBinding)).To(Succeed())
+				resourceBinding.Spec.Version = "latest"
+				Expect(fakeK8sClient.Update(ctx, resourceBinding)).To(Succeed())
+
+				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+				expectWaiting()
+			})
+
+			It("keeps a binding whose resource request is already gone", func() {
 				Expect(fakeK8sClient.Delete(ctx, rr)).To(Succeed())
 				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
-				result, err := t.reconcileUntilCompletion(reconciler, revision)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
+				expectWaiting()
 
-				err = fakeK8sClient.Get(
-					ctx,
-					types.NamespacedName{
-						Name:      resourceBinding.Name,
-						Namespace: resourceBinding.Namespace,
-					},
-					resourceBinding,
-				)
-				Expect(err).To(MatchError(ContainSubstring("not found")))
-
-				err = fakeK8sClient.Get(ctx, types.NamespacedName{Name: revision.GetName()}, revision)
-				Expect(err).To(MatchError(ContainSubstring("not found")))
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resourceBinding), resourceBinding)).To(Succeed())
 			})
 
-			It("does not delete the other versions resource bindings or request", func() {
+			It("does not touch the other version's binding or request", func() {
 				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
-				result, err := t.reconcileUntilCompletion(reconciler, revision)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
+				expectWaiting()
 
-				By("not deleting the other versions resource bindings", func() {
-					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: previousVersionResourceBinding.Name, Namespace: previousVersionResourceBinding.Namespace}, previousVersionResourceBinding)).To(Succeed())
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(previousVersionResourceBinding), previousVersionResourceBinding)).To(Succeed())
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(rro), rro)).To(Succeed())
+			})
+
+			When("the revision waiting to be removed becomes the latest again", func() {
+				BeforeEach(func() {
+					Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+					_, err := t.reconcileUntilCompletion(reconciler, revision, &opts{singleReconcile: true})
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(revision), revision)).To(Succeed())
+					revision.SetLatestRevisionLabel()
+					Expect(fakeK8sClient.Update(ctx, revision)).To(Succeed())
 				})
 
-				By("not deleting the other request", func() {
-					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: rro.GetName(), Namespace: rro.GetNamespace()}, rro)).To(Succeed())
+				It("marks it as latest so resources on latest keep using it", func() {
+					expectWaiting()
+					Expect(revision.Status.Latest).To(BeTrue())
+				})
+
+				It("keeps it while its Promise is still installed, even when no binding uses the version", func() {
+					Expect(fakeK8sClient.Delete(ctx, resourceBinding)).To(Succeed())
+					expectWaiting()
+				})
+
+				It("removes it while its Promise is being deleted and no binding uses the version", func() {
+					Expect(fakeK8sClient.Delete(ctx, resourceBinding)).To(Succeed())
+					promise := &v1alpha1.Promise{}
+					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: "redis"}, promise)).To(Succeed())
+					promise.SetFinalizers([]string{"kratix.io/revision-cleanup"})
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+					expectRevisionGone()
+				})
+
+				It("removes it once its Promise is deleted and no binding uses the version", func() {
+					Expect(fakeK8sClient.Delete(ctx, resourceBinding)).To(Succeed())
+					promise := &v1alpha1.Promise{}
+					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: "redis"}, promise)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+					expectRevisionGone()
 				})
 			})
 
-			It("does not delete the resource request when skip annotation is set", func() {
-				Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: revision.Name}, revision)).To(Succeed())
-				revCopy := revision.DeepCopy()
-				revCopy.SetSkipResourceRequestCleanupOnDelete()
-				Expect(fakeK8sClient.Update(ctx, revCopy)).To(Succeed())
+			When("the revision's version has resource pipeline objects", func() {
+				var versionObjects, objectsToKeep []client.Object
 
-				Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
-				result, err := t.reconcileUntilCompletion(reconciler, revision)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{}))
+				BeforeEach(func() {
+					versionLabels := map[string]string{
+						v1alpha1.PromiseNameLabel:    "redis",
+						v1alpha1.PromiseVersionLabel: promiseVersion,
+					}
+					meta := func(name, namespace string, labels map[string]string) metav1.ObjectMeta {
+						return metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}
+					}
+					versionObjects = []client.Object{
+						&corev1.ServiceAccount{ObjectMeta: meta("redis-sa-v1", "default", versionLabels)},
+						&corev1.ConfigMap{ObjectMeta: meta("destination-selectors-redis-v1", "default", versionLabels)},
+						&rbacv1.Role{ObjectMeta: meta("redis-role-v1", "default", versionLabels)},
+						&rbacv1.RoleBinding{ObjectMeta: meta("redis-rb-v1", "other-namespace", versionLabels),
+							RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: "redis-cr-v1"}},
+						&rbacv1.ClusterRole{ObjectMeta: meta("redis-cr-v1", "", versionLabels)},
+						&rbacv1.ClusterRoleBinding{ObjectMeta: meta("redis-crb-v1", "", versionLabels),
+							RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: "redis-cr-v1"}},
+					}
+					objectsToKeep = []client.Object{
+						&rbacv1.Role{ObjectMeta: meta("redis-role-previous-version", "default", map[string]string{
+							v1alpha1.PromiseNameLabel: "redis", v1alpha1.PromiseVersionLabel: previousPromiseVersion,
+						})},
+						&rbacv1.Role{ObjectMeta: meta("redis-role-without-version", "default", map[string]string{
+							v1alpha1.PromiseNameLabel: "redis",
+						})},
+						&rbacv1.Role{ObjectMeta: meta("postgres-role-same-version", "default", map[string]string{
+							v1alpha1.PromiseNameLabel: "postgres", v1alpha1.PromiseVersionLabel: promiseVersion,
+						})},
+						&corev1.ConfigMap{ObjectMeta: meta("destination-selectors-redis-v2", "default", map[string]string{
+							v1alpha1.PromiseNameLabel: "redis", v1alpha1.PromiseVersionLabel: "v2.0.0",
+						})},
+					}
+					for _, obj := range append(versionObjects, objectsToKeep...) {
+						Expect(fakeK8sClient.Create(ctx, obj)).To(Succeed())
+					}
+				})
 
-				Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: rr.GetName(), Namespace: rr.GetNamespace()}, rr)).To(Succeed())
+				It("cleans up that version's pipeline objects once no binding uses the version", func() {
+					Expect(fakeK8sClient.Delete(ctx, resourceBinding)).To(Succeed())
+					Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+					expectRevisionGone()
+
+					for _, obj := range versionObjects {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(
+							MatchError(ContainSubstring("not found")), obj.GetName())
+					}
+					for _, obj := range objectsToKeep {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), obj.GetName())
+					}
+				})
+
+				It("keeps that version's pipeline objects while a binding still uses the version", func() {
+					Expect(fakeK8sClient.Delete(ctx, revision)).To(Succeed())
+					expectWaiting()
+
+					for _, obj := range versionObjects {
+						Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), obj.GetName())
+					}
+				})
 			})
 		})
 	})

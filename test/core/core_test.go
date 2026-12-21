@@ -64,7 +64,7 @@ var _ = Describe("Core Tests", Ordered, func() {
 
 		It("should deliver xaas to users", func() {
 			var originalPromiseConfigMapTimestamp1 string
-			pipelinesExecutionStatusPath := ".status.kratix.workflows.pipelines"
+			pipelinesExecutionStatusPath := ".status.kratix.workflows.configure.pipelines"
 			By("successfully installing a Promise", func() {
 				Expect(platform.Kubectl("apply", "-f", "assets/promise.yaml")).To(ContainSubstring("testbundle created"))
 
@@ -117,6 +117,10 @@ var _ = Describe("Core Tests", Ordered, func() {
 								conditions := w.Status.Conditions
 								for i := range conditions {
 									conditions[i].LastTransitionTime = metav1.Time{}
+									if conditions[i].ObservedGeneration != 0 {
+										g.Expect(conditions[i].ObservedGeneration).To(Equal(w.GetGeneration()))
+									}
+									conditions[i].ObservedGeneration = 0
 								}
 								g.Expect(conditions).To(ConsistOf(
 									metav1.Condition{
@@ -146,14 +150,22 @@ var _ = Describe("Core Tests", Ordered, func() {
 							kubeutils.ParseOutput(platform.Kubectl("get", "works", asYaml, systemNamespaceFlag, promiseLabel), &works)
 							g.Expect(works.Items).To(HaveLen(1))
 							conditions := works.Items[0].Status.Conditions
+							// The downgrade test runs this test against the previous release, which
+							// sets no observedGeneration and marks the Work Ready once it is scheduled.
+							readyReason := "AllWorkplacementsScheduled"
 							for i := range conditions {
 								conditions[i].LastTransitionTime = metav1.Time{}
+								if conditions[i].ObservedGeneration != 0 {
+									g.Expect(conditions[i].ObservedGeneration).To(Equal(works.Items[0].GetGeneration()))
+									readyReason = "AllWorkplacementsWritten"
+								}
+								conditions[i].ObservedGeneration = 0
 							}
 							g.Expect(conditions).To(ConsistOf(
 								metav1.Condition{
 									Type:    "Ready",
 									Status:  metav1.ConditionTrue,
-									Reason:  "AllWorkplacementsScheduled",
+									Reason:  readyReason,
 									Message: "Ready",
 								},
 								metav1.Condition{
@@ -161,6 +173,12 @@ var _ = Describe("Core Tests", Ordered, func() {
 									Status:  metav1.ConditionTrue,
 									Reason:  "AllWorkplacementsScheduled",
 									Message: "All workplacements scheduled successfully",
+								},
+								metav1.Condition{
+									Type:    "WriteSucceeded",
+									Status:  metav1.ConditionTrue,
+									Reason:  "WorkplacementsWritten",
+									Message: "All workloads written",
 								}))
 						}, 30*time.Second, interval).Should(Succeed())
 					})
@@ -178,14 +196,14 @@ var _ = Describe("Core Tests", Ordered, func() {
 						reconciledCondition := `.status.conditions[?(@.type=="Reconciled")]`
 						worksSucceededCondition := `.status.conditions[?(@.type=="WorksSucceeded")]`
 						promiseStatus := ".status.status"
-						promiseWorkflows := ".status.workflows"
-						promiseWorkflowsSucceeded := ".status.workflowsSucceeded"
-						promiseWorkflowsFailed := ".status.workflowsFailed"
 
 						Eventually(func(g Gomega) {
 							g.Expect(
 								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s}'`, promiseStatus))...),
 							).To(ContainSubstring("Available"))
+							g.Expect(
+								platform.Kubectl(append(promiseArgs, "-o=jsonpath='{.status.stage}'")...),
+							).To(ContainSubstring("configured"))
 							g.Expect(
 								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s.status}'`, workflowCompletedCondition))...),
 							).To(ContainSubstring("True"))
@@ -195,20 +213,10 @@ var _ = Describe("Core Tests", Ordered, func() {
 							g.Expect(
 								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s.status}'`, worksSucceededCondition))...),
 							).To(ContainSubstring("True"))
-							g.Expect(
-								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s}'`, promiseWorkflows))...),
-							).To(ContainSubstring("1"))
-							g.Expect(
-								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s}'`, promiseWorkflowsFailed))...),
-							).To(ContainSubstring("0"))
-							g.Expect(
-								platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath='{%s}'`, promiseWorkflowsSucceeded))...),
-							).To(ContainSubstring("1"))
-
 							var parsedOutput [][]v1alpha1.WorkflowPipelineStatus // jsonpath-as-json returns a nested array of the target objects
 							jsonOutput := platform.Kubectl(append(promiseArgs, fmt.Sprintf(`-o=jsonpath-as-json={%s}`, pipelinesExecutionStatusPath))...)
 							json.Unmarshal([]byte(jsonOutput), &parsedOutput)
-							// TODO: remove after releasing: only assert if '.kratix.workflows.pipelines' is set
+							// TODO: remove after releasing: only assert if '.kratix.workflows.configure.pipelines' is set
 							if len(parsedOutput) != 0 {
 								g.Expect(parsedOutput).To(HaveLen(1))
 								workflowPipelines := parsedOutput[0]
@@ -247,11 +255,7 @@ var _ = Describe("Core Tests", Ordered, func() {
 						g.Expect(platform.Kubectl(append(rrArgs, "-o=jsonpath='{.status.completed}'")...)).To(ContainSubstring("true"))
 						g.Expect(platform.Kubectl(append(rrArgs, `-o=jsonpath='{.status.observedGeneration}'`)...)).To(Equal(generation))
 
-						g.Expect(platform.Kubectl(append(rrArgs, "-o=jsonpath='{.status.workflows}'")...)).To(ContainSubstring("2"))
-						g.Expect(platform.Kubectl(append(rrArgs, "-o=jsonpath='{.status.workflowsSucceeded}'")...)).To(ContainSubstring("2"))
-						g.Expect(platform.Kubectl(append(rrArgs, "-o=jsonpath='{.status.workflowsFailed}'")...)).To(ContainSubstring("0"))
-
-						if platform.Kubectl(append(rrArgs, `-o=jsonpath={.status.kratix.workflows}`)...) != "" {
+						if platform.Kubectl(append(rrArgs, fmt.Sprintf(`-o=jsonpath={%s}`, pipelinesExecutionStatusPath))...) != "" {
 							var parsedOutput [][]v1alpha1.WorkflowPipelineStatus
 							jsonOutput := platform.Kubectl(append(rrArgs, fmt.Sprintf(`-o=jsonpath-as-json={%s}`, pipelinesExecutionStatusPath))...)
 							json.Unmarshal([]byte(jsonOutput), &parsedOutput)
@@ -273,14 +277,14 @@ var _ = Describe("Core Tests", Ordered, func() {
 						)
 
 						// TODO: remove after releasing: for downgrade tests, we don't have the .status.kratix.workflows field, so we return true if it's not present.
-						if platform.Kubectl(append(rrArgs, `-o=jsonpath={.status.kratix.workflows}`)...) == "" {
+						if platform.Kubectl(append(rrArgs, fmt.Sprintf(`-o=jsonpath={%s}`, pipelinesExecutionStatusPath))...) == "" {
 							return true
 						}
 
 						// If it is present, it should be set to the time the workflow finished with the right reason.
-						lastSuccessful := platform.Kubectl(append(rrArgs, `-o=jsonpath={.status.kratix.workflows.lastSuccessfulConfigureWorkflowTime}`)...)
+						lastSuccessful := platform.Kubectl(append(rrArgs, `-o=jsonpath={.status.kratix.workflows.configure.lastSuccessfulConfigureWorkflowTime}`)...)
 						return transitionTime == lastSuccessful
-					}, timeout, interval).Should(BeTrue(), "lastTransitionTime should be equal to kratix.workflows.lastSuccessfulConfigureWorkflowTime")
+					}, timeout, interval).Should(BeTrue(), "lastTransitionTime should be equal to kratix.workflows.configure.lastSuccessfulConfigureWorkflowTime")
 
 					worksSucceededCondition := `.status.conditions[?(@.type=="WorksSucceeded")]`
 					reconciledCondition := `.status.conditions[?(@.type=="Reconciled")]`
@@ -354,7 +358,7 @@ var _ = Describe("Core Tests", Ordered, func() {
 						).ToNot(Equal(originalTimeStampW2))
 					}, longerTimeout, interval).Should(Succeed())
 
-					if platform.Kubectl(append(rrArgs, `-o=jsonpath={.status.kratix.workflows}`)...) != "" {
+					if platform.Kubectl(append(rrArgs, fmt.Sprintf(`-o=jsonpath={%s}`, pipelinesExecutionStatusPath))...) != "" {
 						Eventually(func(g Gomega) {
 							var parsedOutput [][]v1alpha1.WorkflowPipelineStatus
 							jsonOutput := platform.Kubectl(append(rrArgs, fmt.Sprintf(`-o=jsonpath-as-json={%s}`, pipelinesExecutionStatusPath))...)

@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"reflect"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -30,6 +33,34 @@ const (
 	resourceRequestOtherPath       = "assets/redis-request-other.yaml"
 	updatedPromisePath             = "assets/redis-simple-promise-updated.yaml"
 )
+
+// resourcePipelineNamespaceFields are the Promise fields that move resource workflows,
+// and the Works they write, out of the request namespace. Each setter also creates the
+// namespace it configures: the controller holds the run when the configured namespace
+// does not exist, so a spec that wants the workflow to proceed must have it present.
+var resourcePipelineNamespaceFields = []struct {
+	name string
+	set  func(promise *v1alpha1.Promise, namespace string)
+}{
+	{"config.pipelineNamespace", func(p *v1alpha1.Promise, ns string) {
+		p.Spec.Workflows.Config.PipelineNamespace = ns
+		ensureNamespace(ns)
+	}},
+	{"config.resource.pipelineNamespace", func(p *v1alpha1.Promise, ns string) {
+		p.Spec.Workflows.Config.Resource = &v1alpha1.WorkflowTypeConfig{PipelineNamespace: ns}
+		ensureNamespace(ns)
+	}},
+}
+
+// ensureNamespace creates the named namespace in the fake client, tolerating one that
+// already exists, so tests can make a configured pipeline namespace present.
+func ensureNamespace(name string) {
+	GinkgoHelper()
+	err := fakeK8sClient.Create(context.Background(), &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	if err != nil && !errors.IsAlreadyExists(err) {
+		Expect(err).NotTo(HaveOccurred())
+	}
+}
 
 func promiseFromFile(path string) *v1alpha1.Promise {
 	promiseBody, err := os.Open(path)
@@ -161,4 +192,62 @@ func (t *testReconciler) reconcileUntilCompletion(r kubebuilder.Reconciler, obj 
 	}
 
 	return t.reconcileUntilCompletion(r, obj, opts...)
+}
+
+// bindingHealthConflictClient fails the next `conflicts` ResourceBinding status updates that
+// change healthStatus, as the API server does when another writer got there first.
+type bindingHealthConflictClient struct {
+	client.Client
+	conflicts int
+}
+
+func (c *bindingHealthConflictClient) Status() client.SubResourceWriter {
+	return &bindingHealthConflictWriter{SubResourceWriter: c.Client.Status(), parent: c}
+}
+
+type bindingHealthConflictWriter struct {
+	client.SubResourceWriter
+	parent *bindingHealthConflictClient
+}
+
+func (w *bindingHealthConflictWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	binding, ok := obj.(*v1alpha1.ResourceBinding)
+	if ok && w.parent.conflicts > 0 {
+		stored := &v1alpha1.ResourceBinding{}
+		if err := w.parent.Get(ctx, client.ObjectKeyFromObject(binding), stored); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(stored.Status.HealthStatus, binding.Status.HealthStatus) {
+			w.parent.conflicts--
+			return errors.NewConflict(v1alpha1.GroupVersion.WithResource("resourcebindings").GroupResource(),
+				binding.GetName(), fmt.Errorf("the object has been modified"))
+		}
+	}
+	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func newStateStoreDestination(name, storeKind, storeName, cleanup string) *v1alpha1.Destination {
+	return &v1alpha1.Destination{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.DestinationSpec{
+			Path:          name,
+			StateStoreRef: &v1alpha1.StateStoreReference{Kind: storeKind, Name: storeName},
+			Cleanup:       cleanup,
+		},
+	}
+}
+
+// bumpGeneration does what the API server does when deletion starts on an
+// object with finalizers; the fake client does not.
+func bumpGeneration(obj client.Object) {
+	Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	obj.SetGeneration(obj.GetGeneration() + 1)
+	Expect(fakeK8sClient.Update(context.Background(), obj)).To(Succeed())
+}
+
+func setDestinationCleanup(name, cleanup string) {
+	destination := &v1alpha1.Destination{}
+	Expect(fakeK8sClient.Get(context.Background(), client.ObjectKey{Name: name}, destination)).To(Succeed())
+	destination.Spec.Cleanup = cleanup
+	Expect(fakeK8sClient.Update(context.Background(), destination)).To(Succeed())
 }

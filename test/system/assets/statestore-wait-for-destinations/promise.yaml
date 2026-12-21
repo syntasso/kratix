@@ -1,0 +1,16 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: store-wait-deps
+spec:
+  destinationSelectors:
+    - matchLabels:
+        target: store-wait-cleanup-all
+  dependencies:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: store-wait-deps
+        namespace: default
+      data:
+        key: value

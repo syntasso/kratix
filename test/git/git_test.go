@@ -11,6 +11,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/internal/ptr"
 	v1 "k8s.io/api/core/v1"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
@@ -29,9 +30,11 @@ TEST_GIT_WRITER_GITHUB_HTTP_PAT
 # base64 encoded
 TEST_GIT_WRITER_GITHUB_SSH_PRIVATE_KEY
 
+The suite isolates itself from concurrent runs by pushing to a per-run ci-* branch
+on the fixture repo (created in BeforeSuite, deleted in AfterSuite; see
+git_suite_test.go). The specs still run in Serial mode as they share that one branch.
 */
 
-// NOTE: These tests need to run in Serial mode as they use the same Git repository to store and verify data
 var _ = Describe("Git tests", func() {
 	logger := zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)).WithName("git-writer")
 	httpPrivateRepo := "https://github.com/syntasso/testing-git-writer-private.git"
@@ -42,7 +45,7 @@ var _ = Describe("Git tests", func() {
 	var branch string
 
 	BeforeEach(func() {
-		branch = "main"
+		branch = testBranch
 		basicAuthCreds = genBasicAuthCreds()
 	})
 
@@ -79,8 +82,8 @@ var _ = Describe("Git tests", func() {
 
 					Expect(client.HasChanges()).To(BeTrue())
 
-					_, err = client.CommitAndPush(
-						branch, "TEST: test", "test-user", "test-user@syntasso.io")
+					err = commitAndPush(client,
+						branch, "TEST: test")
 					Expect(err).ToNot(HaveOccurred())
 				})
 
@@ -93,7 +96,7 @@ var _ = Describe("Git tests", func() {
 				err = client.RemoveDirectory(filepath.Join(client.Root(), testDirectory))
 				Expect(err).ToNot(HaveOccurred())
 
-				_, err = client.CommitAndPush(branch, "TEST: remove files", "test-user", "test-user@syntasso.io")
+				err = commitAndPush(client, branch, "TEST: remove files")
 				Expect(err).ToNot(HaveOccurred())
 
 				By("validating the files were removed successfully", func() {
@@ -120,7 +123,8 @@ var _ = Describe("Git tests", func() {
 				})
 				Expect(err).ToNot(HaveOccurred())
 
-				_, err = client.Clone(branch)
+				// the per-run branch only exists on the private fixture repo
+				_, err = client.Clone("main")
 				defer os.RemoveAll(client.Root())
 				Expect(err).ToNot(HaveOccurred())
 				Expect(client.Root()).ToNot(BeEmpty())
@@ -145,7 +149,7 @@ var _ = Describe("Git tests", func() {
 				))
 			})
 
-			It("fails to clone the repository", func() {
+			It("fails to push to a branch that does not exist", func() {
 				client, err := git.NewGitClient(git.GitClientRequest{
 					RawRepoURL: httpPrivateRepo,
 					Auth:       basicAuthCreds,
@@ -161,11 +165,9 @@ var _ = Describe("Git tests", func() {
 				_, err = client.Add(filepath.Join(client.Root(), testDir))
 				Expect(err).ToNot(HaveOccurred())
 
-				_, err = client.CommitAndPush("invalid-fake-branch", "TEST: test", "test-user", "test-user@syntasso.io")
+				err = commitAndPush(client, "invalid-fake-branch", "TEST: test")
 				Expect(err).To(HaveOccurred())
-				Expect(err).To(MatchError(
-					ContainSubstring("fatal: couldn't find remote ref invalid-fake-branch")),
-				)
+				Expect(err).To(MatchError(ContainSubstring("failed to push")))
 			})
 		})
 
@@ -192,10 +194,13 @@ var _ = Describe("Git tests", func() {
 					Auth:       basicAuthCreds,
 					Insecure:   true,
 					Log:        logger,
+					Opts: []git.ClientOpts{
+						git.WithMinimumFetchInterval(0),
+					},
 				}
 			})
 
-			It("can still commit and push to the repository when there are no conflicts", func() {
+			It("recovers the client whose view of the remote is stale", func() {
 				clientOne, err := git.NewGitClient(gitClientRequest)
 				Expect(err).ToNot(HaveOccurred())
 
@@ -204,49 +209,73 @@ var _ = Describe("Git tests", func() {
 
 				var pathOne, pathTwo string
 				By("cloning to two different paths", func() {
-					var err error
-					pathOne, err = clientOne.Clone("main")
+					pathOne, err = clientOne.Clone(branch)
 					Expect(err).ToNot(HaveOccurred())
 
-					pathTwo, err = clientTwo.Clone("main")
+					pathTwo, err = clientTwo.Clone(branch)
 					Expect(err).ToNot(HaveOccurred())
 				})
 
-				var testFilesOne, testFilesTwo []string
+				var testFilesOne []string
 				var testDirOne, testDirTwo string
 				randomIDOne := rand.Int()
 				randomIDTwo := rand.Int()
-				By("creating test assets", func() {
+				By("creating test assets in both clones", func() {
 					testDirOne, testFilesOne = createTestAssets(pathOne, randomIDOne)
-					testDirTwo, testFilesTwo = createTestAssets(pathTwo, randomIDTwo)
+					testDirTwo, _ = createTestAssets(pathTwo, randomIDTwo)
 				})
 
-				By("pushing the files to the repository", func() {
+				By("pushing from the first clone successfully", func() {
 					_, err := clientOne.Add(filepath.Join(clientOne.Root(), testDirOne))
 					Expect(err).ToNot(HaveOccurred())
 
-					_, err = clientOne.CommitAndPush(
-						"main", "TEST: test", "test-user", "test-user@syntasso.io")
-					Expect(err).ToNot(HaveOccurred())
-
-					_, err = clientTwo.Add(filepath.Join(clientTwo.Root(), testDirTwo))
-					Expect(err).ToNot(HaveOccurred())
-
-					_, err = clientTwo.CommitAndPush(
-						"main", "TEST: test", "test-user", "test-user@syntasso.io")
+					err = commitAndPush(clientOne,
+						branch, "TEST: test")
 					Expect(err).ToNot(HaveOccurred())
 				})
 
-				By("validating the files were pushed successfully", func() {
+				By("rejecting the push from the second clone, now that the remote has moved", func() {
+					_, err := clientTwo.Add(filepath.Join(clientTwo.Root(), testDirTwo))
+					Expect(err).ToNot(HaveOccurred())
+
+					// Option A no longer rebases on rejection; the writer requeues,
+					// re-syncs to the remote, and retries at the reconcile level.
+					err = commitAndPush(clientTwo,
+						branch, "TEST: test")
+					Expect(err).To(MatchError(ContainSubstring("failed to push")))
+				})
+
+				By("validating only the first clone's files were pushed before recovery", func() {
+					validateOnRemoteRepo(gitClientRequest, branch, testFilesOne, randomIDOne, false)
+				})
+
+				var testFilesTwo []string
+				By("resetting the second clone to the remote and retrying the write", func() {
+					Expect(clientTwo.ResetToRemote(branch)).To(Succeed())
+
+					testDirTwo, testFilesTwo = createTestAssets(clientTwo.Root(), randomIDTwo)
+					_, err := clientTwo.Add(filepath.Join(clientTwo.Root(), testDirTwo))
+					Expect(err).ToNot(HaveOccurred())
+
+					err = commitAndPush(clientTwo,
+						branch, "TEST: test after reset")
+					Expect(err).ToNot(HaveOccurred())
+				})
+
+				By("validating the second clone's files were pushed after recovery", func() {
 					validateOnRemoteRepo(gitClientRequest, branch, testFilesOne, randomIDOne, false)
 					validateOnRemoteRepo(gitClientRequest, branch, testFilesTwo, randomIDTwo, false)
 				})
 
-				By("removing the files from the repository", func() {
-					cleanUpRepo(clientOne, branch, testDirOne)
-					cleanUpRepo(clientTwo, branch, testDirTwo)
-				})
+				By("cleaning up", func() {
+					Expect(clientTwo.RemoveDirectory(filepath.Join(clientTwo.Root(), testDirOne))).To(Succeed())
+					Expect(clientTwo.RemoveDirectory(filepath.Join(clientTwo.Root(), testDirTwo))).To(Succeed())
+					err := commitAndPush(clientTwo, branch, "TEST: remove files")
+					Expect(err).ToNot(HaveOccurred())
 
+					os.RemoveAll(clientOne.Root())
+					os.RemoveAll(clientTwo.Root())
+				})
 			})
 		})
 	})
@@ -300,6 +329,8 @@ func getStateStore(authType, repo string) *v1alpha1.GitStateStoreSpec {
 		AuthMethod: authType,
 		URL:        repo,
 		Branch:     "main",
+		// github presents a publicly trusted cert, so validate it
+		Insecure: ptr.False(),
 		GitAuthor: v1alpha1.GitAuthor{
 			Email: "test@example.com",
 			Name:  "a-user",
@@ -359,16 +390,6 @@ func validateOnRemoteRepo(
 	}
 }
 
-func cleanUpRepo(client writers.GitExecutor, branch string, testDir string) {
-	err := client.RemoveDirectory(filepath.Join(client.Root(), testDir))
-	Expect(err).ToNot(HaveOccurred())
-
-	_, err = client.CommitAndPush(branch, "TEST: remove files", "test-user", "test-user@syntasso.io")
-	Expect(err).ToNot(HaveOccurred())
-
-	os.RemoveAll(filepath.Join(client.Root()))
-}
-
 func genBasicAuthCreds() *git.Auth {
 	return &git.Auth{
 		Creds: git.NewHTTPSCreds(
@@ -404,4 +425,18 @@ func genGithubAppCreds() *git.Auth {
 	)
 	Expect(err).ToNot(HaveOccurred())
 	return githubAppAuthCreds
+}
+
+type committer interface {
+	Commit(message, author, email string) (string, error)
+	Push(branch string, force bool) (string, error)
+}
+
+// commitAndPush commits the staged changes and fast-forward pushes them.
+func commitAndPush(client committer, branch, message string) error {
+	if _, err := client.Commit(message, "test-user", "test-user@syntasso.io"); err != nil {
+		return err
+	}
+	_, err := client.Push(branch, false)
+	return err
 }

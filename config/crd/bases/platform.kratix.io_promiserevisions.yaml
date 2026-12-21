@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.16.5
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: promiserevisions.platform.kratix.io
 spec:
   group: platform.kratix.io
@@ -123,11 +123,53 @@ spec:
                         description: Configuration options that apply to all workflows
                           defined in this Promise
                         properties:
+                          dryRun:
+                            description: DryRun configures whether this Promise's
+                              resource workflows can be run as a preview.
+                            properties:
+                              pipelineNamespace:
+                                description: Namespace for dry-run resource workflow
+                                  jobs to run in; when unset they run in the request's
+                                  namespace; needs to be an existing namespace
+                                type: string
+                              supported:
+                                default: false
+                                description: |-
+                                  Supported declares that every resource workflow used by a dry run avoids external
+                                  side effects while still producing its normal desired output.
+                                type: boolean
+                            type: object
                           pipelineNamespace:
                             description: Namespace for all workflow jobs (promise
                               and resource) to run in; needs to be an existing namespace
                               or else workflow won't start
                             type: string
+                          promise:
+                            description: Settings that apply only to Promise workflows
+                            properties:
+                              pipelineNamespace:
+                                description: Namespace for this type of workflow's
+                                  jobs to run in; overrides config.pipelineNamespace;
+                                  needs to be an existing namespace or else workflow
+                                  won't start
+                                type: string
+                            type: object
+                          reconciliationInterval:
+                            description: Interval at which all workflows (promise
+                              and resource) defined in this Promise are reconciled;
+                              if not set, defaults to the platform-wide reconciliation
+                              interval
+                            type: string
+                          resource:
+                            description: Settings that apply only to resource workflows
+                            properties:
+                              pipelineNamespace:
+                                description: Namespace for this type of workflow's
+                                  jobs to run in; overrides config.pipelineNamespace;
+                                  needs to be an existing namespace or else workflow
+                                  won't start
+                                type: string
+                            type: object
                         type: object
                       promise:
                         description: Pipelines triggered when the Promise itself is

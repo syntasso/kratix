@@ -17,6 +17,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - namespaces
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
   - pods
   verbs:
   - delete
@@ -79,6 +85,7 @@ rules:
   resources:
   - bucketstatestores
   - destinations
+  - dryruns
   - gitstatestores
   - healthrecords
   - promisereleases
@@ -100,6 +107,7 @@ rules:
   resources:
   - bucketstatestores/finalizers
   - destinations/finalizers
+  - dryruns/finalizers
   - gitstatestores/finalizers
   - healthrecords/finalizers
   - promisereleases/finalizers
@@ -115,6 +123,7 @@ rules:
   resources:
   - bucketstatestores/status
   - destinations/status
+  - dryruns/status
   - gitstatestores/status
   - healthrecords/status
   - promisereleases/status

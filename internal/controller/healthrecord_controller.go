@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -36,6 +37,20 @@ import (
 )
 
 const healthRecordCleanupFinalizer = platformv1alpha1.KratixPrefix + "health-record-cleanup"
+
+// HealthRecordResourceIndex indexes HealthRecords by the resource they report on.
+const HealthRecordResourceIndex = "data.resourceKey"
+
+// HealthRecordResourceKeys is the HealthRecordResourceIndex extractor.
+func HealthRecordResourceKeys(obj client.Object) []string {
+	data := obj.(*platformv1alpha1.HealthRecord).Data
+	return []string{healthRecordResourceKey(data.PromiseRef.Name, data.ResourceRef.Namespace, data.ResourceRef.Name)}
+}
+
+// Looked-up names cannot contain "/", so a record matches only when all three fields are equal.
+func healthRecordResourceKey(promiseName, namespace, resourceName string) string {
+	return promiseName + "/" + namespace + "/" + resourceName
+}
 
 // HealthRecordReconciler reconciles a HealthRecord object.
 type HealthRecordReconciler struct {
@@ -69,11 +84,19 @@ func (r *HealthRecordReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	)
 	start := time.Now()
 	logging.Info(logger, "reconciliation started")
-	defer logReconcileDuration(logger, start, result, retErr)()
+	defer logReconcileDuration(logger, start, &result, &retErr)()
+
+	healthRecordIsBeingDeleted := !healthRecord.DeletionTimestamp.IsZero()
+	if healthRecord.GetNamespace() != healthRecord.Data.ResourceRef.Namespace {
+		logging.Warn(logger, "ignoring health record outside its resource's namespace")
+		if healthRecordIsBeingDeleted && controllerutil.ContainsFinalizer(healthRecord, healthRecordCleanupFinalizer) {
+			return ctrl.Result{}, r.removeFinalizer(ctx, healthRecord)
+		}
+		return ctrl.Result{}, nil
+	}
 
 	promise := &platformv1alpha1.Promise{}
 	promiseName := client.ObjectKey{Name: healthRecord.Data.PromiseRef.Name}
-	healthRecordIsBeingDeleted := !healthRecord.DeletionTimestamp.IsZero()
 	if err := r.Get(ctx, promiseName, promise); err != nil {
 		if apierrors.IsNotFound(err) && healthRecordIsBeingDeleted {
 			logging.Debug(logger, "promise not found during deletion; removing finalizer", "healthRecord", req.Name)
@@ -100,7 +123,11 @@ func (r *HealthRecordReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if healthRecordIsBeingDeleted {
-		return r.deleteHealthRecord(ctx, healthRecord, resReq)
+		result, err := r.deleteHealthRecord(ctx, promise, healthRecord, resReq)
+		if apierrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
+		return result, err
 	}
 
 	if !controllerutil.ContainsFinalizer(healthRecord, healthRecordCleanupFinalizer) {
@@ -113,7 +140,10 @@ func (r *HealthRecordReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	if err = r.updateResourceStatus(ctx, resReq, healthRecord, logger); err != nil {
+	if err = r.updateResourceStatus(ctx, promise, resReq, healthRecord, logger); err != nil {
+		if apierrors.IsConflict(err) {
+			return fastRequeue, nil
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -122,54 +152,92 @@ func (r *HealthRecordReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *HealthRecordReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &platformv1alpha1.HealthRecord{},
+		HealthRecordResourceIndex, HealthRecordResourceKeys)
+	if err != nil {
+		return err
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.HealthRecord{}).
 		Complete(r)
 }
 
 func (r *HealthRecordReconciler) updateResourceStatus(
-	ctx context.Context, resReq *unstructured.Unstructured, healthRecord *platformv1alpha1.HealthRecord, logger logr.Logger,
+	ctx context.Context, promise *platformv1alpha1.Promise, resReq *unstructured.Unstructured, healthRecord *platformv1alpha1.HealthRecord, logger logr.Logger,
 ) error {
 	if resReq.Object["status"] == nil {
 		if err := unstructured.SetNestedMap(resReq.Object, map[string]interface{}{}, "status"); err != nil {
 			return err
 		}
 	}
-	// Get all associated healthrecords
-	healthRecords := &platformv1alpha1.HealthRecordList{}
 
-	err := r.List(ctx, healthRecords)
-	if err != nil {
-		logging.Error(logger, err, "error listing health records")
-		return err
-	}
-
-	var resourceHealthRecords []platformv1alpha1.HealthRecord
-	for _, record := range healthRecords.Items {
-		if record.Data.ResourceRef.Name == healthRecord.Data.ResourceRef.Name &&
-			record.Data.ResourceRef.Namespace == healthRecord.Data.ResourceRef.Namespace {
-			resourceHealthRecords = append(resourceHealthRecords, record)
-		}
-	}
-
-	healthData, state, err := getHealthDataAndStates(resourceHealthRecords)
+	resourceHealthRecords, err := r.listResourceHealthRecords(ctx, healthRecord, logger)
 	if err != nil {
 		return err
 	}
 
 	initialHealthStatusState := r.getInitialHealthStatusState(resReq)
 
-	healthStatus := map[string]any{
-		"state":         state,
-		"healthRecords": healthData,
-	}
-
-	if err = unstructured.SetNestedMap(resReq.Object, healthStatus, "status", "healthStatus"); err != nil {
+	if err := r.applyResourceHealth(ctx, logger, promise, resReq, resourceHealthRecords); err != nil {
 		return err
 	}
 
-	if initialHealthStatusState != healthRecord.Data.State {
-		r.fireEvent(healthRecord, resReq)
+	// Fire before the binding copy: once the resource is written, a retry no longer sees the change.
+	// Compare and report the resource's overall state, not the state of the one record that changed.
+	if newState := r.getInitialHealthStatusState(resReq); initialHealthStatusState != newState {
+		r.fireEvent(newState, resReq)
+	}
+
+	return syncResourceBindingHealth(ctx, r.Client, logger, promise.GetName(), resReq)
+}
+
+func (r *HealthRecordReconciler) listResourceHealthRecords(
+	ctx context.Context, healthRecord *platformv1alpha1.HealthRecord, logger logr.Logger,
+) ([]platformv1alpha1.HealthRecord, error) {
+	ref := healthRecord.Data.ResourceRef
+	records, err := resourceHealthRecords(ctx, r.Client, healthRecord.Data.PromiseRef.Name, ref.Name, ref.Namespace)
+	if err != nil {
+		logging.Error(logger, err, "error listing health records")
+	}
+	return records, err
+}
+
+// resourceHealthRecords returns the live records for one resource. Records being
+// deleted are skipped: listing one re-adds it, and two deleted together never settle.
+func resourceHealthRecords(
+	ctx context.Context, c client.Client, promiseName, resourceName, namespace string,
+) ([]platformv1alpha1.HealthRecord, error) {
+	healthRecords := &platformv1alpha1.HealthRecordList{}
+	if err := c.List(ctx, healthRecords, client.InNamespace(namespace), client.MatchingFields{
+		HealthRecordResourceIndex: healthRecordResourceKey(promiseName, namespace, resourceName),
+	}); err != nil {
+		return nil, err
+	}
+
+	var records []platformv1alpha1.HealthRecord
+	for _, record := range healthRecords.Items {
+		if record.DeletionTimestamp.IsZero() {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
+func (r *HealthRecordReconciler) applyResourceHealth(
+	ctx context.Context, logger logr.Logger, promise *platformv1alpha1.Promise, resReq *unstructured.Unstructured, records []platformv1alpha1.HealthRecord,
+) error {
+	healthData, state, err := getHealthDataAndStates(records)
+	if err != nil {
+		return err
+	}
+
+	if err := setHealthStatus(resReq, state, healthData); err != nil {
+		return err
+	}
+
+	if _, err := reconcileExpectedHealth(ctx, r.Client, logger, promise, resReq, records); err != nil {
+		return err
 	}
 
 	return r.Status().Update(ctx, resReq)
@@ -198,19 +266,19 @@ func (r *HealthRecordReconciler) getResourceRequest(
 }
 
 func (r *HealthRecordReconciler) fireEvent(
-	healthRecord *platformv1alpha1.HealthRecord,
+	state string,
 	resReq *unstructured.Unstructured,
 ) {
-	if healthRecord.Data.State != "healthy" && healthRecord.Data.State != "ready" {
-		r.EventRecorder.Eventf(resReq, nil, "Warning", "HealthRecord", "HealthRecord", "Health state is %s", healthRecord.Data.State)
+	if state != "healthy" && state != "ready" {
+		r.EventRecorder.Eventf(resReq, nil, "Warning", "HealthRecord", "HealthRecord", "Health state is %s", state)
 	} else {
-		r.EventRecorder.Eventf(resReq, nil, "Normal", "HealthRecord", "HealthRecord", "Health state is %s", healthRecord.Data.State)
+		r.EventRecorder.Eventf(resReq, nil, "Normal", "HealthRecord", "HealthRecord", "Health state is %s", state)
 	}
 }
 
 func (r *HealthRecordReconciler) getInitialHealthStatusState(resReq *unstructured.Unstructured) string {
 	status := resReq.Object["status"]
-	var initialHealthStatusState = ""
+	initialHealthStatusState := ""
 
 	statusMap := status.(map[string]any)
 
@@ -222,9 +290,22 @@ func (r *HealthRecordReconciler) getInitialHealthStatusState(resReq *unstructure
 	return initialHealthStatusState
 }
 
+// setHealthStatus writes state and healthRecords in place. expectedRecords is written by
+// reconcileExpectedHealth; the other healthStatus keys belong to the status-writer.
+func setHealthStatus(resReq *unstructured.Unstructured, state string, healthData []any) error {
+	if err := unstructured.SetNestedField(resReq.Object, state, "status", "healthStatus", "state"); err != nil {
+		return err
+	}
+	return unstructured.SetNestedSlice(resReq.Object, healthData, "status", "healthStatus", "healthRecords")
+}
+
 func getHealthDataAndStates(healthRecords []platformv1alpha1.HealthRecord) ([]any, string, error) {
+	sort.Slice(healthRecords, func(i, j int) bool {
+		return healthRecords[i].GetName() < healthRecords[j].GetName()
+	})
+
 	var healthData []any
-	var statePriority = map[string]int{
+	statePriority := map[string]int{
 		"unhealthy": 1,
 		"degraded":  2,
 		"unknown":   3,
@@ -232,7 +313,7 @@ func getHealthDataAndStates(healthRecords []platformv1alpha1.HealthRecord) ([]an
 		"ready":     5,
 	}
 
-	var state = "ready"
+	state := "ready"
 	for _, hr := range healthRecords {
 		record := map[string]any{
 			"state":   hr.Data.State,
@@ -241,6 +322,9 @@ func getHealthDataAndStates(healthRecords []platformv1alpha1.HealthRecord) ([]an
 				"name":      hr.GetName(),
 				"namespace": hr.GetNamespace(),
 			},
+		}
+		if hr.Data.PromiseVersion != "" {
+			record["promiseVersion"] = hr.Data.PromiseVersion
 		}
 		if hr.Data.Details != nil {
 			var details interface{}
@@ -260,7 +344,7 @@ func getHealthDataAndStates(healthRecords []platformv1alpha1.HealthRecord) ([]an
 }
 
 func (r *HealthRecordReconciler) deleteHealthRecord(
-	ctx context.Context, healthRecord *platformv1alpha1.HealthRecord, resReq *unstructured.Unstructured,
+	ctx context.Context, promise *platformv1alpha1.Promise, healthRecord *platformv1alpha1.HealthRecord, resReq *unstructured.Unstructured,
 ) (ctrl.Result, error) {
 	resourceHealthRecords := r.getResourceHealthRecords(resReq)
 	var recordInResourceHealthRecords bool
@@ -278,42 +362,23 @@ func (r *HealthRecordReconciler) deleteHealthRecord(
 	}
 
 	if !recordInResourceHealthRecords {
+		// A retry after a failed binding update finds the resource already updated; finish the copy first.
+		if err := syncResourceBindingHealth(ctx, r.Client, r.Log, promise.GetName(), resReq); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.removeFinalizer(ctx, healthRecord)
 	}
 
-	var updatedHealthRecords []platformv1alpha1.HealthRecord
-
-	healthRecords := &platformv1alpha1.HealthRecordList{}
-	err := r.List(ctx, healthRecords)
-	if err != nil {
-		logging.Error(r.Log, err, "error listing health records")
-		return defaultRequeue, err
-	}
-
-	for _, record := range healthRecords.Items {
-		if record.GetName() != healthRecord.GetName() {
-			logging.Debug(r.Log, "updating health records list", "item", record.GetName())
-
-			updatedHealthRecords = append(updatedHealthRecords, record)
-		}
-	}
-
-	healthData, state, err := getHealthDataAndStates(updatedHealthRecords)
+	remainingRecords, err := r.listResourceHealthRecords(ctx, healthRecord, r.Log)
 	if err != nil {
 		return defaultRequeue, err
 	}
 
-	healthStatus := map[string]any{
-		"state":         state,
-		"healthRecords": healthData,
-	}
-
-	if err := unstructured.SetNestedMap(resReq.Object, healthStatus, "status", "healthStatus"); err != nil {
+	if err := r.applyResourceHealth(ctx, r.Log, promise, resReq, remainingRecords); err != nil {
 		return defaultRequeue, err
 	}
 
-	err = r.Status().Update(ctx, resReq)
-	if err != nil {
+	if err := syncResourceBindingHealth(ctx, r.Client, r.Log, promise.GetName(), resReq); err != nil {
 		return defaultRequeue, err
 	}
 

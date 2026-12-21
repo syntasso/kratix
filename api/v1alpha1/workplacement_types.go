@@ -18,7 +18,9 @@ package v1alpha1
 
 import (
 	"fmt"
+	"reflect"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,6 +45,7 @@ type WorkPlacementSpec struct {
 }
 
 // WorkPlacementStatus defines the observed state of WorkPlacement
+// +kubebuilder:pruning:PreserveUnknownFields
 type WorkPlacementStatus struct {
 	// Current conditions of the WorkPlacement. Includes a Ready condition indicating all workloads are written to the StateStore
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -52,7 +55,58 @@ type WorkPlacementStatus struct {
 	// For Git StateStores, this is the SHA of the last applied commit
 	// For Bucket StateStores, this is always empty
 	VersionID string `json:"versionID,omitempty"`
+
+	// +optional
+	// DeliveryReceipt identifies a write the StateStore's writer accepted but has not delivered.
+	// It is set while WriteSucceeded is Unknown and cleared once the delivery resolves.
+	DeliveryReceipt string `json:"deliveryReceipt,omitempty"`
+
+	// +optional
+	// DeliveryGeneration is the generation the outstanding delivery carries. An older one with
+	// different workloads cannot satisfy the current generation, however it resolves.
+	DeliveryGeneration int64 `json:"deliveryGeneration,omitempty"`
+
+	// +optional
+	// DeliveryURL links to the latest delivery of these workloads, such as a pull request.
+	// Empty when the StateStore has no delivery mode.
+	DeliveryURL string `json:"deliveryURL,omitempty"`
+
+	// +optional
+	// DeliveryWorkloadsHash identifies the workloads the outstanding or rejected delivery carries.
+	// Rejected workloads are not delivered again until they change.
+	DeliveryWorkloadsHash string `json:"deliveryWorkloadsHash,omitempty"`
+
+	// +optional
+	// DeliveryMode is the StateStore delivery mode of the latest delivery, including one still outstanding or rejected; empty means the built-in mode.
+	// Kratix delivers the WorkPlacement again when its StateStore's delivery mode differs.
+	DeliveryMode *string `json:"deliveryMode,omitempty"`
+
+	// +optional
+	// DeliveryRemoval is true when the pending or rejected delivery removes this WorkPlacement's files.
+	DeliveryRemoval bool `json:"deliveryRemoval,omitempty"`
+
+	// Status fields set by other controllers, kept so typed status updates do not drop them.
+	Custom map[string]apiextensionsv1.JSON `json:"-"`
 }
+
+type workPlacementStatusFields WorkPlacementStatus
+
+func (s *WorkPlacementStatus) MarshalJSON() ([]byte, error) {
+	return marshalStatusWithCustomFields(workPlacementStatusFields(*s), s.Custom, workPlacementStatusFieldNames)
+}
+
+func (s *WorkPlacementStatus) UnmarshalJSON(data []byte) error {
+	var typed workPlacementStatusFields
+	custom, err := unmarshalStatusKeepingCustomFields(data, &typed, workPlacementStatusFieldNames)
+	if err != nil {
+		return err
+	}
+	typed.Custom = custom
+	*s = WorkPlacementStatus(typed)
+	return nil
+}
+
+var workPlacementStatusFieldNames = jsonFieldNames(reflect.TypeOf(WorkPlacementStatus{}))
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -100,15 +154,26 @@ func (w *WorkPlacement) GetUniqueID() string {
 const (
 	WriteSucceededConditionType    = "WriteSucceeded"
 	ScheduleSucceededConditionType = "ScheduleSucceeded"
+
+	WorkloadsAwaitingDeliveryReason = "WorkloadsAwaitingDelivery"
+	WorkloadsRejectedReason         = "WorkloadsRejected"
 )
 
 func (w *WorkPlacement) SetWriteSucceededCondition() bool {
 	return meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
-		Type:    WriteSucceededConditionType,
-		Status:  metav1.ConditionTrue,
-		Reason:  "WorkloadsWrittenToStateStore",
-		Message: "Workloads written to State Store",
+		Type:               WriteSucceededConditionType,
+		Status:             metav1.ConditionTrue,
+		Reason:             "WorkloadsWrittenToStateStore",
+		Message:            "Workloads written to State Store",
+		ObservedGeneration: w.GetGeneration(),
 	})
+}
+
+func (w *WorkPlacement) IsWrittenAtCurrentGeneration(workGeneration int64) bool {
+	writeSucceeded := meta.FindStatusCondition(w.Status.Conditions, WriteSucceededConditionType)
+	return writeSucceeded != nil && writeSucceeded.Status == metav1.ConditionTrue &&
+		writeSucceeded.ObservedGeneration == w.GetGeneration() &&
+		w.Spec.WorkGeneration == workGeneration
 }
 
 func (w *WorkPlacement) SetWorkplacementReadyStatus() bool {
@@ -124,28 +189,92 @@ func (w *WorkPlacement) SetWorkplacementReadyStatus() bool {
 	if writeSucceeded && !misplaced {
 		return meta.SetStatusCondition(&w.Status.Conditions,
 			metav1.Condition{
-				Type:    "Ready",
-				Status:  metav1.ConditionTrue,
-				Reason:  "WorkloadsWrittenToTargetDestination",
-				Message: "Ready",
+				Type:               "Ready",
+				Status:             metav1.ConditionTrue,
+				Reason:             "WorkloadsWrittenToTargetDestination",
+				Message:            "Ready",
+				ObservedGeneration: w.GetGeneration(),
 			},
 		)
 	}
 	return false
 }
 
-func (w *WorkPlacement) SetWriteFailedCondition(err error) bool {
+// SetWriteDeferredCondition marks a write the writer accepted but has not delivered.
+// Unknown, not False: False is read as a failed write and fails the resource request.
+func (w *WorkPlacement) SetWriteDeferredCondition(message string) bool {
 	writeSucceededUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
-		Type:    WriteSucceededConditionType,
-		Status:  metav1.ConditionFalse,
-		Reason:  "WorkloadsFailedWrite",
-		Message: err.Error(),
+		Type:               WriteSucceededConditionType,
+		Status:             metav1.ConditionUnknown,
+		Reason:             WorkloadsAwaitingDeliveryReason,
+		Message:            message,
+		ObservedGeneration: w.GetGeneration(),
 	})
 	readyUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
-		Status:  metav1.ConditionFalse,
-		Type:    "Ready",
-		Reason:  "WorkloadsFailedWrite",
-		Message: "Failing",
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             WorkloadsAwaitingDeliveryReason,
+		Message:            "Pending",
+		ObservedGeneration: w.GetGeneration(),
+	})
+	return writeSucceededUpdated || readyUpdated
+}
+
+func (w *WorkPlacement) SetWriteFailedCondition(err error) bool {
+	return w.setWriteFailed("WorkloadsFailedWrite", err.Error())
+}
+
+func (w *WorkPlacement) setWriteFailed(reason, message string) bool {
+	writeSucceededUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Type:               WriteSucceededConditionType,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: w.GetGeneration(),
+	})
+	readyUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Status:             metav1.ConditionFalse,
+		Type:               "Ready",
+		Reason:             "WorkloadsFailedWrite",
+		Message:            "Failing",
+		ObservedGeneration: w.GetGeneration(),
+	})
+	return writeSucceededUpdated || readyUpdated
+}
+
+// SetWriteRejectedCondition marks a write the writer accepted and then rejected.
+func (w *WorkPlacement) SetWriteRejectedCondition(reason string) bool {
+	writeSucceededUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Type:               WriteSucceededConditionType,
+		Status:             metav1.ConditionFalse,
+		Reason:             WorkloadsRejectedReason,
+		Message:            reason,
+		ObservedGeneration: w.GetGeneration(),
+	})
+	readyUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Status:             metav1.ConditionFalse,
+		Type:               "Ready",
+		Reason:             WorkloadsRejectedReason,
+		Message:            "Failing",
+		ObservedGeneration: w.GetGeneration(),
+	})
+	return writeSucceededUpdated || readyUpdated
+}
+
+func (w *WorkPlacement) SetDestinationNotReadyCondition(message string) bool {
+	writeSucceededUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Type:               WriteSucceededConditionType,
+		Status:             metav1.ConditionFalse,
+		Reason:             "DestinationNotReady",
+		Message:            message,
+		ObservedGeneration: w.GetGeneration(),
+	})
+	readyUpdated := meta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{
+		Status:             metav1.ConditionFalse,
+		Type:               "Ready",
+		Reason:             "DestinationNotReady",
+		Message:            "Failing",
+		ObservedGeneration: w.GetGeneration(),
 	})
 	return writeSucceededUpdated || readyUpdated
 }

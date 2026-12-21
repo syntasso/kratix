@@ -1,6 +1,7 @@
 package system_test
 
 import (
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -37,8 +38,8 @@ var _ = Describe("Reconciliation", func() {
 			promiseWorkflowTimeStamp := platform.Kubectl("get", "promises", promiseName, workflowTimeStampJsonPath)
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			podLabels := "kratix.io/promise-name=pausedtest,kratix.io/workflow-type=resource"
 			goTemplate := `go-template='{{printf "%d\n" (len  .items)}}'`
@@ -55,16 +56,19 @@ var _ = Describe("Reconciliation", func() {
 			platform.Kubectl("apply", "-f", "assets/reconciliation/pause-promise-rr-two.yaml")
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "two")
-			}).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", promiseName, "two", `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}).Should(Equal("Paused"))
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}).Should(Equal("Paused"))
 
 			By("not running any workflow while paused")
+			// Reconciliation is event-driven and the global re-reconcile
+			// interval is hours, so 30s is long enough to catch a
+			// wrongly-triggered workflow.
 			Consistently(func() string {
 				return platform.Kubectl("get", "pods", "-l", podLabels, "-o", goTemplate)
-			}, 70*time.Second).Should(Equal(numberOfTriggeredPods))
+			}, 30*time.Second).Should(Equal(numberOfTriggeredPods))
 
 			By("rerunning promise workflows after unpaused")
 			platform.Kubectl("label", "promise", promiseName, "kratix.io/paused-")
@@ -79,11 +83,11 @@ var _ = Describe("Reconciliation", func() {
 			}, 90*time.Second, time.Second).Should(ContainSubstring("3"))
 
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "one")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "one", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 			Eventually(func() string {
-				return platform.Kubectl("get", promiseName, "two")
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", promiseName, "two", `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 		})
 	})
 
@@ -109,15 +113,15 @@ var _ = Describe("Reconciliation", func() {
 
 			By("not running any workflow while paused")
 			Consistently(func() string {
-				return platform.Kubectl("get", kindName, resourceRequestName)
-			}, 10*time.Second).Should(ContainSubstring("Paused"))
+				return platform.Kubectl("get", kindName, resourceRequestName, `-o=jsonpath={.status.conditions[?(@.type=="Reconciling")].reason}`)
+			}, 10*time.Second).Should(Equal("Paused"))
 
 			platform.Kubectl("label", kindName, resourceRequestName, "kratix.io/paused-")
 
 			By("resuming reconciliation for resource request after unpaused")
 			Eventually(func() string {
-				return platform.Kubectl("get", kindName, resourceRequestName)
-			}).Should(ContainSubstring("Reconciled"))
+				return platform.Kubectl("get", kindName, resourceRequestName, `-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+			}).Should(Equal("True"))
 
 			Eventually(func() string {
 				return worker.KubectlAllowFail("get", "configmap", "one-after", "-n", "pausedtestrr", "-o=jsonpath='{.data.key1}'")
@@ -130,5 +134,58 @@ var _ = Describe("Reconciliation", func() {
 			platform.EventuallyKubectlDelete("promise", promiseName)
 		})
 
+	})
+
+	When("a Promise declares dependencies", func() {
+		var promiseName = "depstest"
+
+		workResourceVersion := func() string {
+			return platform.Kubectl("get", "work",
+				"-n", "kratix-platform-system",
+				"-l", "kratix.io/promise-name="+promiseName+",kratix.io/work-type=static-dependency",
+				"-o=jsonpath={.items[0].metadata.resourceVersion}")
+		}
+
+		// Work status changes also bump resourceVersion, so wait until the Work is written.
+		expectWorkReady := func() {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				fields := strings.Fields(platform.Kubectl("get", "work",
+					"-n", "kratix-platform-system",
+					"-l", "kratix.io/promise-name="+promiseName+",kratix.io/work-type=static-dependency",
+					`-o=jsonpath={.items[0].metadata.generation} {.items[0].status.conditions[?(@.type=="Ready")].observedGeneration} {.items[0].status.conditions[?(@.type=="Ready")].status}`))
+				g.Expect(fields).To(HaveLen(3))
+				g.Expect(fields[1]).To(Equal(fields[0]), "Ready is not at the current generation")
+				g.Expect(fields[2]).To(Equal("True"))
+			}).Should(Succeed())
+		}
+
+		BeforeEach(func() {
+			platform.Kubectl("apply", "-f", "assets/reconciliation/deps-promise.yaml")
+			Eventually(func() string {
+				return platform.Kubectl("get", "promise", promiseName)
+			}).Should(ContainSubstring("Available"))
+			Eventually(workResourceVersion).ShouldNot(BeEmpty())
+			expectWorkReady()
+		})
+
+		AfterEach(func() {
+			platform.EventuallyKubectlDelete("promise", promiseName)
+		})
+
+		It("only updates the dependency Work when the dependencies change", func() {
+			By("not updating the Work while the dependencies are unchanged")
+			resourceVersion := workResourceVersion()
+			Consistently(workResourceVersion, 60*time.Second, 5*time.Second).Should(Equal(resourceVersion))
+
+			By("updating the Work once the dependencies change")
+			platform.Kubectl("apply", "-f", "assets/reconciliation/deps-promise-updated.yaml")
+			Eventually(workResourceVersion).ShouldNot(Equal(resourceVersion))
+
+			By("leaving the Work untouched once the Work is updated")
+			expectWorkReady()
+			resourceVersion = workResourceVersion()
+			Consistently(workResourceVersion, 60*time.Second, 5*time.Second).Should(Equal(resourceVersion))
+		})
 	})
 })

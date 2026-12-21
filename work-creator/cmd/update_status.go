@@ -5,16 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/work-creator/lib"
 	"github.com/syntasso/kratix/work-creator/lib/helpers"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/yaml"
 )
 
@@ -52,6 +53,13 @@ func runUpdateStatus(ctx context.Context) error {
 }
 
 func updateStatus(ctx context.Context, baseDir string, params *helpers.Parameters, objectClient dynamic.ResourceInterface) error {
+	// Re-read and merge on every attempt so concurrent controller status writes survive.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		return updateStatusOnce(ctx, baseDir, params, objectClient)
+	})
+}
+
+func updateStatusOnce(ctx context.Context, baseDir string, params *helpers.Parameters, objectClient dynamic.ResourceInterface) error {
 	statusFile := filepath.Join(baseDir, "status.yaml")
 
 	existingObj, err := objectClient.Get(ctx, params.ObjectName, metav1.GetOptions{})
@@ -75,16 +83,47 @@ func updateStatus(ctx context.Context, baseDir string, params *helpers.Parameter
 			"remove update to 'kratix' from the '/kratix/metadata/status.yaml' file")
 	}
 
-	mergedStatus := lib.MergeStatuses(existingStatus, incomingStatus)
+	if _, ok := incomingStatus["healthStatus"]; ok {
+		return fmt.Errorf("'healthStatus' is a kratix managed status field that cannot be updated via workflows; " +
+			"remove update to 'healthStatus' from the '/kratix/metadata/status.yaml' file")
+	}
+
+	if hasCondition(incomingStatus, string(resourceutil.HealthChecksSucceededCondition)) {
+		return fmt.Errorf("'%s' is a kratix managed condition that cannot be updated via workflows; "+
+			"remove it from the '/kratix/metadata/status.yaml' file", resourceutil.HealthChecksSucceededCondition)
+	}
+
+	for _, conditionType := range []string{resourceutil.ReadyCondition, resourceutil.ReconcilingCondition, resourceutil.StalledCondition} {
+		if hasCondition(incomingStatus, conditionType) {
+			return fmt.Errorf("'%s' is a kratix managed condition that cannot be updated via workflows; "+
+				"remove it from the '/kratix/metadata/status.yaml' file", conditionType)
+		}
+	}
+
+	if params.WorkflowType == v1alpha1.WorkflowTypeResource {
+		if _, ok := incomingStatus["observedGeneration"]; ok {
+			return fmt.Errorf("'observedGeneration' is a kratix managed status field that cannot be updated via workflows; " +
+				"remove update to 'observedGeneration' from the '/kratix/metadata/status.yaml' file")
+		}
+	}
 
 	if params.WorkflowType == v1alpha1.WorkflowTypePromise {
-		if nonMessageKeys := lib.NonMessageStatusKeys(incomingStatus); len(nonMessageKeys) > 0 {
-			fmt.Fprintf(
-				os.Stdout,
-				"Warning: promise workflow status has unsupported keys: %s in status.yaml; only 'message' can be updated in Promise status.\n",
-				strings.Join(nonMessageKeys, ", "),
-			)
+		for key := range incomingStatus {
+			if v1alpha1.IsKratixOwnedPromiseStatusField(key) {
+				return fmt.Errorf("'%s' is a kratix managed status field that cannot be updated via workflows; "+
+					"remove update to '%s' from the '/kratix/metadata/status.yaml' file", key, key)
+			}
 		}
+	}
+
+	mergedStatus, err := lib.MergeStatuses(existingStatus, incomingStatus)
+	if err != nil {
+		return err
+	}
+
+	mergedStatus, err = recordExpectedHealth(baseDir, params, mergedStatus)
+	if err != nil {
+		return err
 	}
 
 	control, err := lib.ReadWorkflowControlFile(filepath.Join(baseDir, "workflow-control.yaml"))
@@ -92,7 +131,8 @@ func updateStatus(ctx context.Context, baseDir string, params *helpers.Parameter
 		return err
 	}
 
-	if params.IsLastPipeline && !control.IfSuspendOrRetry() {
+	if params.IsLastPipeline && !control.IfSuspendOrRetry() &&
+		(params.WorkflowType == v1alpha1.WorkflowTypePromise || params.WorkflowType == v1alpha1.WorkflowTypeResource) {
 		mergedStatus = lib.MarkAsCompleted(mergedStatus, params.WorkflowType)
 	}
 
@@ -100,6 +140,10 @@ func updateStatus(ctx context.Context, baseDir string, params *helpers.Parameter
 		existingObj, objectClient, mergedStatus, control)
 	if err != nil {
 		return err
+	}
+
+	if os.Getenv(v1alpha1.KratixDryRunEnvVar) == "true" {
+		mergedStatus["message"] = "Dry run executed"
 	}
 
 	// Apply merged status to the existing object
@@ -112,6 +156,34 @@ func updateStatus(ctx context.Context, baseDir string, params *helpers.Parameter
 	return nil
 }
 
+// recordExpectedHealth writes expectedPromiseVersion and healthDefinitions after a
+// versioned resource configure run, from the count file the work-writer left.
+func recordExpectedHealth(baseDir string, params *helpers.Parameters, status map[string]any) (map[string]any, error) {
+	versioned := params.PromiseVersion != "" && params.PromiseVersion != v1alpha1.PlaceholderPromiseVersion
+	if !versioned ||
+		params.WorkflowType != v1alpha1.WorkflowTypeResource ||
+		os.Getenv(v1alpha1.KratixActionEnvVar) != string(v1alpha1.WorkflowActionConfigure) ||
+		os.Getenv(v1alpha1.KratixDryRunEnvVar) == "true" {
+		return status, nil
+	}
+
+	count, found, err := lib.ReadHealthDefinitionCount(filepath.Join(baseDir, lib.HealthDefinitionCountFile))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return status, nil
+	}
+
+	if count.PromiseVersion != params.PromiseVersion {
+		fmt.Fprintf(os.Stdout, "Warning: %s records promiseVersion %q but %s is %q; using %q.\n",
+			lib.HealthDefinitionCountFile, count.PromiseVersion,
+			v1alpha1.KratixPromiseVersionEnvVar, params.PromiseVersion, params.PromiseVersion)
+	}
+
+	return lib.SetExpectedHealth(status, params.PromiseVersion, count.HealthDefinitions), nil
+}
+
 func handleWorkflowControlFile(ctx context.Context, params *helpers.Parameters,
 	existingObj *unstructured.Unstructured, objectClient dynamic.ResourceInterface,
 	mergedStatus map[string]any, control *lib.WorkflowControl) (*unstructured.Unstructured, map[string]any, error) {
@@ -122,7 +194,7 @@ func handleWorkflowControlFile(ctx context.Context, params *helpers.Parameters,
 	var err error
 
 	if !control.IfSuspendOrRetry() {
-		mergedStatus, err = lib.ClearPipelineSuspension(mergedStatus, params.PipelineName)
+		mergedStatus, err = lib.ClearPipelineSuspension(mergedStatus, params.PipelineName, os.Getenv(v1alpha1.KratixActionEnvVar))
 		return existingObj, mergedStatus, err
 	}
 
@@ -144,7 +216,7 @@ func handleWorkflowControlFile(ctx context.Context, params *helpers.Parameters,
 		return nil, nil, err
 	}
 
-	mergedStatus, err = lib.MarkPipelineAsSuspended(mergedStatus, params.PipelineName, control.Message, retryAfterTimestamp, existingObj.GetGeneration())
+	mergedStatus, err = lib.MarkPipelineAsSuspended(mergedStatus, params.PipelineName, control.Message, retryAfterTimestamp, existingObj.GetGeneration(), os.Getenv(v1alpha1.KratixActionEnvVar))
 	return existingObj, mergedStatus, err
 }
 
@@ -185,4 +257,15 @@ func readStatusFile(statusFile string) (map[string]any, error) {
 		}
 	}
 	return incomingStatus, nil
+}
+
+// hasCondition reports whether the incoming status carries a condition of conditionType.
+func hasCondition(status map[string]any, conditionType string) bool {
+	conditions, _ := status["conditions"].([]any)
+	for _, condition := range conditions {
+		if object, ok := condition.(map[string]any); ok && object["type"] == conditionType {
+			return true
+		}
+	}
+	return false
 }

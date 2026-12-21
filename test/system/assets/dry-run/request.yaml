@@ -1,0 +1,7 @@
+apiVersion: test.kratix.io/v1alpha1
+kind: Drypipe
+metadata:
+  name: my-app
+  namespace: dryrun-team
+spec:
+  value: v1

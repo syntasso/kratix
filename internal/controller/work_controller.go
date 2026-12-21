@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/logging"
 	"github.com/syntasso/kratix/internal/telemetry"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -47,11 +49,19 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const workCleanUpFinalizer = v1alpha1.KratixPrefix + "work-cleanup"
+const (
+	workCleanUpFinalizer              = v1alpha1.KratixPrefix + "work-cleanup"
+	workWriteSucceededMessageMaxRunes = 4096
+	// writeMessageMaxRunes keeps a WorkPlacement's write message readable, and
+	// leaves room for several in the Work's WriteSucceeded message
+	writeMessageMaxRunes = 1024
+)
 
 // WorkReconciler reconciles a Work object.
 type WorkReconciler struct {
-	Client        client.Client
+	Client client.Client
+	// APIReader lists a deleting Work's WorkPlacements past the cache.
+	APIReader     client.Reader
 	Log           logr.Logger
 	Scheduler     WorkScheduler
 	EventRecorder events.EventRecorder
@@ -97,7 +107,7 @@ func (r *WorkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 	defer finishReconcileTrace(traceCtx, &retErr)()
 
 	logging.Info(logger, "reconciliation started")
-	defer logReconcileDuration(logger, time.Now(), result, retErr)()
+	defer logReconcileDuration(logger, time.Now(), &result, &retErr)()
 
 	addWorkSpanAttributes(traceCtx, promiseName, work)
 
@@ -106,9 +116,17 @@ func (r *WorkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 		return ctrl.Result{}, err
 	}
 
+	if work.GetLabels()[v1alpha1.RedeliverLabel] == "true" {
+		return ctrl.Result{}, r.passRedeliverToWorkPlacements(ctx, logger, work)
+	}
+
 	if !work.DeletionTimestamp.IsZero() {
-		if err := r.deleteWork(ctx, logger, work); err != nil {
+		waiting, err := r.deleteWork(ctx, logger, work)
+		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if waiting {
+			return slowRequeue, nil
 		}
 		return ctrl.Result{}, nil
 	}
@@ -149,6 +167,9 @@ func (r *WorkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 		r.EventRecorder.Eventf(work, nil, v1.EventTypeNormal, "WaitingDestination", "WaitingDestination", "waiting for destination for workload group: [%s]",
 			strings.Join(unscheduledWorkloadGroupIDs, ","),
 		)
+		if err := r.updateWriteState(ctx, logger, work); err != nil {
+			return ctrl.Result{}, err
+		}
 		return slowRequeue, nil
 	}
 
@@ -159,48 +180,245 @@ func (r *WorkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 }
 
 func (r *WorkReconciler) updateWorkStatus(ctx context.Context, logger logr.Logger, work *v1alpha1.Work) error {
-	workplacements, err := listWorkplacementWithLabels(ctx, r.Client, logger, work.GetNamespace(), map[string]string{
+	workplacements, err := r.listWorkPlacements(ctx, r.Client, logger, work)
+	if err != nil {
+		return err
+	}
+
+	writeStateChanged := setWorkPlacementWriteState(work, workplacements)
+	readyChanged := r.setReadyCondition(work, workplacements)
+	if writeStateChanged || readyChanged {
+		return r.Client.Status().Update(ctx, work)
+	}
+	return nil
+}
+
+func (r *WorkReconciler) updateWriteState(ctx context.Context, logger logr.Logger, work *v1alpha1.Work) error {
+	workplacements, err := r.listWorkPlacements(ctx, r.Client, logger, work)
+	if err != nil {
+		return err
+	}
+
+	if setWorkPlacementWriteState(work, workplacements) {
+		return r.Client.Status().Update(ctx, work)
+	}
+	return nil
+}
+
+// passRedeliverToWorkPlacements labels the WorkPlacements first, so a failure leaves the Work labelled and is retried.
+func (r *WorkReconciler) passRedeliverToWorkPlacements(ctx context.Context, logger logr.Logger, work *v1alpha1.Work) error {
+	workplacements, err := r.listWorkPlacements(ctx, r.Client, logger, work)
+	if err != nil {
+		return err
+	}
+	for i := range workplacements {
+		wp := &workplacements[i]
+		if wp.GetLabels()[v1alpha1.RedeliverLabel] == "true" {
+			continue
+		}
+		patch := client.MergeFrom(wp.DeepCopy())
+		labels := wp.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[v1alpha1.RedeliverLabel] = "true"
+		wp.SetLabels(labels)
+		if err := r.Client.Patch(ctx, wp, patch); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+
+	patch := client.MergeFrom(work.DeepCopy())
+	delete(work.Labels, v1alpha1.RedeliverLabel)
+	return r.Client.Patch(ctx, work, patch)
+}
+
+func (r *WorkReconciler) listWorkPlacements(ctx context.Context, reader client.Reader, logger logr.Logger, work *v1alpha1.Work) ([]v1alpha1.WorkPlacement, error) {
+	workplacements, err := listWorkplacementWithLabels(ctx, reader, logger, work.GetNamespace(), map[string]string{
 		workLabelKey: work.Name,
 	})
 	if err != nil {
 		logging.Error(logger, err, "failed to list associated WorkPlacements")
-		return err
 	}
+	return workplacements, err
+}
 
+func (r *WorkReconciler) setReadyCondition(work *v1alpha1.Work, workplacements []v1alpha1.WorkPlacement) bool {
 	var failedWorkPlacements []string
 	for _, wp := range workplacements {
+		if removalWasRejected(wp) {
+			continue
+		}
 		if apiMeta.IsStatusConditionFalse(wp.Status.Conditions, v1alpha1.WriteSucceededConditionType) {
 			failedWorkPlacements = append(failedWorkPlacements, wp.GetName())
 		}
 	}
 
+	// The scheduler owns ScheduleSucceeded, so a write failure only sets Ready.
 	if len(failedWorkPlacements) > 0 {
 		readyCond := metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Message: "Failing",
-			Reason:  "WorkplacementsFailing",
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Message:            "Failing",
+			Reason:             "WorkplacementsFailing",
+			ObservedGeneration: work.GetGeneration(),
 		}
-		scheduleCond := metav1.Condition{
-			Type:   v1alpha1.ScheduleSucceededConditionType,
-			Status: metav1.ConditionFalse,
-			Message: fmt.Sprintf(
-				"Workplacements failed to write: [%s]",
-				strings.Join(failedWorkPlacements, ","),
-			),
-			Reason: "WorkplacementsFailing",
-		}
-		if apiMeta.SetStatusCondition(&work.Status.Conditions, scheduleCond) {
-			apiMeta.SetStatusCondition(&work.Status.Conditions, readyCond)
+		if apiMeta.SetStatusCondition(&work.Status.Conditions, readyCond) {
 			r.EventRecorder.Eventf(work, nil, v1.EventTypeWarning, "WorkplacementsFailing", "WorkplacementsFailing", "Workplacements failed to write: [%s]", strings.Join(failedWorkPlacements, ","))
-			return r.Client.Status().Update(ctx, work)
+			return true
+		}
+		return false
+	}
+
+	schedulerHasAlreadySetReady := !apiMeta.IsStatusConditionTrue(work.Status.Conditions, v1alpha1.ScheduleSucceededConditionType)
+	if schedulerHasAlreadySetReady {
+		return restoreSchedulerReadyCondition(work)
+	}
+
+	readyCond := metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionTrue,
+		Reason:             "AllWorkplacementsWritten",
+		Message:            "Ready",
+		ObservedGeneration: work.GetGeneration(),
+	}
+	if !allWorkloadGroupsWrittenAtCurrentGeneration(work, workplacements) {
+		readyCond = metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             "WaitingForWorkplacementsToBeWritten",
+			Message:            "Pending",
+			ObservedGeneration: work.GetGeneration(),
+		}
+	}
+	return apiMeta.SetStatusCondition(&work.Status.Conditions, readyCond)
+}
+
+// restoreSchedulerReadyCondition puts back the scheduler's Ready once no WorkPlacement is failing
+func restoreSchedulerReadyCondition(work *v1alpha1.Work) bool {
+	scheduleSucceeded := apiMeta.FindStatusCondition(work.Status.Conditions, v1alpha1.ScheduleSucceededConditionType)
+	ready := apiMeta.FindStatusCondition(work.Status.Conditions, "Ready")
+	if scheduleSucceeded == nil || scheduleSucceeded.Status != metav1.ConditionFalse ||
+		ready == nil || ready.Reason != "WorkplacementsFailing" {
+		return false
+	}
+	readyCond := unscheduledReadyCondition(work.GetGeneration())
+	if scheduleSucceeded.Reason == scheduleSucceededConditionMismatchReason {
+		readyCond = misplacedReadyCondition(work.GetGeneration())
+	}
+	return apiMeta.SetStatusCondition(&work.Status.Conditions, readyCond)
+}
+
+// setWorkPlacementWriteState skips WorkPlacements being deleted unless their removal awaits delivery, failed or was rejected
+func setWorkPlacementWriteState(work *v1alpha1.Work, workplacements []v1alpha1.WorkPlacement) bool {
+	var live []v1alpha1.WorkPlacement
+	statuses := []v1alpha1.WorkPlacementWriteStatus{}
+	for _, wp := range workplacements {
+		if wp.GetDeletionTimestamp().IsZero() {
+			live = append(live, wp)
+		} else if !removalIsUnresolved(wp) {
+			continue
+		}
+		status := v1alpha1.WorkPlacementWriteStatus{
+			Name:        wp.GetName(),
+			Destination: wp.Spec.TargetDestinationName,
+			DeliveryURL: wp.Status.DeliveryURL,
+		}
+		if write := apiMeta.FindStatusCondition(wp.Status.Conditions, v1alpha1.WriteSucceededConditionType); write != nil {
+			status.Status = string(write.Status)
+			status.Reason = write.Reason
+			status.Message = resourceutil.CutToRunes(write.Message, writeMessageMaxRunes)
+		}
+		statuses = append(statuses, status)
+	}
+	slices.SortFunc(statuses, func(a, b v1alpha1.WorkPlacementWriteStatus) int { return strings.Compare(a.Name, b.Name) })
+
+	listChanged := !slices.Equal(work.Status.WorkPlacementStatuses, statuses)
+	if listChanged {
+		work.Status.WorkPlacementStatuses = statuses
+	}
+	conditionChanged := apiMeta.SetStatusCondition(&work.Status.Conditions, workWriteSucceededCondition(work, live, statuses))
+	return listChanged || conditionChanged
+}
+
+func workWriteSucceededCondition(work *v1alpha1.Work, live []v1alpha1.WorkPlacement, statuses []v1alpha1.WorkPlacementWriteStatus) metav1.Condition {
+	matching := func(match func(v1alpha1.WorkPlacementWriteStatus) bool) []v1alpha1.WorkPlacementWriteStatus {
+		return slices.DeleteFunc(slices.Clone(statuses), func(s v1alpha1.WorkPlacementWriteStatus) bool { return !match(s) })
+	}
+	condition := func(status metav1.ConditionStatus, reason, message string) metav1.Condition {
+		return metav1.Condition{
+			Type:               v1alpha1.WriteSucceededConditionType,
+			Status:             status,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: work.GetGeneration(),
 		}
 	}
 
-	return nil
+	failing := matching(func(s v1alpha1.WorkPlacementWriteStatus) bool {
+		return s.Status == string(metav1.ConditionFalse) && s.Reason != v1alpha1.WorkloadsRejectedReason
+	})
+	rejected := matching(func(s v1alpha1.WorkPlacementWriteStatus) bool { return s.Reason == v1alpha1.WorkloadsRejectedReason })
+	awaiting := matching(func(s v1alpha1.WorkPlacementWriteStatus) bool {
+		return s.Reason == v1alpha1.WorkloadsAwaitingDeliveryReason
+	})
+
+	switch {
+	case len(failing) > 0:
+		return condition(metav1.ConditionFalse, v1alpha1.WorkplacementsFailingReason, writeStateMessage(failing))
+	case len(rejected) > 0:
+		return condition(metav1.ConditionFalse, v1alpha1.WorkplacementsRejectedReason, writeStateMessage(rejected))
+	case len(awaiting) > 0:
+		return condition(metav1.ConditionUnknown, v1alpha1.WorkplacementsAwaitingDeliveryReason, writeStateMessage(awaiting))
+	case allWorkloadGroupsWrittenAtCurrentGeneration(work, live):
+		return condition(metav1.ConditionTrue, v1alpha1.WorkplacementsWrittenReason, "All workloads written")
+	default:
+		return condition(metav1.ConditionUnknown, v1alpha1.WaitingForWorkplacementsToBeReconciledReason, "Waiting for WorkPlacements to be reconciled")
+	}
 }
 
-func (r *WorkReconciler) deleteWork(ctx context.Context, logger logr.Logger, work *v1alpha1.Work) error {
+func removalIsUnresolved(wp v1alpha1.WorkPlacement) bool {
+	write := apiMeta.FindStatusCondition(wp.Status.Conditions, v1alpha1.WriteSucceededConditionType)
+	return write != nil && (write.Reason == v1alpha1.WorkloadsAwaitingDeliveryReason || write.Status == metav1.ConditionFalse)
+}
+
+// deliversThroughRegisteredMode is false for the built-in mode and for WorkPlacements Kratix does not write
+func deliversThroughRegisteredMode(wp v1alpha1.WorkPlacement) bool {
+	if wp.Status.DeliveryMode == nil {
+		return controllerutil.ContainsFinalizer(&wp, repoCleanupWorkPlacementFinalizer)
+	}
+	return *wp.Status.DeliveryMode != ""
+}
+
+func writeStateMessage(statuses []v1alpha1.WorkPlacementWriteStatus) string {
+	parts := make([]string, 0, len(statuses))
+	for _, s := range statuses {
+		parts = append(parts, s.Destination+": "+s.Message)
+	}
+	return resourceutil.CutToRunes(strings.Join(parts, "; "), workWriteSucceededMessageMaxRunes)
+}
+
+func allWorkloadGroupsWrittenAtCurrentGeneration(work *v1alpha1.Work, workplacements []v1alpha1.WorkPlacement) bool {
+	for _, workloadGroup := range work.Spec.WorkloadGroups {
+		workloadGroupHasWorkPlacement := false
+		for _, wp := range workplacements {
+			if wp.Spec.ID != workloadGroup.ID {
+				continue
+			}
+			workloadGroupHasWorkPlacement = true
+			if !wp.IsWrittenAtCurrentGeneration(work.GetGeneration()) {
+				return false
+			}
+		}
+		if !workloadGroupHasWorkPlacement {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteWork reports whether the Work must wait for a WorkPlacement still removing its workloads
+func (r *WorkReconciler) deleteWork(ctx context.Context, logger logr.Logger, work *v1alpha1.Work) (bool, error) {
 	workplacementGVK := schema.GroupVersionKind{
 		Group:   v1alpha1.GroupVersion.Group,
 		Version: v1alpha1.GroupVersion.Version,
@@ -214,7 +432,7 @@ func (r *WorkReconciler) deleteWork(ctx context.Context, logger logr.Logger, wor
 	selector := labels.SelectorFromSet(map[string]string{workLabelKey: work.Name})
 	if err := r.Client.List(ctx, wpList, &client.ListOptions{LabelSelector: selector}); err != nil {
 		r.EventRecorder.Eventf(work, nil, v1.EventTypeWarning, "FailedDelete", "FailedDelete", "failed to list associated workplacements: %s", err.Error())
-		return err
+		return false, err
 	}
 
 	parentAnnotations := work.GetAnnotations()
@@ -234,18 +452,32 @@ func (r *WorkReconciler) deleteWork(ctx context.Context, logger logr.Logger, wor
 	}
 
 	if len(deleteErrors) > 0 {
-		return fmt.Errorf("failed to delete workplacements: %s", strings.Join(deleteErrors, ","))
+		return false, fmt.Errorf("failed to delete workplacements: %s", strings.Join(deleteErrors, ","))
+	}
+
+	remaining, err := r.listWorkPlacements(ctx, r.APIReader, logger, work)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(remaining, deliversThroughRegisteredMode) {
+		logging.Debug(logger, "waiting for workplacements to remove their workloads")
+		if setWorkPlacementWriteState(work, remaining) {
+			if err := r.Client.Status().Update(ctx, work); err != nil && !apierrors.IsConflict(err) {
+				return true, err
+			}
+		}
+		return true, nil
 	}
 
 	if controllerutil.RemoveFinalizer(work, workCleanUpFinalizer) {
 		if err := r.Client.Update(ctx, work); err != nil {
 			logging.Debug(logger, "Failed to remove finalizer, requeuing...", "error", err)
-			return err
+			return false, err
 		}
 	}
 
 	logging.Debug(logger, "workplacements deleted")
-	return nil
+	return false, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -348,12 +580,14 @@ func workPlacementStatusUpdatePredicate() predicate.Funcs {
 }
 
 type workPlacementConditionSnapshot struct {
-	readyStatus    metav1.ConditionStatus
-	readyReason    string
-	writeStatus    metav1.ConditionStatus
-	writeReason    string
-	scheduleStatus metav1.ConditionStatus
-	scheduleReason string
+	readyStatus             metav1.ConditionStatus
+	readyReason             string
+	writeStatus             metav1.ConditionStatus
+	writeReason             string
+	writeObservedGeneration int64
+	scheduleStatus          metav1.ConditionStatus
+	scheduleReason          string
+	deliveryURL             string
 }
 
 func summarizeWorkPlacementConditions(wp *v1alpha1.WorkPlacement) workPlacementConditionSnapshot {
@@ -361,13 +595,21 @@ func summarizeWorkPlacementConditions(wp *v1alpha1.WorkPlacement) workPlacementC
 	write := apiMeta.FindStatusCondition(wp.Status.Conditions, v1alpha1.WriteSucceededConditionType)
 	schedule := apiMeta.FindStatusCondition(wp.Status.Conditions, v1alpha1.ScheduleSucceededConditionType)
 
+	// A write of a new generation must wake the Work, even if the status looks the same.
+	var writeObservedGeneration int64
+	if write != nil {
+		writeObservedGeneration = write.ObservedGeneration
+	}
+
 	return workPlacementConditionSnapshot{
-		readyStatus:    conditionStatus(ready),
-		readyReason:    conditionSummary(ready),
-		writeStatus:    conditionStatus(write),
-		writeReason:    conditionSummary(write),
-		scheduleStatus: conditionStatus(schedule),
-		scheduleReason: conditionSummary(schedule),
+		readyStatus:             conditionStatus(ready),
+		readyReason:             conditionSummary(ready),
+		writeStatus:             conditionStatus(write),
+		writeReason:             conditionSummary(write),
+		writeObservedGeneration: writeObservedGeneration,
+		scheduleStatus:          conditionStatus(schedule),
+		scheduleReason:          conditionSummary(schedule),
+		deliveryURL:             wp.Status.DeliveryURL,
 	}
 }
 

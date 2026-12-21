@@ -2,10 +2,10 @@ package workflow
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/client-go/tools/events"
@@ -18,33 +18,51 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type Opts struct {
-	ctx          context.Context
-	client       client.Client
-	logger       logr.Logger
-	parentObject *unstructured.Unstructured
-	//TODO make this field private too? or everything public and no constructor func
+	ctx                context.Context
+	client             client.Client
+	logger             logr.Logger
+	parentObject       *unstructured.Unstructured
 	Resources          []v1alpha1.PipelineJobResources
 	workflowType       string
 	numberOfJobsToKeep int
 	eventRecorder      events.EventRecorder
 	namespace          string
+	apiReader          client.Reader
 
-	// Set by other controllers that use the Workflow engine
-	SkipConditions bool
+	// WorkflowKey isolates status for controllers that embed the workflow engine.
+	WorkflowKey string
 }
 
 func (o *Opts) SetParentObject(parentObj *unstructured.Unstructured) {
 	o.parentObject = parentObj
 }
 
-var minimumPeriodBetweenCreatingPipelineResources = 1100 * time.Millisecond
+// ParentObject returns the object the workflow reconciles. Status writes made
+// by the workflow are applied to it in place.
+func (o *Opts) ParentObject() *unstructured.Unstructured {
+	return o.parentObject
+}
+
+// Namespace returns the namespace the workflow looks for its Jobs and Works in.
+func (o *Opts) Namespace() string {
+	return o.namespace
+}
+
+// SetAPIReader sets a reader that bypasses the cache. It is used to read a Job
+// that status says is running but the cache has not seen yet.
+func (o *Opts) SetAPIReader(reader client.Reader) {
+	o.apiReader = reader
+}
+
 var ErrDeletePipelineFailed = fmt.Errorf("delete Pipeline Failed")
 
 func NewOpts(ctx context.Context, client client.Client, eventRecorder events.EventRecorder, logger logr.Logger, parentObj *unstructured.Unstructured, resources []v1alpha1.PipelineJobResources, workflowType string, numberOfJobsToKeep int, namespace string) Opts {
@@ -61,387 +79,388 @@ func NewOpts(ctx context.Context, client client.Client, eventRecorder events.Eve
 	}
 }
 
-// ReconcileDelete deletes Workflows.
-// The returned bool is passiveRequeue:
-// true means reconcile should happen again, passively, when watched external
-// resources are updated (for example a workflow Job changing state), rather
-// than by issuing an explicit direct requeue from this function.
-func ReconcileDelete(opts Opts) (bool, error) {
-	logging.Debug(opts.logger, "reconciling delete pipeline")
-
-	if len(opts.Resources) == 0 {
-		return false, nil
+func (o *Opts) workflowKey() string {
+	if o.WorkflowKey != "" {
+		return o.WorkflowKey
 	}
+	return string(o.Resources[0].WorkflowAction)
+}
 
+func (o *Opts) coreConfigure() bool {
+	return o.workflowKey() == "configure" && o.coreWorkflowType()
+}
+
+func (o *Opts) coreDelete() bool {
+	return o.workflowKey() == "delete" && o.coreWorkflowType()
+}
+
+func (o *Opts) coreWorkflowType() bool {
+	return o.workflowType == "promise" || o.workflowType == "resource"
+}
+
+// ReconcileDelete returns true while the delete pipeline needs further reconciliation.
+func ReconcileDelete(opts Opts) (bool, error) {
+	if len(opts.Resources) == 0 {
+		// A running configure Job would write a Work that nothing ever deletes.
+		return AnyJobRunning(opts)
+	}
 	if len(opts.Resources) > 1 {
 		logging.Warn(opts.logger, "multiple delete pipelines found; only the first will be used")
+		opts.Resources = opts.Resources[:1]
 	}
-
-	pipeline := opts.Resources[0]
-	isManualReconciliation := isManualReconciliation(opts.parentObject.GetLabels())
-	mostRecentJob, err := getMostRecentDeletePipelineJob(opts, opts.namespace, pipeline)
-	if err != nil {
-		return false, err
-	}
-
-	if isManualReconciliation {
-		logging.Info(opts.logger, "manual reconciliation detected for delete pipeline", "pipeline", pipeline.Name)
-	}
-
-	if isRunning(mostRecentJob) {
-		if isManualReconciliation {
-			logging.Info(opts.logger, "suspending job for manual reconciliation", "job", mostRecentJob.Name, "pipeline", pipeline.Name)
-			if err = suspendJob(opts.ctx, opts.client, mostRecentJob); err != nil {
-				logging.Error(opts.logger, err, "failed to suspend job", "job", mostRecentJob.GetName())
-			}
-			opts.eventRecorder.Eventf(opts.parentObject, nil, "Normal", "PipelineSuspended", "PipelineSuspended", "Delete Pipeline suspended: %s", opts.Resources[0].Name)
-			return true, err
-		}
-
-		logging.Debug(opts.logger, "job already inflight for pipeline; waiting for completion", "job", mostRecentJob.Name, "pipeline", pipeline.Name)
-		return true, nil
-	}
-
-	if mostRecentJob == nil || isManualReconciliation {
-		configureLabels := labelsForJobs(opts)
-		configureLabels[v1alpha1.WorkflowActionLabel] = string(v1alpha1.WorkflowActionConfigure)
-		configureJobs, listErr := getJobsWithLabels(opts, configureLabels, opts.namespace)
-		if listErr != nil {
-			return false, listErr
-		}
-		for i := range configureJobs {
-			if isRunning(&configureJobs[i]) {
-				logging.Info(opts.logger, "configure pipeline still running; "+
-					"waiting for completion before starting delete pipeline",
-					"runningJob", configureJobs[i].Name)
-				return true, nil
-			}
-		}
-		return createDeletePipeline(opts, pipeline, true)
-	}
-
-	logging.Debug(opts.logger, "checking status of delete pipeline")
-	if mostRecentJob.Status.Succeeded > 0 {
-		if opts.parentObject.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true" {
-			logging.Info(opts.logger, "delete pipeline completed but workflow is suspended; waiting")
-			return true, nil
-		}
-		suspendedIdx, err := resourceutil.GetSuspendedPipelineIndex(opts.parentObject)
-		if err != nil {
-			return false, err
-		}
-		if suspendedIdx >= 0 {
-			// Resuming after a retry interval elapsed, not a genuine restart:
-			// preserve the pipeline's existing status (attempts, nextRetryAt),
-			// mirroring how configure's resumeFromSuspended path never resets.
-			return createDeletePipeline(opts, pipeline, false)
-		}
-		logging.Info(opts.logger, "delete pipeline completed")
-		return false, nil
-	}
-	if mostRecentJob.Status.Failed > 0 {
-		return false, ErrDeletePipelineFailed
-	}
-
-	logging.Debug(opts.logger, "delete pipeline still running", "status", mostRecentJob.Status)
-	return true, nil
+	return reconcileWorkflow(opts)
 }
 
-func createDeletePipeline(opts Opts, pipeline v1alpha1.PipelineJobResources, resetStatus bool) (passiveRequeue bool, err error) {
-	logging.Debug(opts.logger, "creating delete pipeline; execution will commence")
-	if isManualReconciliation(opts.parentObject.GetLabels()) {
-		if err := removeManualReconciliationLabel(opts); err != nil {
-			return false, err
-		}
-	}
-	if resetStatus {
-		if err = resourceutil.ResetPipelineStatusToPending(opts.parentObject, opts.Resources); err != nil {
-			return false, err
-		}
-	}
-	if err = resourceutil.MarkCurrentPipelineAsRunning(opts.parentObject, opts.logger, pipeline.Job); err != nil {
-		return false, err
-	}
-	if err = opts.client.Status().Update(opts.ctx, opts.parentObject); err != nil {
-		return false, err
-	}
-	//TODO retrieve error information from applyResources to return to the caller
-	applyResources(opts, append(pipeline.GetObjects(), pipeline.Job)...)
-	opts.eventRecorder.Eventf(opts.parentObject, nil, "Normal", "PipelineStarted", "PipelineStarted", "Delete Pipeline started: %s", opts.Resources[0].Name)
-	return true, nil
-}
-
-// workflowState holds the resolved state for a configure reconciliation.
-type workflowState struct {
-	mostRecentJob        *batchv1.Job
-	pipelineIndex        int   // index of the pipeline to act on (capped to len-1)
-	completedCount       int64 // number of pipelines completed, for status sync
-	manualReconcile      bool
-	restartFromStart     bool
-	resumeFromSuspended  bool
-	suspendedPipelineIdx int
-	desiredFailedCount   *int64
-	desiredPipelinePhase string
-	desiredPipelineJob   *batchv1.Job
-}
-
-// ReconcileConfigure reconciles configure workflows.
-// The returned bool is passiveRequeue:
-// true means reconcile should happen again, passively, when watched external
-// resources are updated (for example workflow Jobs or the parent object status),
-// rather than by issuing an explicit direct requeue from this function.
-func ReconcileConfigure(opts Opts) (passiveRequeue bool, err error) {
+// ReconcileConfigure returns true while the configure workflow needs further reconciliation.
+func ReconcileConfigure(opts Opts) (bool, error) {
 	if len(opts.Resources) == 0 {
-		logging.Debug(opts.logger, "no pipeline resources to reconcile")
 		return false, nil
 	}
+	return reconcileWorkflow(opts)
+}
 
-	state, err := determineWorkflowState(opts)
+// Progress is everything read from the cluster before deciding what to do
+// next. It holds plain values only, so DecideNextAction needs no client.
+type Progress struct {
+	Pipelines []v1alpha1.WorkflowPipelineStatus
+	// MalformedStatus is true when a status entry could not be read, which means
+	// status cannot be trusted and the workflow has to start again.
+	MalformedStatus bool
+	// Jobs are all Jobs for the parent object. They span every pipeline, both
+	// workflow actions, and earlier runs.
+	Jobs            []batchv1.Job
+	ManualReconcile bool
+	RunFromStart    bool
+	Paused          bool
+	PipelineWorks   map[string]*v1alpha1.Work
+}
+
+type NextAction string
+
+const (
+	WaitForRunningJob   NextAction = "waitForRunningJob"
+	StayPaused          NextAction = "stayPaused"
+	FinishWorkflow      NextAction = "finishWorkflow"
+	FailCurrentPipeline NextAction = "failCurrentPipeline"
+	RecordJobOutcome    NextAction = "recordJobOutcome"
+	StartPipeline       NextAction = "startPipeline"
+
+	WaitForPreviousPipelineOutput NextAction = "waitForPreviousPipelineOutput"
+)
+
+// Decision is the one thing reconcileWorkflow should do this pass. Only the
+// fields named against each action are set; the rest stay nil or false.
+type Decision struct {
+	Action NextAction
+	// Pipeline is set for FailCurrentPipeline, RecordJobOutcome and StartPipeline.
+	Pipeline *v1alpha1.PipelineJobResources
+	// JobToRecord is set for RecordJobOutcome only. It has always finished, but it
+	// may have either succeeded or failed; the outcome is read off it later.
+	JobToRecord *batchv1.Job
+	// Restart is set for StartPipeline only, when every pipeline starts again.
+	Restart bool
+	// PreviousPipelineName and PreviousPipelineWork are set for WaitForPreviousPipelineOutput only.
+	PreviousPipelineName string
+	PreviousPipelineWork *v1alpha1.Work
+}
+
+func reconcileWorkflow(opts Opts) (bool, error) {
+	if migrated, err := MigrateStatus(opts); migrated || err != nil {
+		return migrated, err
+	}
+	progress, err := readWorkflowProgress(opts)
 	if err != nil {
 		return false, err
 	}
 
-	// TODO: do we need this check?
-	if state.pipelineIndex < 0 {
-		logging.Debug(opts.logger, "no pipeline to reconcile", "index", state.pipelineIndex)
-		return false, nil
-	}
-
-	if !opts.SkipConditions {
-		if requeue, err := reconcileWorkflowStatus(opts, state); err != nil {
-			return requeue, err
-		} else if requeue && !state.restartFromStart && !state.manualReconcile {
-			return requeue, err
-		}
-	}
-
-	pipeline := opts.Resources[state.pipelineIndex]
-	opts.logger = opts.logger.WithName(pipeline.Name).WithValues("isManualReconciliation", state.manualReconcile)
-
-	return executeReconcileAction(opts, state, pipeline)
-}
-
-func determineWorkflowState(opts Opts) (*workflowState, error) {
-	allJobs, err := getJobsWithLabels(opts, labelsForJobs(opts), opts.namespace)
-	if err != nil {
-		logging.Error(opts.logger, err, "failed to list jobs")
-		return nil, err
-	}
-	allLegacyJobs, err := getJobsWithLabels(opts, legacyLabelsForJobs(opts), opts.namespace)
-	if err != nil {
-		logging.Error(opts.logger, err, "failed to list jobs")
-		return nil, err
-	}
-	allJobs = append(allJobs, allLegacyJobs...)
-
-	state := &workflowState{
-		manualReconcile:      isManualReconciliation(opts.parentObject.GetLabels()),
-		suspendedPipelineIdx: -1,
-	}
-	state.restartFromStart = isWorkflowRestart(opts.parentObject.GetLabels())
-
-	state.suspendedPipelineIdx, err = resourceutil.GetSuspendedPipelineIndex(opts.parentObject)
-	if err != nil {
-		return nil, err
-	}
-	isWorkflowSuspended := opts.parentObject.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true"
-	state.resumeFromSuspended = !isWorkflowSuspended && !state.restartFromStart && state.suspendedPipelineIdx >= 0
-
-	if len(allJobs) == 0 {
-		if state.resumeFromSuspended {
-			state.pipelineIndex = state.suspendedPipelineIdx
-			state.completedCount = int64(state.suspendedPipelineIdx)
-		} else {
-			state.pipelineIndex = 0
-			state.completedCount = 0
-		}
-		return state, nil
-	}
-
-	resourceutil.SortJobsByCreationDateTime(allJobs, false)
-	state.mostRecentJob = &allJobs[0]
-	logging.Debug(opts.logger, "found existing jobs; most recent job is",
-		"name", state.mostRecentJob.GetName(),
-		"labels", state.mostRecentJob.Labels,
-		"createdTimestamp", state.mostRecentJob.GetCreationTimestamp().Time,
-		"status", overAllJobStatus(state.mostRecentJob))
-
-	if state.restartFromStart {
-		state.pipelineIndex = 0
-		state.completedCount = 0
-		return state, nil
-	}
-
-	pipelineIndex, jobIsForPipeline := jobToPipelineIndex(opts, state.mostRecentJob)
-
-	state.completedCount = int64(pipelineIndex)
-
-	if state.resumeFromSuspended {
-		state.pipelineIndex = state.suspendedPipelineIdx
-		state.completedCount = int64(state.suspendedPipelineIdx)
-		return state, nil
-	}
-
-	if jobIsForPipeline && isCompleted(state.mostRecentJob) {
-		state.completedCount++
-		if pipelineIndex < len(opts.Resources)-1 {
-			pipelineIndex++
-		}
-	}
-
-	state.pipelineIndex = pipelineIndex
-	return state, nil
-
-}
-
-func reconcileWorkflowStatus(opts Opts, state *workflowState) (passiveRequeue bool, err error) {
-	//these are set to -1 if unset in the status
-	currentSucceededCount := resourceutil.GetWorkflowsCounterStatus(opts.parentObject, "workflowsSucceeded")
-	currentFailedCount := resourceutil.GetWorkflowsCounterStatus(opts.parentObject, "workflowsFailed")
-
-	if currentFailedCount == -1 && state.desiredFailedCount == nil {
-		// this means the failed count has never been set, so we should initialise it to 0 to avoid drift
-		state.desiredFailedCount = new(int64)
-		*state.desiredFailedCount = 0
-	}
-
-	succeededCountDrifted := currentSucceededCount != state.completedCount
-	shouldResetForManualRetry := (state.manualReconcile || state.restartFromStart) &&
-		(currentFailedCount != 0 || currentSucceededCount != 0)
-	failedCountDrifted := state.desiredFailedCount != nil && currentFailedCount != *state.desiredFailedCount
-	pipelinePhaseDrifted := state.desiredPipelineJob != nil && state.desiredPipelinePhase != ""
-
-	if !succeededCountDrifted && !shouldResetForManualRetry && !failedCountDrifted && !pipelinePhaseDrifted {
-		return false, nil
-	}
-
-	if succeededCountDrifted {
-		resourceutil.SetStatus(opts.parentObject, opts.logger, "workflowsSucceeded", state.completedCount)
-		if state.completedCount > 0 {
-			if err = resourceutil.MarkCurrentPipelineAsSucceeded(opts.parentObject, opts.logger, state.mostRecentJob); err != nil {
-				logging.Error(opts.logger, err, "failed to mark current pipeline as succeeded")
-				return false, err
+	decision := DecideNextAction(opts, progress)
+	switch decision.Action {
+	case WaitForRunningJob, StayPaused:
+		return true, nil
+	case FinishWorkflow:
+		if opts.Resources[0].WorkflowAction == v1alpha1.WorkflowActionDelete {
+			if opts.coreDelete() && resourceutil.MarkDeleteWorkflowAsCompleted(opts.parentObject) {
+				if err := opts.client.Status().Update(opts.ctx, opts.parentObject); err != nil {
+					return false, err
+				}
 			}
+			return false, cleanupJobs(opts)
 		}
-	}
-
-	if shouldResetForManualRetry || (succeededCountDrifted && state.completedCount == 0) {
-		resourceutil.SetStatus(opts.parentObject, opts.logger, "workflowsFailed", int64(0))
-		if err = resourceutil.ResetPipelineStatusToPending(opts.parentObject, opts.Resources); err != nil {
-			return false, err
+		return false, cleanup(opts)
+	case FailCurrentPipeline:
+		if decision.Pipeline.WorkflowAction == v1alpha1.WorkflowActionDelete {
+			return false, ErrDeletePipelineFailed
 		}
-	}
-
-	if failedCountDrifted {
-		resourceutil.SetStatus(opts.parentObject, opts.logger, "workflowsFailed", *state.desiredFailedCount)
-	}
-
-	if pipelinePhaseDrifted {
-		if err = resourceutil.MarkCurrentPipelineAs(state.desiredPipelinePhase, opts.parentObject, opts.logger, state.desiredPipelineJob); err != nil {
-			logging.Error(opts.logger, err, "failed to mark current pipeline as "+state.desiredPipelinePhase)
-			return false, err
-		}
-	}
-
-	if err = opts.client.Status().Update(opts.ctx, opts.parentObject); err != nil {
-		logging.Error(opts.logger, err, "failed to update parent object status")
-		return false, err
-	}
-	return true, nil
-}
-
-func executeReconcileAction(opts Opts, state *workflowState, pipeline v1alpha1.PipelineJobResources) (passiveRequeue bool, err error) {
-	if jobIsForPipeline(pipeline, state.mostRecentJob) {
-		return handleCurrentPipelineJob(opts, state, pipeline)
-	}
-
-	if isRunning(state.mostRecentJob) {
-		if state.manualReconcile {
-			logging.Info(opts.logger, "suspending job for manual reconciliation", "jobName", state.mostRecentJob.Name)
-			if err = suspendJob(opts.ctx, opts.client, state.mostRecentJob); err != nil {
-				logging.Error(opts.logger, err, "failed to suspend job", "jobName", state.mostRecentJob.GetName())
-			}
+		if err := markGenerationOfFailedPipelineAsObserved(opts); err != nil {
 			return true, err
 		}
-		logging.Info(opts.logger, "job already inflight for another workflow; waiting for completion", "job", state.mostRecentJob.Name)
-		return true, nil
+		return true, cleanupJobs(opts)
+	case RecordJobOutcome:
+		return recordPipelineJobOutcome(opts, decision)
+	case StartPipeline:
+		return createPipeline(opts, decision)
+	case WaitForPreviousPipelineOutput:
+		return true, waitForPreviousPipelineOutput(opts, decision)
 	}
-
-	return createConfigurePipeline(opts, state, pipeline)
+	return false, fmt.Errorf("unhandled workflow decision %q", decision.Action)
 }
 
-func handleCurrentPipelineJob(opts Opts, state *workflowState, pipeline v1alpha1.PipelineJobResources) (passiveRequeue bool, err error) {
-	logging.Debug(opts.logger, "job is for pipeline", "job", state.mostRecentJob.Name, "pipeline", pipeline.Name)
-
-	if isRunning(state.mostRecentJob) {
-		if state.manualReconcile {
-			logging.Info(opts.logger, "suspending job for manual reconciliation", "job", state.mostRecentJob.Name, "pipeline", pipeline.Name)
-			if err = suspendJob(opts.ctx, opts.client, state.mostRecentJob); err != nil {
-				logging.Error(opts.logger, err, "failed to suspend job", "job", state.mostRecentJob.GetName())
-			}
-			return true, err
-		}
-		logging.Debug(opts.logger, "job already inflight for pipeline; waiting for completion", "job", state.mostRecentJob.Name, "pipeline", pipeline.Name)
-		return true, nil
+// readWorkflowProgress does all of the reading. It makes no decisions.
+func readWorkflowProgress(opts Opts) (Progress, error) {
+	entries, _, err := unstructured.NestedSlice(opts.parentObject.Object,
+		"status", "kratix", "workflows", opts.workflowKey(), "pipelines")
+	if err != nil {
+		return Progress{}, err
 	}
 
-	if state.manualReconcile {
-		logging.Info(opts.logger, "pipeline running due to manual reconciliation", "pipeline", pipeline.Name, "parentLabels", opts.parentObject.GetLabels())
-		return createConfigurePipeline(opts, state, pipeline)
+	parentLabels := opts.parentObject.GetLabels()
+	progress := Progress{
+		Pipelines:       make([]v1alpha1.WorkflowPipelineStatus, 0, len(entries)),
+		ManualReconcile: isManualReconciliation(parentLabels),
+		RunFromStart:    isWorkflowRestart(parentLabels),
+		Paused:          hasWorkflowSuspendedLabel(opts.parentObject),
 	}
-
-	if state.restartFromStart {
-		logging.Info(opts.logger, "pipeline running due to workflow restart label set to true", "pipeline", pipeline.Name, "parentLabels", opts.parentObject.GetLabels())
-		return createConfigurePipeline(opts, state, pipeline)
-	}
-
-	if state.resumeFromSuspended {
-		logging.Info(opts.logger, fmt.Sprintf("rerunning suspended pipeline after %q is removed",
-			v1alpha1.WorkflowSuspendedLabel), "pipeline", pipeline.Name)
-		requeue, err := createConfigurePipeline(opts, state, pipeline)
+	for _, entry := range entries {
+		pipeline, err := pipelineStatusFromUnstructured(entry)
 		if err != nil {
-			return false, err
+			logging.Warn(opts.logger, "could not read workflow pipeline status; the workflow will start again", "error", err)
+			progress.MalformedStatus = true
+			continue
 		}
-		// we need to call clean up here because suspended workflows never reach the end of reconcileConfigure()
-		return requeue, cleanup(opts, opts.namespace)
+		progress.Pipelines = append(progress.Pipelines, pipeline)
 	}
 
-	if isFailed(state.mostRecentJob) {
-		logging.Debug(opts.logger, "job failed", "job", state.mostRecentJob.Name, "pipeline", pipeline.Name)
-		return setFailedConditionAndEvents(opts, state, pipeline)
+	if progress.Jobs, err = getWorkflowJobs(opts); err != nil {
+		return Progress{}, err
 	}
 
-	return false, cleanup(opts, opts.namespace)
-}
-
-func setFailedConditionAndEvents(opts Opts, state *workflowState, pipeline v1alpha1.PipelineJobResources) (bool, error) {
-	if !opts.SkipConditions {
-		resourceutil.MarkConfigureWorkflowAsFailed(opts.logger, opts.parentObject, pipeline.Name)
-		resourceutil.MarkReconciledFailing(opts.parentObject, resourceutil.ConfigureWorkflowCompletedFailedReason)
-
-		failedCount := int64(1)
-		state.desiredFailedCount = &failedCount
-		state.desiredPipelinePhase = v1alpha1.WorkflowPhaseFailed
-		state.desiredPipelineJob = state.mostRecentJob
-
-		if _, err := reconcileWorkflowStatus(opts, state); err != nil {
-			return false, err
+	if opts.coreConfigure() {
+		if progress.PipelineWorks, err = readPipelineWorks(opts); err != nil {
+			return Progress{}, err
 		}
 	}
-	opts.eventRecorder.Eventf(opts.parentObject, nil, v1.EventTypeWarning, resourceutil.ConfigureWorkflowCompletedFailedReason, resourceutil.ConfigureWorkflowCompletedFailedReason, "A %s/configure Pipeline has failed: %s", opts.workflowType, pipeline.Name)
-	logging.Warn(opts.logger, "pipeline job failed; exiting workflow", "failedJob", state.mostRecentJob.Name, "pipeline", pipeline.Name)
-	return true, nil
+	return progress, nil
 }
 
-func suspendJob(ctx context.Context, c client.Client, job *batchv1.Job) error {
-	trueBool := true
-	patch := client.MergeFrom(job.DeepCopy())
-	job.Spec.Suspend = &trueBool
-	return c.Patch(ctx, job, patch)
+func readPipelineWorks(opts Opts) (map[string]*v1alpha1.Work, error) {
+	works, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject, opts.namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	pipelineWorks := map[string]*v1alpha1.Work{}
+	for i := range works {
+		if works[i].GetLabels()[v1alpha1.DryRunLabel] == "true" {
+			continue
+		}
+		pipelineName := works[i].GetLabels()[v1alpha1.PipelineNameLabel]
+		pipelineWorks[pipelineName] = &works[i]
+	}
+	return pipelineWorks, nil
 }
 
-func getLabelsForPipelineJob(pipeline v1alpha1.PipelineJobResources) map[string]string {
-	return pipeline.Job.DeepCopy().GetLabels()
+// pipelineStatusFromUnstructured converts one raw status entry into the type the CRD
+// already defines, so the field names are spelled out in exactly one place.
+func pipelineStatusFromUnstructured(entry any) (v1alpha1.WorkflowPipelineStatus, error) {
+	fields, ok := entry.(map[string]any)
+	if !ok {
+		return v1alpha1.WorkflowPipelineStatus{}, fmt.Errorf("workflow pipeline status was %T, not an object", entry)
+	}
+	var pipeline v1alpha1.WorkflowPipelineStatus
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(fields, &pipeline); err != nil {
+		return v1alpha1.WorkflowPipelineStatus{}, err
+	}
+	return pipeline, nil
+}
+
+// DecideNextAction picks the single next action from what was read. It is pure, so
+// the whole state machine can be read, and tested, in one place.
+func DecideNextAction(opts Opts, progress Progress) Decision {
+	// Never start anything while a Job is still going. That Job may belong to a
+	// different pipeline, a different workflow action, or an earlier run.
+	if firstUnfinishedJob(progress.Jobs) != nil {
+		return Decision{Action: WaitForRunningJob}
+	}
+
+	if progress.ManualReconcile || progress.RunFromStart ||
+		pipelinesHaveChangedSinceStatusWasWritten(progress, opts.Resources) {
+		return Decision{Action: StartPipeline, Pipeline: &opts.Resources[0], Restart: true}
+	}
+
+	index, found := firstUnfinishedPipeline(progress.Pipelines)
+	if !found {
+		return Decision{Action: FinishWorkflow}
+	}
+	if progress.Paused {
+		return Decision{Action: StayPaused}
+	}
+
+	pipeline := &opts.Resources[index]
+	status := progress.Pipelines[index]
+
+	// The failure is read from status, not from the Job, because it was already
+	// recorded on an earlier pass. That Job may since have been pruned, and asking
+	// a Job that is no longer there would lose the failure and start the pipeline
+	// again. Reading status keeps the pipeline failed until someone changes the
+	// spec or asks for a reconciliation.
+	if status.Phase == v1alpha1.WorkflowPhaseFailed {
+		return Decision{Action: FailCurrentPipeline, Pipeline: pipeline}
+	}
+	if status.Phase == v1alpha1.WorkflowPhaseRunning {
+		if job := findJobByName(progress.Jobs, status.Job); job != nil {
+			return Decision{Action: RecordJobOutcome, Pipeline: pipeline, JobToRecord: job}
+		}
+	}
+
+	if index == 0 {
+		return Decision{Action: StartPipeline, Pipeline: pipeline}
+	}
+
+	previousPipelineName := opts.Resources[index-1].Name
+	previousPipelineWork := progress.PipelineWorks[previousPipelineName]
+	previousPipelineLeftNoOutput := previousPipelineWork == nil
+	if previousPipelineLeftNoOutput || previousPipelineWork.IsReadyAtCurrentGeneration() {
+		return Decision{Action: StartPipeline, Pipeline: pipeline}
+	}
+	return Decision{
+		Action:               WaitForPreviousPipelineOutput,
+		Pipeline:             pipeline,
+		PreviousPipelineName: previousPipelineName,
+		PreviousPipelineWork: previousPipelineWork,
+	}
+}
+
+// pipelinesHaveChangedSinceStatusWasWritten reports that the pipelines we were given
+// no longer match what status describes: one was added, removed or renamed, or the
+// spec changed so a pipeline that has already started now carries a stale hash. A
+// pipeline that has not started yet is allowed a stale hash, because it picks up the
+// new one when it runs.
+func pipelinesHaveChangedSinceStatusWasWritten(progress Progress, resources []v1alpha1.PipelineJobResources) bool {
+	if progress.MalformedStatus || len(progress.Pipelines) != len(resources) {
+		return true
+	}
+	for i, resource := range resources {
+		pipeline := progress.Pipelines[i]
+		if pipeline.Name != resource.Name {
+			return true
+		}
+		if pipeline.Phase != v1alpha1.WorkflowPhasePending &&
+			pipeline.Hash != resource.Job.Labels[v1alpha1.KratixResourceHashLabel] {
+			return true
+		}
+	}
+	return false
+}
+
+func firstUnfinishedPipeline(pipelines []v1alpha1.WorkflowPipelineStatus) (int, bool) {
+	for i, pipeline := range pipelines {
+		if pipeline.Phase != v1alpha1.WorkflowPhaseSucceeded {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func firstUnfinishedJob(jobs []batchv1.Job) *batchv1.Job {
+	for i := range jobs {
+		if isRunning(&jobs[i]) {
+			return &jobs[i]
+		}
+	}
+	return nil
+}
+
+// AnyJobRunning reports whether any Job of this workflow is still running.
+func AnyJobRunning(opts Opts) (bool, error) {
+	jobs, err := getWorkflowJobs(opts)
+	if err != nil {
+		return false, err
+	}
+	return firstUnfinishedJob(jobs) != nil, nil
+}
+
+func findJobByName(jobs []batchv1.Job, name string) *batchv1.Job {
+	if name == "" {
+		return nil
+	}
+	for i := range jobs {
+		if jobs[i].Name == name {
+			return &jobs[i]
+		}
+	}
+	return nil
+}
+
+func recordPipelineJobOutcome(opts Opts, decision Decision) (bool, error) {
+	pipeline := *decision.Pipeline
+	patch := client.MergeFromWithOptions(opts.parentObject.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	phase := v1alpha1.WorkflowPhaseSucceeded
+	if isFailed(decision.JobToRecord) {
+		phase = v1alpha1.WorkflowPhaseFailed
+		if opts.coreConfigure() {
+			resourceutil.MarkConfigureWorkflowAsFailed(opts.logger, opts.parentObject, pipeline.Name)
+			resourceutil.MarkReconciledFailing(opts.parentObject, resourceutil.ConfigureWorkflowCompletedFailedReason)
+		}
+		opts.eventRecorder.Eventf(opts.parentObject, nil, v1.EventTypeWarning, resourceutil.ConfigureWorkflowCompletedFailedReason, resourceutil.ConfigureWorkflowCompletedFailedReason,
+			"A %s/%s Pipeline has failed: %s", opts.workflowType, pipeline.WorkflowAction, pipeline.Name)
+	}
+	if err := resourceutil.MarkCurrentPipelineAs(phase, opts.parentObject, opts.logger, decision.JobToRecord, opts.workflowKey()); err != nil {
+		return false, err
+	}
+	if opts.coreDelete() && phase == v1alpha1.WorkflowPhaseSucceeded {
+		resourceutil.MarkDeleteWorkflowAsCompleted(opts.parentObject)
+	}
+	if err := opts.client.Status().Patch(opts.ctx, opts.parentObject, patch); err != nil {
+		return false, err
+	}
+	if pipeline.WorkflowAction == v1alpha1.WorkflowActionDelete {
+		if phase == v1alpha1.WorkflowPhaseFailed {
+			return false, ErrDeletePipelineFailed
+		}
+		return false, cleanupJobs(opts)
+	}
+	return true, cleanupJobs(opts)
+}
+
+func waitForPreviousPipelineOutput(opts Opts, decision Decision) error {
+	workName := decision.PreviousPipelineWork.GetName()
+	logging.Info(opts.logger, "waiting for the previous pipeline's output to be written before starting the next pipeline",
+		"previousPipeline", decision.PreviousPipelineName, "nextPipeline", decision.Pipeline.Name, "work", workName)
+
+	message := fmt.Sprintf("Waiting for the output of pipeline %q to be written to its Destinations; check Work %q for details",
+		decision.PreviousPipelineName, workName)
+	patch := client.MergeFromWithOptions(opts.parentObject.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	conditionChanged := resourceutil.MarkConfigureWorkflowAsWaitingForPipelineOutput(opts.parentObject, message)
+	reconciledChanged := setReconciledFromPipelineWork(opts, decision.PreviousPipelineWork)
+	messageChanged, err := resourceutil.SetPipelineMessage(opts.parentObject, decision.Pipeline.Name, message, opts.workflowKey())
+	if err != nil {
+		return err
+	}
+	nothingChanged := !conditionChanged && !reconciledChanged && !messageChanged
+	if nothingChanged {
+		return nil
+	}
+
+	if err := opts.client.Status().Patch(opts.ctx, opts.parentObject, patch); err != nil {
+		return err
+	}
+	if conditionChanged {
+		opts.eventRecorder.Eventf(opts.parentObject, nil, v1.EventTypeNormal, resourceutil.WaitingForPipelineOutputReason, resourceutil.WaitingForPipelineOutputReason, "%s", message)
+	}
+	return nil
+}
+
+func setReconciledFromPipelineWork(opts Opts, previousPipelineWork *v1alpha1.Work) bool {
+	works := []v1alpha1.Work{*previousPipelineWork}
+	deliveries := resourceutil.DeliveryEntries(works)
+	ready := apimeta.FindStatusCondition(previousPipelineWork.Status.Conditions, "Ready")
+	previousPipelineOutputFailing := ready != nil && ready.Reason == "WorkplacementsFailing" &&
+		ready.ObservedGeneration == previousPipelineWork.GetGeneration()
+	if previousPipelineOutputFailing {
+		writeFailed := resourceutil.AnyWorkWriteFailed(works)
+		return resourceutil.MarkReconciledWorksFailing(opts.parentObject, deliveries, writeFailed)
+	}
+	return resourceutil.MarkReconciledWorksPending(opts.parentObject, deliveries)
 }
 
 func labelsForJobs(opts Opts) map[string]string {
@@ -456,20 +475,6 @@ func labelsForJobs(opts Opts) map[string]string {
 			// only set resource request namespace label when workflow running in different namespace from the resource requests
 			l[v1alpha1.ResourceNamespaceLabel] = opts.parentObject.GetNamespace()
 		}
-	}
-	l[v1alpha1.PromiseNameLabel] = promiseName
-	return l
-}
-
-// TODO: this part will be deprecated when we stop using the legacy labels
-func legacyLabelsForJobs(opts Opts) map[string]string {
-	l := map[string]string{
-		v1alpha1.WorkTypeLabel: opts.workflowType,
-	}
-	promiseName := opts.parentObject.GetName()
-	if opts.workflowType == v1alpha1.WorkTypeResource {
-		promiseName = opts.parentObject.GetLabels()[v1alpha1.PromiseNameLabel]
-		l[v1alpha1.ResourceNameLabel] = opts.parentObject.GetName()
 	}
 	l[v1alpha1.PromiseNameLabel] = promiseName
 	return l
@@ -495,63 +500,17 @@ func labelsForAllWorkflowJobs(pipeline v1alpha1.PipelineJobResources) map[string
 	return labels
 }
 
-func jobIsForPipeline(pipeline v1alpha1.PipelineJobResources, job *batchv1.Job) bool {
-	if job == nil {
-		return false
-	}
-
-	jobLabels := job.GetLabels()
-	pipelineLabels := pipeline.Job.GetLabels()
-
-	if jobLabels[v1alpha1.KratixResourceHashLabel] != pipelineLabels[v1alpha1.KratixResourceHashLabel] {
-		return false
-	}
-
-	if jobLabels[v1alpha1.WorkflowTypeLabel] != pipelineLabels[v1alpha1.WorkflowTypeLabel] {
-		return false
-	}
-
-	if jobLabels[v1alpha1.WorkflowActionLabel] != pipelineLabels[v1alpha1.WorkflowActionLabel] {
-		return false
-	}
-
-	if jobLabels[v1alpha1.KratixPipelineHashLabel] != pipelineLabels[v1alpha1.KratixPipelineHashLabel] {
-		return false
-	}
-
-	return jobLabels[v1alpha1.PipelineNameLabel] == pipelineLabels[v1alpha1.PipelineNameLabel]
-}
-
-// Bool indicates wether the job belongs to the pipeline, or is unrelated
-func jobToPipelineIndex(opts Opts, mostRecentJob *batchv1.Job) (int, bool) {
-	if mostRecentJob == nil || isManualReconciliation(opts.parentObject.GetLabels()) {
-		return 0, false
-	}
-
-	for i := 0; i < len(opts.Resources); i++ {
-		if jobIsForPipeline(opts.Resources[i], mostRecentJob) {
-			return i, true
-		}
-	}
-
-	return 0, false
-}
-
 func isFailed(job *batchv1.Job) bool {
 	if job == nil {
 		return false
 	}
 
 	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobFailed || condition.Type == batchv1.JobSuspended {
+		if condition.Status == v1.ConditionTrue && (condition.Type == batchv1.JobFailed || condition.Type == batchv1.JobSuspended) {
 			return true
 		}
 	}
 	return false
-}
-
-func isCompleted(job *batchv1.Job) bool {
-	return !isRunning(job) && !isFailed(job)
 }
 
 func isRunning(job *batchv1.Job) bool {
@@ -564,32 +523,34 @@ func isRunning(job *batchv1.Job) bool {
 	}
 
 	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobSuspended || condition.Type == batchv1.JobFailed {
+		if condition.Status == v1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobSuspended || condition.Type == batchv1.JobFailed) {
 			return false
 		}
 	}
 	return true
 }
 
-func cleanup(opts Opts, namespace string) error {
-	pipelineNames := map[string]bool{}
-	for _, pipeline := range opts.Resources {
-		l := labelsForAllWorkflowJobs(pipeline)
-		l[v1alpha1.PipelineNameLabel] = pipeline.Name
-		pipelineNames[pipeline.Name] = true
-		jobsForPipeline, _ := getJobsWithLabels(opts, l, namespace)
-		if err := cleanupJobs(opts, jobsForPipeline); err != nil {
-			logging.Error(opts.logger, err, "failed to delete old jobs")
-			return err
-		}
+func cleanup(opts Opts) error {
+	if err := cleanupJobs(opts); err != nil {
+		return err
 	}
 
-	allPipelineWorks, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject)
+	pipelineNames := map[string]bool{}
+	for _, pipeline := range opts.Resources {
+		pipelineNames[pipeline.Name] = true
+	}
+
+	allPipelineWorks, err := resourceutil.GetWorksByType(opts.client, v1alpha1.Type(opts.workflowType), opts.parentObject, opts.namespace)
 	if err != nil {
-		logging.Error(opts.logger, err, "failed to list works for Promise", "promise", opts.parentObject.GetName())
+		logging.Error(opts.logger, err, "failed to list pipeline works", "name", opts.parentObject.GetName())
 		return err
 	}
 	for _, work := range allPipelineWorks {
+		// Dry-run summaries are written outside any pipeline, so they are
+		// never a removed pipeline's leftover.
+		if work.GetLabels()[v1alpha1.DryRunSummaryLabel] == "true" {
+			continue
+		}
 		workPipelineName := work.GetLabels()[v1alpha1.PipelineNameLabel]
 		if !pipelineNames[workPipelineName] {
 			logging.Debug(opts.logger, "deleting old work", "work", work.GetName(), "objectName", opts.parentObject.GetName(), "workType", work.Labels[v1alpha1.WorkTypeLabel])
@@ -604,21 +565,59 @@ func cleanup(opts Opts, namespace string) error {
 	return nil
 }
 
-func cleanupJobs(opts Opts, pipelineJobsAtCurrentSpec []batchv1.Job) error {
-	if len(pipelineJobsAtCurrentSpec) <= opts.numberOfJobsToKeep {
+// cleanupJobs prunes finished Jobs for every pipeline the workflow has run,
+// including pipelines that have since been renamed or removed.
+func cleanupJobs(opts Opts) error {
+	if len(opts.Resources) == 0 {
+		return nil
+	}
+
+	jobsForWorkflow, err := getJobsWithLabels(opts, labelsForAllWorkflowJobs(opts.Resources[0]), opts.namespace)
+	if err != nil {
+		logging.Error(opts.logger, err, "failed to list jobs for workflow")
+		return err
+	}
+
+	// Pruning is best-effort housekeeping: a pipeline we cannot prune is logged
+	// and skipped so the pipelines we can prune still get cleaned up. The next
+	// reconciliation tries again.
+	for pipelineName, jobsForPipeline := range groupJobsByPipelineName(jobsForWorkflow) {
+		if err := pruneJobs(opts, jobsForPipeline); err != nil {
+			logging.Error(opts.logger, err, "failed to delete old jobs", "pipeline", pipelineName)
+		}
+	}
+
+	return nil
+}
+
+func groupJobsByPipelineName(jobs []batchv1.Job) map[string][]batchv1.Job {
+	jobsByPipelineName := map[string][]batchv1.Job{}
+	for _, job := range jobs {
+		pipelineName := job.GetLabels()[v1alpha1.PipelineNameLabel]
+		jobsByPipelineName[pipelineName] = append(jobsByPipelineName[pipelineName], job)
+	}
+	return jobsByPipelineName
+}
+
+func pruneJobs(opts Opts, jobsForPipeline []batchv1.Job) error {
+	if len(jobsForPipeline) <= opts.numberOfJobsToKeep {
 		logging.Debug(opts.logger,
-			"pipeline jobs at current spec do not exceed number of jobs to keep",
+			"pipeline jobs do not exceed number of jobs to keep",
 			"numberOfJobsToKeep", opts.numberOfJobsToKeep,
-			"number of pipeline jobs at current spec", len(pipelineJobsAtCurrentSpec))
+			"number of pipeline jobs", len(jobsForPipeline))
 		return nil
 	}
 
 	// Sort jobs by creation time
-	pipelineJobsAtCurrentSpec = resourceutil.SortJobsByCreationDateTime(pipelineJobsAtCurrentSpec, true)
+	jobsForPipeline = resourceutil.SortJobsByCreationDateTime(jobsForPipeline, true)
 
 	// Delete all but the last n jobs; n defaults to 5 and can be configured by env var for the operator
-	for i := 0; i < len(pipelineJobsAtCurrentSpec)-opts.numberOfJobsToKeep; i++ {
-		job := pipelineJobsAtCurrentSpec[i]
+	var errs []error
+	for i := 0; i < len(jobsForPipeline)-opts.numberOfJobsToKeep; i++ {
+		job := jobsForPipeline[i]
+		if isRunning(&job) {
+			continue
+		}
 		logging.Debug(opts.logger,
 			"deleting old job",
 			"name", job.GetName(),
@@ -627,16 +626,18 @@ func cleanupJobs(opts Opts, pipelineJobsAtCurrentSpec []batchv1.Job) error {
 			"status", overAllJobStatus(&job))
 		if err := opts.client.Delete(opts.ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
 			if !errors.IsNotFound(err) {
+				// Carry on with the remaining jobs; the next reconciliation retries this one.
 				logging.Warn(opts.logger, "failed to delete job; will retry", "job", job.GetName(), "error", err)
-				return nil
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	return nil
+	return stderrors.Join(errs...)
 }
 
-func createConfigurePipeline(opts Opts, state *workflowState, resources v1alpha1.PipelineJobResources) (passiveRequeue bool, err error) {
+func createPipeline(opts Opts, decision Decision) (passiveRequeue bool, err error) {
+	resources := *decision.Pipeline
 	logging.Info(opts.logger, "triggering pipeline", "workflowAction", resources.WorkflowAction)
 	var objectToDelete []client.Object
 	if objectToDelete, err = getObjectsToDelete(opts, resources); err != nil {
@@ -655,15 +656,26 @@ func createConfigurePipeline(opts Opts, state *workflowState, resources v1alpha1
 		}
 	}
 
+	if decision.Restart {
+		if err := resourceutil.ResetPipelineStatusToPending(opts.parentObject, opts.Resources, opts.workflowKey()); err != nil {
+			return false, err
+		}
+	}
+
+	if err = setPipelineStartingStatus(opts, opts.parentObject, resources.Job); err != nil {
+		return false, err
+	}
+
 	deleteResources(opts, objectToDelete...)
 	applyResources(opts, append(resources.GetObjects(), resources.Job)...)
 
-	opts.eventRecorder.Eventf(opts.parentObject, nil, "Normal", "PipelineStarted", "PipelineStarted", "Configure Pipeline started: %s", resources.Name)
-
-	if err = setPipelineStartingStatus(opts, state.pipelineIndex, opts.parentObject, resources.Job); err != nil {
-		return false, err
+	action := "Configure"
+	if resources.WorkflowAction == v1alpha1.WorkflowActionDelete {
+		action = "Delete"
 	}
-	return true, nil
+	opts.eventRecorder.Eventf(opts.parentObject, nil, "Normal", "PipelineStarted", "PipelineStarted", "%s Pipeline started: %s", action, resources.Name)
+
+	return true, cleanupJobs(opts)
 }
 
 func removeManualReconciliationLabel(opts Opts) error {
@@ -687,69 +699,79 @@ func removeLabel(opts Opts, labelKey string) error {
 	return nil
 }
 
-func setPipelineStartingStatus(opts Opts, pipelineIndex int, obj *unstructured.Unstructured, job *batchv1.Job) error {
-	if opts.SkipConditions {
+// Older Kratix versions only wrote status.observedGeneration after a workflow succeeded,
+// so a pipeline that failed before an upgrade can leave it behind.
+func markGenerationOfFailedPipelineAsObserved(opts Opts) error {
+	if !opts.coreConfigure() {
 		return nil
 	}
-
-	var updated bool
-
-	currentMessage := resourceutil.GetStatus(obj, "message")
-	if currentMessage != "Pending" {
-		logging.Debug(opts.logger, "updating status message to Pending", "previousMessage", currentMessage)
-		resourceutil.SetStatus(obj, opts.logger, "message", "Pending")
-		updated = true
+	generation := opts.parentObject.GetGeneration()
+	if resourceutil.GetObservedGeneration(opts.parentObject) == generation {
+		return nil
 	}
+	resourceutil.SetStatus(opts.parentObject, opts.logger, "observedGeneration", generation)
+	return opts.client.Status().Update(opts.ctx, opts.parentObject)
+}
 
-	reconciled := resourceutil.GetCondition(obj, resourceutil.ReconciledCondition)
-	if reconciled == nil || reconciled.Status != v1.ConditionUnknown || reconciled.Reason != "WorkflowPending" {
-		logging.Debug(opts.logger, "updating Reconciled condition to WorkflowPending")
+func setPipelineStartingStatus(opts Opts, obj *unstructured.Unstructured, job *batchv1.Job) error {
+	if opts.coreConfigure() {
+		resourceutil.SetStatus(obj, opts.logger, "message", "Pending", "observedGeneration", obj.GetGeneration())
 		resourceutil.MarkReconciledPending(obj, "WorkflowPending")
-		updated = true
-	}
-
-	if shouldMarkConfigureWorkflowAsRunning(obj) {
-		logging.Debug(opts.logger, "marking ConfigureWorkflowCompleted as running")
 		resourceutil.MarkConfigureWorkflowAsRunning(opts.logger, obj)
-		updated = true
 	}
-
-	if resourceutil.GetCurrentPipelinePhase(obj, job) != v1alpha1.WorkflowPhaseRunning {
-		logging.Debug(opts.logger, "marking pipeline phase as Running", "pipelineIndex", pipelineIndex)
-		if err := resourceutil.MarkCurrentPipelineAs(v1alpha1.WorkflowPhaseRunning, obj, opts.logger, job); err != nil {
-			return err
-		}
-		updated = true
+	if opts.coreDelete() {
+		resourceutil.MarkDeleteWorkflowAsRunning(opts.logger, obj)
 	}
-
-	if updated {
-		if err := opts.client.Status().Update(opts.ctx, obj); err != nil {
-			logging.Error(opts.logger, err, "failed to update object status")
-			return err
-		}
+	if err := resourceutil.MarkCurrentPipelineAsRunning(obj, opts.logger, job, opts.workflowKey()); err != nil {
+		return err
 	}
-	return nil
+	return opts.client.Status().Update(opts.ctx, obj)
 }
 
-func shouldMarkConfigureWorkflowAsRunning(obj *unstructured.Unstructured) bool {
-	condition := resourceutil.GetCondition(obj, resourceutil.ConfigureWorkflowCompletedCondition)
-	if condition == nil {
-		return true
+// getWorkflowJobs lists this workflow's Jobs from the informer cache. Marking a
+// pipeline as running in status triggers a reconcile straight away, before the
+// new Job may be in the cache. If status names a running Job the cache does not
+// have, that Job is read from the API server instead, so the pipeline is not
+// started twice.
+func getWorkflowJobs(opts Opts) ([]batchv1.Job, error) {
+	jobs, err := getJobsWithLabels(opts, labelsForJobs(opts), opts.namespace)
+	if err != nil || opts.apiReader == nil {
+		return jobs, err
 	}
-	if condition.Status != v1.ConditionFalse {
-		return true
+	for _, name := range runningJobNamesInStatus(opts) {
+		if findJobByName(jobs, name) != nil {
+			continue
+		}
+		logging.Debug(opts.logger, "running job not in cache yet; reading it from the API server", "job", name)
+		job := batchv1.Job{}
+		err := opts.apiReader.Get(opts.ctx, client.ObjectKey{Namespace: opts.namespace, Name: name}, &job)
+		if err == nil {
+			jobs = append(jobs, job)
+		} else if client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
 	}
-	return condition.Reason != resourceutil.PipelinesInProgressReason
+	return jobs, nil
 }
 
-func getMostRecentDeletePipelineJob(opts Opts, namespace string, pipeline v1alpha1.PipelineJobResources) (*batchv1.Job, error) {
-	labels := getLabelsForPipelineJob(pipeline)
-	jobs, err := getJobsWithLabels(opts, labels, namespace)
-	if err != nil || len(jobs) == 0 {
-		return nil, err
+// runningJobNamesInStatus returns the Jobs that status says are running, for
+// both the configure and the delete workflow.
+func runningJobNamesInStatus(opts Opts) []string {
+	keys := []string{string(v1alpha1.WorkflowActionConfigure), string(v1alpha1.WorkflowActionDelete)}
+	if opts.WorkflowKey != "" {
+		keys = []string{opts.WorkflowKey}
 	}
-	resourceutil.SortJobsByCreationDateTime(jobs, false)
-	return &jobs[0], nil
+	var names []string
+	for _, key := range keys {
+		entries, _, _ := unstructured.NestedSlice(opts.parentObject.Object, "status", "kratix", "workflows", key, "pipelines")
+		for _, entry := range entries {
+			pipeline, err := pipelineStatusFromUnstructured(entry)
+			if err == nil && pipeline.Phase == v1alpha1.WorkflowPhaseRunning && pipeline.Job != "" {
+				names = append(names, pipeline.Job)
+			}
+		}
+	}
+	return names
 }
 
 func getJobsWithLabels(opts Opts, jobLabels map[string]string, namespace string) ([]batchv1.Job, error) {
@@ -772,6 +794,10 @@ func getJobsWithLabels(opts Opts, jobLabels map[string]string, namespace string)
 		return nil, err
 	}
 	return jobs.Items, nil
+}
+
+func hasWorkflowSuspendedLabel(parentObject *unstructured.Unstructured) bool {
+	return parentObject.GetLabels()[v1alpha1.WorkflowSuspendedLabel] == "true"
 }
 
 func isManualReconciliation(labels map[string]string) bool {
@@ -829,8 +855,6 @@ func applyResources(opts Opts, resources ...client.Object) {
 			logging.Debug(logger, "resource created")
 		}
 	}
-
-	time.Sleep(minimumPeriodBetweenCreatingPipelineResources)
 }
 
 func deleteResources(opts Opts, resources ...client.Object) {

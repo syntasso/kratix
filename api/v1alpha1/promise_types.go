@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 
 	"github.com/go-logr/logr"
@@ -37,17 +38,19 @@ import (
 )
 
 const (
-	PromiseStatusAvailable               = "Available"
-	PromiseStatusUnavailable             = "Unavailable"
-	PromisePlural                        = "promises"
-	KratixResourceHashLabel              = "kratix.io/hash"
-	KratixPipelineHashLabel              = "kratix.io/pipeline-hash"
-	PromiseAvailableConditionType        = "Available"
-	PromiseAvailableConditionTrueReason  = "PromiseAvailable"
-	PromiseAvailableConditionFalseReason = "PromiseUnavailable"
-	PromiseWorksSucceededCondition       = "WorksSucceeded"
-	PromiseReconciledCondition           = "Reconciled"
-	WorkflowSuspendedLabel               = KratixPrefix + "workflow-suspended"
+	PromiseStatusAvailable                = "Available"
+	PromiseStatusUnavailable              = "Unavailable"
+	PromisePlural                         = "promises"
+	KratixResourceHashLabel               = "kratix.io/hash"
+	KratixPipelineHashLabel               = "kratix.io/pipeline-hash"
+	PromiseAvailableConditionType         = "Available"
+	PromiseAvailableConditionTrueReason   = "PromiseAvailable"
+	PromiseAvailableConditionFalseReason  = "PromiseUnavailable"
+	PromiseWorksSucceededCondition        = "WorksSucceeded"
+	PromiseReconciledCondition            = "Reconciled"
+	PromiseRequirementsFulfilledCondition = "RequirementsFulfilled"
+	PromiseRequirementsNotInstalledReason = "RequirementsNotInstalled"
+	WorkflowSuspendedLabel                = KratixPrefix + "workflow-suspended"
 	// MaxResourceNameLength is the maximum length of a resource name
 	MaxResourceNameLength int64 = 63
 )
@@ -97,6 +100,42 @@ type Workflows struct {
 type WorkflowConfig struct {
 	// Namespace for all workflow jobs (promise and resource) to run in; needs to be an existing namespace or else workflow won't start
 	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+	// Settings that apply only to Promise workflows
+	Promise *WorkflowTypeConfig `json:"promise,omitempty"`
+	// Settings that apply only to resource workflows
+	Resource *WorkflowTypeConfig `json:"resource,omitempty"`
+	// Interval at which all workflows (promise and resource) defined in this Promise are reconciled; if not set, defaults to the platform-wide reconciliation interval
+	ReconciliationInterval *metav1.Duration `json:"reconciliationInterval,omitempty"`
+	// DryRun configures whether this Promise's resource workflows can be run as a preview.
+	DryRun *DryRunWorkflowConfig `json:"dryRun,omitempty"`
+}
+
+// WorkflowTypeConfig holds settings for one type of workflow (promise or resource)
+type WorkflowTypeConfig struct {
+	// Namespace for this type of workflow's jobs to run in; overrides config.pipelineNamespace; needs to be an existing namespace or else workflow won't start
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+}
+
+func (c *WorkflowTypeConfig) pipelineNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.PipelineNamespace
+}
+
+// DryRunWorkflowConfig declares support for previewing a Promise resource pipeline.
+type DryRunWorkflowConfig struct {
+	// Supported declares that every resource workflow used by a dry run avoids external
+	// side effects while still producing its normal desired output.
+	// +kubebuilder:default=false
+	Supported bool `json:"supported,omitempty"`
+	// Namespace for dry-run resource workflow jobs to run in; when unset they run in the request's namespace; needs to be an existing namespace
+	PipelineNamespace string `json:"pipelineNamespace,omitempty"`
+}
+
+// SupportsDryRun reports whether dry-run support is explicitly enabled.
+func (c *WorkflowConfig) SupportsDryRun() bool {
+	return c.DryRun != nil && c.DryRun.Supported
 }
 
 // WorkflowTriggers defines the pipelines that run during configure and delete lifecycle events
@@ -136,6 +175,7 @@ type WorkflowDestinationSelectors struct {
 }
 
 // PromiseStatus defines the observed state of Promise
+// +kubebuilder:pruning:PreserveUnknownFields
 type PromiseStatus struct {
 	// Current conditions of the Promise. Includes Available, WorksSucceeded, and Reconciled conditions
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -153,18 +193,44 @@ type PromiseStatus struct {
 	Message string `json:"message,omitempty"`
 	// Kratix-managed status for this Promise. This field contains fields set by Kratix controllers.
 	Kratix KratixPromiseStatus `json:"kratix,omitempty"`
-	// Total number of Promise-level workflow pipelines
-	Workflows int64 `json:"workflows"`
-	// Number of Promise-level workflow pipelines that have completed successfully
-	WorkflowsSucceeded int64 `json:"workflowsSucceeded"`
-	// Number of Promise-level workflow pipelines that have failed
-	WorkflowsFailed int64 `json:"workflowsFailed"`
 	// Status of each required Promise dependency
 	RequiredPromises []RequiredPromiseStatus `json:"requiredPromises,omitempty"`
 	// List of other Promises that depend on this Promise
 	RequiredBy []RequiredBy `json:"requiredBy,omitempty"`
 	// Timestamp of when this Promise was last in an Available state
 	LastAvailableTime *metav1.Time `json:"lastAvailableTime,omitempty"`
+
+	// Fields written by Promise workflows through status.yaml. Kept here so the
+	// controller's typed status updates write them back instead of dropping them.
+	Custom map[string]apiextensionsv1.JSON `json:"-"`
+}
+
+type promiseStatusFields PromiseStatus
+
+func (s *PromiseStatus) MarshalJSON() ([]byte, error) {
+	return marshalStatusWithCustomFields(promiseStatusFields(*s), s.Custom, promiseStatusFieldNames)
+}
+
+func (s *PromiseStatus) UnmarshalJSON(data []byte) error {
+	var typed promiseStatusFields
+	custom, err := unmarshalStatusKeepingCustomFields(data, &typed, promiseStatusFieldNames)
+	if err != nil {
+		return err
+	}
+	typed.Custom = custom
+	*s = PromiseStatus(typed)
+	return nil
+}
+
+var promiseStatusFieldNames = jsonFieldNames(reflect.TypeOf(PromiseStatus{}))
+
+func IsKratixOwnedPromiseStatusField(name string) bool {
+	switch name {
+	// Defined on PromiseStatus, but Kratix allows Promise workflows to write them.
+	case "message", "conditions":
+		return false
+	}
+	return promiseStatusFieldNames[name]
 }
 
 // KratixPromiseStatus defines the status fields owned by kratix
@@ -185,7 +251,62 @@ type KratixPromiseStatus struct {
 	LastAvailableTime *metav1.Time `json:"lastAvailableTime,omitempty"`
 
 	// Status of the Workflow execution
-	Workflows WorkflowStatus `json:"workflows,omitempty"`
+	Workflows WorkflowStatuses `json:"workflows,omitempty"`
+
+	// The Promise generation for which all resource requests were last reconciled
+	ResourcesLastReconciledAtGeneration int64 `json:"resourcesLastReconciledAtGeneration,omitempty"`
+
+	// The Promise's own steps, for a Promise written as v1
+	Steps []StepStatus `json:"steps,omitempty"`
+}
+
+type StepPhase string
+
+const (
+	StepPhasePending   StepPhase = "Pending"
+	StepPhaseRunning   StepPhase = "Running"
+	StepPhaseSucceeded StepPhase = "Succeeded"
+	StepPhaseFailed    StepPhase = "Failed"
+)
+
+// StepStatus is how a step last ran.
+type StepStatus struct {
+	ID                 string       `json:"id"`
+	Hash               string       `json:"hash"`
+	Phase              StepPhase    `json:"phase"`
+	Message            string       `json:"message,omitempty"`
+	LastTransitionTime metav1.Time  `json:"lastTransitionTime"`
+	Pipeline           *StepOutputs `json:"pipeline,omitempty"`
+	Manifests          *StepOutputs `json:"manifests,omitempty"`
+}
+
+// StepOutputs names the Job and Work a step made. A pipeline step's Work is empty until a configure
+// pipeline has written it; a manifests step has no Job.
+type StepOutputs struct {
+	Job  string `json:"job,omitempty"`
+	Work string `json:"work,omitempty"`
+}
+
+type WorkflowStatuses map[string]WorkflowStatus
+
+func (w *WorkflowStatuses) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*w = WorkflowStatuses{}
+	for key, value := range fields {
+		// Old Promise workflow status is discarded; its workflows run once on upgrade.
+		if key == "pipelines" || key == "suspendedGeneration" || key == "lastSuccessfulConfigureWorkflowTime" {
+			continue
+		}
+		var status WorkflowStatus
+		if err := json.Unmarshal(value, &status); err != nil {
+			return err
+		}
+		(*w)[key] = status
+	}
+	return nil
 }
 
 type WorkflowStatus struct {
@@ -193,12 +314,15 @@ type WorkflowStatus struct {
 	Pipelines []WorkflowPipelineStatus `json:"pipelines,omitempty"`
 
 	// Generation at which the workflow was suspended
-	SuspendedGeneration int64 `json:"suspendedGeneration,omitempty"`
+	SuspendedGeneration                 int64  `json:"suspendedGeneration,omitempty"`
+	LastSuccessfulConfigureWorkflowTime string `json:"lastSuccessfulConfigureWorkflowTime,omitempty"`
 }
 
 type WorkflowPipelineStatus struct {
 	// Name of the workflow
 	Name string `json:"name,omitempty"`
+	Hash string `json:"hash,omitempty"`
+	Job  string `json:"job,omitempty"`
 
 	// Phase of the workflow
 	Phase string `json:"phase,omitempty"`
@@ -234,7 +358,7 @@ type RequiredBy struct {
 type RequiredPromiseStatus struct {
 	// Name of the required Promise
 	Name string `json:"name,omitempty"`
-	// Installed version of the required Promise
+	// Version of the required Promise that this Promise requires
 	Version string `json:"version,omitempty"`
 	// Current state of the required Promise (e.g. "Available", "Unavailable")
 	State string `json:"state,omitempty"`
@@ -243,7 +367,9 @@ type RequiredPromiseStatus struct {
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:scope=Cluster,path=promises,categories=kratix
+//+kubebuilder:storageversion
 //+kubebuilder:printcolumn:JSONPath=".status.status",name="Status",type=string
+//+kubebuilder:printcolumn:JSONPath=".status.conditions[?(@.type==\"Ready\")].status",name="Ready",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.kind",name=Kind,type=string
 //+kubebuilder:printcolumn:JSONPath=".status.apiVersion",name="API Version",type=string
 //+kubebuilder:printcolumn:JSONPath=".status.version",name="Version",type=string
@@ -344,12 +470,67 @@ func GenerateSharedLabelsForPromise(promiseName string) map[string]string {
 	}
 }
 
-func (p *Promise) WorkflowPipelineNamespace() string {
-	return p.Spec.Workflows.Config.PipelineNamespace
+func (p *Promise) PromiseWorkflowNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Promise.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return SystemNamespace
 }
 
-func (p *Promise) WorkflowPipelineNamespaceSet() bool {
-	return p.Spec.Workflows.Config.PipelineNamespace != ""
+// ResourceWorkflowNamespaceSet reports whether resource workflows run in a configured
+// namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSet() bool {
+	return p.resourcePipelineNamespace() != ""
+}
+
+func (p *Promise) ResourceWorkflowNamespace(requestNamespace string) string {
+	if ns := p.resourcePipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+// ResourceWorkflowNamespaceFor returns the namespace resource workflows run in for a request
+// in requestNamespace. Dry runs ignore the live pipeline namespaces.
+func (p *Promise) ResourceWorkflowNamespaceFor(requestNamespace string, dryRun bool) string {
+	if !dryRun {
+		return p.ResourceWorkflowNamespace(requestNamespace)
+	}
+	if ns := p.dryRunPipelineNamespace(); ns != "" {
+		return ns
+	}
+	return requestNamespace
+}
+
+// ResourceWorkflowNamespaceSetFor reports whether resource workflows for a live or dry-run
+// request run in a configured namespace instead of the request's own namespace.
+func (p *Promise) ResourceWorkflowNamespaceSetFor(dryRun bool) bool {
+	if !dryRun {
+		return p.ResourceWorkflowNamespaceSet()
+	}
+	return p.dryRunPipelineNamespace() != ""
+}
+
+func (p *Promise) dryRunPipelineNamespace() string {
+	if dryRun := p.Spec.Workflows.Config.DryRun; dryRun != nil {
+		return dryRun.PipelineNamespace
+	}
+	return ""
+}
+
+func (p *Promise) resourcePipelineNamespace() string {
+	config := p.Spec.Workflows.Config
+	if ns := config.Resource.pipelineNamespace(); ns != "" {
+		return ns
+	}
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return DefaultResourcePipelineNamespace
 }
 
 func (p *Promise) GetControllerResourceName() string {
@@ -461,7 +642,9 @@ func (p *Promise) GetWorkloadGroupScheduling() []WorkloadGroupScheduling {
 	return workloadGroupScheduling
 }
 
-func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, logger logr.Logger) ([]PipelineJobResources, error) {
+func (p *Promise) generatePipelinesObjects(
+	workflowType Type, workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
 	promisePipelines, err := NewPipelinesMap(p, logger)
 	if err != nil {
 		return nil, err
@@ -477,14 +660,16 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 			{Name: "IS_LAST_PIPELINE", Value: strconv.FormatBool(isLast)},
 		}
 
-		var resources PipelineJobResources
-		var err error
+		var factory *PipelineFactory
 		switch workflowType {
 		case WorkflowTypeResource:
-			resources, err = pipe.ForResource(p, workflowAction, resourceRequest).Resources(additionalJobEnv)
+			factory = pipe.ForResource(p, promiseVersion, workflowAction, resourceRequest, dryRun)
 		case WorkflowTypePromise:
-			resources, err = pipe.ForPromise(p, workflowAction).Resources(additionalJobEnv)
+			factory = pipe.ForPromise(p, workflowAction)
 		}
+		factory.PromiseVersion = promiseVersion
+
+		resources, err := factory.Resources(additionalJobEnv)
 		if err != nil {
 			return nil, err
 		}
@@ -495,12 +680,16 @@ func (p *Promise) generatePipelinesObjects(workflowType Type, workflowAction Act
 	return allResources, nil
 }
 
+// GeneratePromisePipelines takes the version from the Promise's own label, which is
+// authoritative for Promise workflows.
 func (p *Promise) GeneratePromisePipelines(workflowAction Action, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, logger)
+	return p.generatePipelinesObjects(WorkflowTypePromise, workflowAction, nil, p.GetLabels()[PromiseVersionLabel], false, logger)
 }
 
-func (p *Promise) GenerateResourcePipelines(workflowAction Action, resourceRequest *unstructured.Unstructured, logger logr.Logger) ([]PipelineJobResources, error) {
-	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, logger)
+func (p *Promise) GenerateResourcePipelines(
+	workflowAction Action, resourceRequest *unstructured.Unstructured, promiseVersion string, dryRun bool, logger logr.Logger,
+) ([]PipelineJobResources, error) {
+	return p.generatePipelinesObjects(WorkflowTypeResource, workflowAction, resourceRequest, promiseVersion, dryRun, logger)
 }
 
 func (p *Promise) HasPipeline(workflowType Type, workflowAction Action) bool {
@@ -532,15 +721,8 @@ const (
 )
 
 func (p *Promise) ClearPipelineExecutionStatus() bool {
-	changed := p.Status.Workflows != 0 ||
-		p.Status.WorkflowsSucceeded != 0 ||
-		p.Status.WorkflowsFailed != 0 ||
-		len(p.Status.Kratix.Workflows.Pipelines) != 0
-
-	p.Status.Workflows = 0
-	p.Status.WorkflowsSucceeded = 0
-	p.Status.WorkflowsFailed = 0
-	p.Status.Kratix.Workflows.Pipelines = nil
+	changed := len(p.Status.Kratix.Workflows["configure"].Pipelines) != 0
+	delete(p.Status.Kratix.Workflows, "configure")
 	return changed
 }
 

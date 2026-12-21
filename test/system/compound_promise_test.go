@@ -8,7 +8,10 @@ import (
 	"github.com/syntasso/kratix/test/kubeutils"
 )
 
-var _ = Describe("Compound Promise", Label("compound-promise"), Serial, func() {
+// Ordered (not Serial): the two specs share promise names so they must not
+// overlap each other, but they are self-contained and can run alongside the
+// rest of the suite.
+var _ = Describe("Compound Promise", Label("compound-promise"), Ordered, func() {
 	BeforeEach(func() {
 		SetDefaultEventuallyTimeout(2 * time.Minute)
 		SetDefaultEventuallyPollingInterval(2 * time.Second)
@@ -49,10 +52,33 @@ var _ = Describe("Compound Promise", Label("compound-promise"), Serial, func() {
 				}).Should(ContainSubstring("Available"))
 			})
 
+			By("clearing the RequirementsNotFulfilled reason it was given before its requirements existed", func() {
+				Eventually(func() string {
+					return platform.Kubectl("get", "promise", "compound-promise", "-o",
+						`jsonpath={.status.conditions[?(@.type=="Reconciled")].status}`)
+				}).Should(Equal("True"))
+			})
+
 			By("fulfilling the Resource Request", func() {
 				Eventually(func() string {
 					return platform.Kubectl("get", "compound", "example-compound-rr")
 				}, time.Minute*2, time.Second).Should(ContainSubstring("Resource requested"))
+			})
+
+			By("staying Available when the required promise is upgraded past the required version", func() {
+				platform.Kubectl("apply", "-f", "assets/compound-promise/sub-promise-v2.yaml")
+
+				Eventually(func() string {
+					return platform.Kubectl("get", "promise", "sub-promise")
+				}).Should(ContainSubstring("v2.0.0"))
+
+				Consistently(func() string {
+					return platform.Kubectl("get", "promise", "compound-promise")
+				}, 30*time.Second, 2*time.Second).Should(ContainSubstring("Available"))
+
+				Expect(platform.Kubectl("get", "promise", "compound-promise", "-o",
+					`jsonpath={.status.conditions[?(@.type=="RequirementsFulfilled")].status}`),
+				).To(Equal("True"))
 			})
 
 			By("marking the Promise as Unavailable when the required promise is deleted", func() {

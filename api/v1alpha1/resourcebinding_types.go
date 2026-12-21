@@ -17,12 +17,14 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"context"
 	"strings"
 	"unicode"
 
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -31,6 +33,19 @@ const (
 	UpgradeCompleteReason     = "UpgradeComplete"
 	UpgradeFailedReason       = "UpgradeFailed"
 )
+
+// ResourceBindingHealthStatus is a copy of the resource's status.healthStatus summary; the resource is the source of truth.
+type ResourceBindingHealthStatus struct {
+	// Worst state across every HealthRecord for the resource, whatever its promise version
+	// +optional
+	State string `json:"state,omitempty"`
+	// Promise version the resource expects HealthRecords for
+	// +optional
+	ExpectedPromiseVersion string `json:"expectedPromiseVersion,omitempty"`
+	// Number of HealthRecords expected at expectedPromiseVersion; 0 when that version ships no health check
+	// +optional
+	ExpectedRecords *int64 `json:"expectedRecords,omitempty"`
+}
 
 // ResourceBindingSpec defines the desired state of ResourceBinding
 type ResourceBindingSpec struct {
@@ -53,6 +68,7 @@ type ResourceBindingSpec struct {
 // +kubebuilder:printcolumn:name="Promise",type=string,JSONPath=".spec.promiseRef.name",description="Promise being used by the Resource"
 // +kubebuilder:printcolumn:name="Desired",type=string,JSONPath=".spec.version",description="Promise version the resource should be reconciled with"
 // +kubebuilder:printcolumn:name="Applied",type=string,JSONPath=".status.lastAppliedVersion",description="Promise version the resource was last reconciled with"
+// +kubebuilder:printcolumn:name="Health",type=string,JSONPath=`.status.conditions[?(@.type=="HealthChecksSucceeded")].reason`,description="Whether every expected health check passed at the applied version"
 
 // ResourceBinding is the Schema for the resourcebindings API
 type ResourceBinding struct {
@@ -85,6 +101,9 @@ type ResourceBindingStatus struct {
 	// Cleared when an upgrade succeeds or a new upgrade attempt begins.
 	// +optional
 	FailedVersion string `json:"failedVersion,omitempty"`
+	// Copy of the resource's health summary, written by Kratix after the resource status changes
+	// +optional
+	HealthStatus *ResourceBindingHealthStatus `json:"healthStatus,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -131,4 +150,25 @@ func (rb *ResourceBinding) InFlightVersion() string {
 		rest = rest[:i]
 	}
 	return rest
+}
+
+func (rb *ResourceBinding) UsesVersion(version string) bool {
+	return rb.Spec.Version == version ||
+		rb.Status.LastAppliedVersion == version ||
+		rb.InFlightVersion() == version
+}
+
+// ResourceBindingsUsingVersion lists the Promise's ResourceBindings in every namespace that use the version.
+func ResourceBindingsUsingVersion(ctx context.Context, c client.Reader, promiseName, version string) ([]ResourceBinding, error) {
+	bindings := &ResourceBindingList{}
+	if err := c.List(ctx, bindings, client.MatchingLabels{PromiseNameLabel: promiseName}); err != nil {
+		return nil, err
+	}
+	var using []ResourceBinding
+	for i := range bindings.Items {
+		if bindings.Items[i].UsesVersion(version) {
+			using = append(using, bindings.Items[i])
+		}
+	}
+	return using, nil
 }

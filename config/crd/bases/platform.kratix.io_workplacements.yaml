@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.16.5
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: workplacements.platform.kratix.io
 spec:
   group: platform.kratix.io
@@ -151,6 +151,36 @@ spec:
                   - type
                   type: object
                 type: array
+              deliveryGeneration:
+                description: |-
+                  DeliveryGeneration is the generation the outstanding delivery carries. An older one with
+                  different workloads cannot satisfy the current generation, however it resolves.
+                format: int64
+                type: integer
+              deliveryMode:
+                description: |-
+                  DeliveryMode is the StateStore delivery mode of the latest delivery, including one still outstanding or rejected; empty means the built-in mode.
+                  Kratix delivers the WorkPlacement again when its StateStore's delivery mode differs.
+                type: string
+              deliveryReceipt:
+                description: |-
+                  DeliveryReceipt identifies a write the StateStore's writer accepted but has not delivered.
+                  It is set while WriteSucceeded is Unknown and cleared once the delivery resolves.
+                type: string
+              deliveryRemoval:
+                description: DeliveryRemoval is true when the pending or rejected
+                  delivery removes this WorkPlacement's files.
+                type: boolean
+              deliveryURL:
+                description: |-
+                  DeliveryURL links to the latest delivery of these workloads, such as a pull request.
+                  Empty when the StateStore has no delivery mode.
+                type: string
+              deliveryWorkloadsHash:
+                description: |-
+                  DeliveryWorkloadsHash identifies the workloads the outstanding or rejected delivery carries.
+                  Rejected workloads are not delivered again until they change.
+                type: string
               versionID:
                 description: |-
                   VersionID contains the version identifier of the last applied workplacement
@@ -158,6 +188,7 @@ spec:
                   For Bucket StateStores, this is always empty
                 type: string
             type: object
+            x-kubernetes-preserve-unknown-fields: true
         type: object
     served: true
     storage: true

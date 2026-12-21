@@ -29,7 +29,9 @@ const (
 	runDeleteWorkflowsFinalizer    = v1alpha1.KratixPrefix + "delete-workflows"
 	promiseLogKey                  = "promise"
 	resourceRequestLogKey          = "resourceRequest"
-	// DefaultReconciliationInterval is the interval on which the workflows will be re-run.
+	// DefaultReconciliationInterval is the fallback reconciliation interval for re-running
+	// workflows, used when neither the resolved PromiseRevision nor the live Promise spec
+	// declares its own reconciliationInterval.
 	DefaultReconciliationInterval                       = time.Hour * 10
 	secretRefFieldName                                  = "secretRef"
 	StatusNotReady                                      = "NotReady"
@@ -48,7 +50,7 @@ var (
 		creds map[string][]byte) (writers.StateStoreWriter, error) = writers.NewS3Writer
 
 	newGitWriter func(logger logr.Logger, stateStoreSpec v1alpha1.GitStateStoreSpec, destinationPath string,
-		creds map[string][]byte) (writers.StateStoreWriter, error) = writers.NewGitWriter
+		creds map[string][]byte, opts ...writers.GitWriterOption) (writers.StateStoreWriter, error) = writers.NewGitWriter
 )
 
 type opts struct {
@@ -152,15 +154,16 @@ func shortID(id string) string {
 	return id[0:5]
 }
 
-func logReconcileDuration(logger logr.Logger, start time.Time, result ctrl.Result, retErr error) func() {
+func logReconcileDuration(logger logr.Logger, start time.Time, result *ctrl.Result, retErr *error) func() {
 	return func() {
 		duration := time.Since(start)
 		fields := []any{"duration", duration}
 		if result.RequeueAfter > 0 {
 			fields = append(fields, "requeueAfter", result.RequeueAfter)
 		}
-		if retErr != nil {
-			logging.Error(logger, retErr, "reconciliation failed", fields...)
+		if *retErr != nil {
+			fields = append(fields, "error", (*retErr).Error())
+			logging.Info(logger, "reconciliation failed", fields...)
 			return
 		}
 		logging.Info(logger, "reconciliation finished", fields...)
@@ -170,7 +173,16 @@ func logReconcileDuration(logger logr.Logger, start time.Time, result ctrl.Resul
 func withTrace(logger logr.Logger, reconcileFunc func() (ctrl.Result, error)) (result ctrl.Result, err error) {
 	logging.Info(logger, "reconciliation started")
 
-	defer logReconcileDuration(logger, time.Now(), result, err)()
+	defer logReconcileDuration(logger, time.Now(), &result, &err)()
 
 	return reconcileFunc()
+}
+
+// namespaceOrSystem returns ns, or the Kratix system namespace for a cluster-scoped
+// object, which has none.
+func namespaceOrSystem(ns string) string {
+	if ns == "" {
+		return v1alpha1.SystemNamespace
+	}
+	return ns
 }

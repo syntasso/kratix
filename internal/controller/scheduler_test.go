@@ -18,12 +18,16 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 var _ = Describe("Controllers/Scheduler", func() {
@@ -194,6 +198,56 @@ var _ = Describe("Controllers/Scheduler", func() {
 				})
 			})
 
+			When("another controller has written custom status fields on an existing WorkPlacement", func() {
+				var workPlacement v1alpha1.WorkPlacement
+
+				BeforeEach(func() {
+					misplacedWork := newWork("rr-work-custom-status", true, schedulingFor(prodDestination))
+					workloadGroup := misplacedWork.Spec.WorkloadGroups[0]
+					workPlacementName := fmt.Sprintf("%s.%s-%s", misplacedWork.Name, devDestination.Name, workloadGroup.ID[:5])
+					workPlacement = v1alpha1.WorkPlacement{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:      workPlacementName,
+							Namespace: misplacedWork.Namespace,
+							Labels: map[string]string{
+								v1alpha1.KratixPrefix + "work":              misplacedWork.Name,
+								v1alpha1.KratixPrefix + "workload-group-id": workloadGroup.ID,
+							},
+						},
+						Spec: v1alpha1.WorkPlacementSpec{
+							ID:                    workloadGroup.ID,
+							PromiseName:           misplacedWork.Spec.PromiseName,
+							ResourceName:          misplacedWork.Spec.ResourceName,
+							TargetDestinationName: devDestination.Name,
+							Workloads:             workloadGroup.Workloads,
+						},
+					}
+					workPlacement.SetPipelineName(&misplacedWork)
+					Expect(fakeK8sClient.Create(context.Background(), &workPlacement)).To(Succeed())
+
+					workPlacement.Status.Custom = map[string]apiextensionsv1.JSON{
+						"pullRequest": {Raw: []byte(`{"url":"https://github.com/acme/platform/pull/42"}`)},
+					}
+					Expect(fakeK8sClient.Status().Update(context.Background(), &workPlacement)).To(Succeed())
+
+					// The Work targets prod but the WorkPlacement sits on dev, so the
+					// scheduler is guaranteed to write the WorkPlacement status.
+					_, err := scheduler.ReconcileWork(context.Background(), &misplacedWork)
+					Expect(err).ToNot(HaveOccurred())
+				})
+
+				It("writes its own conditions without dropping the custom fields", func() {
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&workPlacement), &workPlacement)).To(Succeed())
+
+					scheduleCond := apimeta.FindStatusCondition(workPlacement.Status.Conditions, v1alpha1.ScheduleSucceededConditionType)
+					Expect(scheduleCond).NotTo(BeNil())
+					Expect(scheduleCond.Status).To(Equal(metav1.ConditionFalse))
+
+					Expect(workPlacement.Status.Custom).To(HaveKey("pullRequest"))
+					Expect(string(workPlacement.Status.Custom["pullRequest"].Raw)).To(ContainSubstring("pull/42"))
+				})
+			})
+
 			When("a resource Work with scheduling is reconciled twice", func() {
 				var workPlacement v1alpha1.WorkPlacement
 
@@ -230,6 +284,25 @@ var _ = Describe("Controllers/Scheduler", func() {
 					Expect(newWorkPlacement.Spec.ResourceName).To(Equal(workPlacement.Spec.ResourceName))
 					Expect(newWorkPlacement.GetAnnotations()).To(Equal(workPlacement.GetAnnotations()))
 					Expect(newWorkPlacement.Spec.WorkGeneration).To(Equal(resourceWork.GetGeneration()))
+				})
+			})
+
+			When("an existing WorkPlacement is labelled for redelivery", func() {
+				It("keeps the label when the Work is scheduled again", func() {
+					_, err := scheduler.ReconcileWork(context.Background(), &resourceWork)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(fakeK8sClient.List(context.Background(), &workPlacements)).To(Succeed())
+					workPlacement := workPlacements.Items[0]
+					workPlacement.Labels[v1alpha1.RedeliverLabel] = "true"
+					Expect(fakeK8sClient.Update(context.Background(), &workPlacement)).To(Succeed())
+
+					latestWork := &v1alpha1.Work{}
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&resourceWork), latestWork)).To(Succeed())
+					_, err = scheduler.ReconcileWork(context.Background(), latestWork)
+					Expect(err).ToNot(HaveOccurred())
+
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&workPlacement), &workPlacement)).To(Succeed())
+					Expect(workPlacement.Labels).To(HaveKeyWithValue(v1alpha1.RedeliverLabel, "true"))
 				})
 			})
 
@@ -324,6 +397,120 @@ var _ = Describe("Controllers/Scheduler", func() {
 					Expect(err).ToNot(HaveOccurred())
 					Expect(newResourceVersion).To(BeNumerically(">", previousResourceVersion))
 					Expect(workPlacement.Spec.WorkGeneration).To(BeNumerically(">", previousWorkGeneration))
+				})
+			})
+
+			When("another controller updates the WorkPlacement while the scheduler writes it", func() {
+				const concurrentAnnotation = "test-only/simulated-concurrent-write"
+
+				BeforeEach(func() {
+					_, err := scheduler.ReconcileWork(context.Background(), &resourceWork)
+					Expect(err).ToNot(HaveOccurred())
+
+					Expect(fakeK8sClient.List(context.Background(), &workPlacements)).To(Succeed())
+					Expect(workPlacements.Items).To(HaveLen(1))
+
+					base, ok := fakeK8sClient.(client.WithWatch)
+					Expect(ok).To(BeTrue())
+					conflicted := false
+					scheduler.Client = interceptor.NewClient(base, interceptor.Funcs{
+						Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+							wp, isWorkPlacement := obj.(*v1alpha1.WorkPlacement)
+							if !isWorkPlacement {
+								return c.Update(ctx, obj, opts...)
+							}
+							// Simulate another controller updating WorkPlacement between
+							// the scheduler's read and write and return a Conflict error.
+							if !conflicted {
+								conflicted = true
+								latest := &v1alpha1.WorkPlacement{}
+								if err := c.Get(ctx, client.ObjectKeyFromObject(wp), latest); err != nil {
+									return err
+								}
+								annotations := latest.GetAnnotations()
+								if annotations == nil {
+									annotations = map[string]string{}
+								}
+								annotations[concurrentAnnotation] = "simulated"
+								latest.SetAnnotations(annotations)
+								if err := c.Update(ctx, latest); err != nil {
+									return err
+								}
+								return apierrors.NewConflict(
+									schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "workplacements"},
+									wp.GetName(),
+									fmt.Errorf("the object has been modified; please apply your changes to the latest version and try again"),
+								)
+							}
+							return c.Update(ctx, obj, opts...)
+						},
+					})
+				})
+
+				It("retries the spec update and keeps the concurrent annotation", func() {
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&resourceWork), &resourceWork)).To(Succeed())
+					resourceWork.Spec.WorkloadGroups[0].Workloads = append(resourceWork.Spec.WorkloadGroups[0].Workloads, v1alpha1.Workload{
+						Content: string(fakeCompressedContent),
+					})
+					resourceWork.SetGeneration(int64(2))
+
+					_, err := scheduler.ReconcileWork(context.Background(), &resourceWork)
+					Expect(err).ToNot(HaveOccurred())
+
+					Expect(fakeK8sClient.List(context.Background(), &workPlacements)).To(Succeed())
+					Expect(workPlacements.Items).To(HaveLen(1))
+					workPlacement := workPlacements.Items[0]
+					Expect(workPlacement.Spec.Workloads).To(HaveLen(2))
+					Expect(workPlacement.Spec.Workloads).To(ContainElement(v1alpha1.Workload{
+						Content: string(fakeCompressedContent),
+					}))
+					Expect(workPlacement.GetAnnotations()).To(HaveKeyWithValue(concurrentAnnotation, "simulated"))
+					Expect(workPlacement.Spec.WorkGeneration).To(Equal(int64(2)))
+				})
+			})
+
+			When("the WorkPlacement status update hits a conflict", func() {
+				var statusConflicts int
+
+				BeforeEach(func() {
+					_, err := scheduler.ReconcileWork(context.Background(), &resourceWork)
+					Expect(err).ToNot(HaveOccurred())
+
+					base, ok := fakeK8sClient.(client.WithWatch)
+					Expect(ok).To(BeTrue())
+					statusConflicts = 0
+					scheduler.Client = interceptor.NewClient(base, interceptor.Funcs{
+						SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+							if _, isWorkPlacement := obj.(*v1alpha1.WorkPlacement); isWorkPlacement && statusConflicts < 1 {
+								statusConflicts++
+								return apierrors.NewConflict(
+									schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "workplacements"},
+									obj.GetName(),
+									fmt.Errorf("the object has been modified; please apply your changes to the latest version and try again"),
+								)
+							}
+							return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+						},
+					})
+				})
+
+				It("retries the status update instead of failing the reconcile", func() {
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&resourceWork), &resourceWork)).To(Succeed())
+					resourceWork.SetGeneration(int64(2))
+
+					// drop the conditions so the scheduler has a status change to write
+					Expect(fakeK8sClient.List(context.Background(), &workPlacements)).To(Succeed())
+					Expect(workPlacements.Items).To(HaveLen(1))
+					wp := workPlacements.Items[0]
+					wp.Status.Conditions = nil
+					Expect(fakeK8sClient.Status().Update(context.Background(), &wp)).To(Succeed())
+
+					_, err := scheduler.ReconcileWork(context.Background(), &resourceWork)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(statusConflicts).To(Equal(1))
+
+					Expect(fakeK8sClient.Get(context.Background(), client.ObjectKeyFromObject(&wp), &wp)).To(Succeed())
+					Expect(wp.Status.Conditions).ToNot(BeEmpty())
 				})
 			})
 
@@ -640,7 +827,7 @@ var _ = Describe("Controllers/Scheduler", func() {
 					Expect(resourceWork.Status.Conditions).To(HaveLen(2))
 					resourceWork.Status.Conditions[0].LastTransitionTime = metav1.Time{}
 					resourceWork.Status.Conditions[1].LastTransitionTime = metav1.Time{}
-					Expect(resourceWork.Status.Conditions).To(ConsistOf(misplacedConditions(resourceWork.Spec.WorkloadGroups[0].ID)))
+					Expect(resourceWork.Status.Conditions).To(ConsistOf(misplacedConditions(resourceWork.Spec.WorkloadGroups[0].ID, resourceWork.GetGeneration())))
 					Eventually(schedulerRecorder.Events).Should(Receive(ContainSubstring(
 						fmt.Sprintf(
 							"Target destination no longer matches destinationSelectors for workloadGroups: [%s]",
@@ -990,14 +1177,11 @@ var _ = Describe("Controllers/Scheduler", func() {
 					Expect(work.Status.WorkPlacementsCreated).To(Equal(2))
 
 					readyCond := apimeta.FindStatusCondition(work.Status.Conditions, "Ready")
-					Expect(readyCond).ToNot(BeNil())
-					Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
-					Expect(readyCond.Reason).To(Equal("AllWorkplacementsScheduled"))
-					Expect(readyCond.Message).To(Equal("Ready"))
+					Expect(readyCond).To(BeNil())
 
 					scheduleSucceededCond := apimeta.FindStatusCondition(work.Status.Conditions, "ScheduleSucceeded")
 					Expect(scheduleSucceededCond).ToNot(BeNil())
-					Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+					Expect(scheduleSucceededCond.Status).To(Equal(metav1.ConditionTrue))
 					Expect(scheduleSucceededCond.Reason).To(Equal("AllWorkplacementsScheduled"))
 					Expect(scheduleSucceededCond.Message).To(Equal("All workplacements scheduled successfully"))
 				})
@@ -1011,6 +1195,17 @@ var _ = Describe("Controllers/Scheduler", func() {
 							"Normal WorkplacementReconciled workplacement reconciled: %s, operation: created",
 							workplacements.Items[0].GetName()),
 						ContainSubstring("Normal AllWorkplacementsScheduled All workplacements scheduled successfully")))
+				})
+
+				It("does not send the scheduled event again when nothing has changed", func() {
+					Expect(aggregateEvents(schedulerRecorder.Events)).To(
+						ContainSubstring("Normal AllWorkplacementsScheduled All workplacements scheduled successfully"))
+
+					_, err := scheduler.ReconcileWork(context.Background(), &work)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(aggregateEvents(schedulerRecorder.Events)).NotTo(
+						ContainSubstring("AllWorkplacementsScheduled"))
 				})
 
 				When("multiple destination matches the scheduling rules", func() {
@@ -1037,13 +1232,11 @@ var _ = Describe("Controllers/Scheduler", func() {
 						Expect(work.Status.WorkPlacementsCreated).To(Equal(2))
 
 						readyCond := apimeta.FindStatusCondition(work.Status.Conditions, "Ready")
-						Expect(readyCond).ToNot(BeNil())
-						Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
-						Expect(readyCond.Message).To(Equal("Ready"))
+						Expect(readyCond).To(BeNil())
 
 						scheduleSucceededCond := apimeta.FindStatusCondition(work.Status.Conditions, "ScheduleSucceeded")
 						Expect(scheduleSucceededCond).ToNot(BeNil())
-						Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+						Expect(scheduleSucceededCond.Status).To(Equal(metav1.ConditionTrue))
 					})
 				})
 			})
@@ -1115,7 +1308,7 @@ var _ = Describe("Controllers/Scheduler", func() {
 					Expect(work.Status.Conditions).To(HaveLen(2))
 					work.Status.Conditions[0].LastTransitionTime = metav1.Time{}
 					work.Status.Conditions[1].LastTransitionTime = metav1.Time{}
-					Expect(work.Status.Conditions).To(ConsistOf(misplacedConditions(work.Spec.WorkloadGroups[0].ID)))
+					Expect(work.Status.Conditions).To(ConsistOf(misplacedConditions(work.Spec.WorkloadGroups[0].ID, work.GetGeneration())))
 				})
 			})
 		})
@@ -1307,19 +1500,21 @@ func outcomeAttributeValue(set attribute.Set, key string) string {
 	return ""
 }
 
-func misplacedConditions(id string) []metav1.Condition {
+func misplacedConditions(id string, generation int64) []metav1.Condition {
 	return []metav1.Condition{
 		{
-			Type:    "ScheduleSucceeded",
-			Status:  metav1.ConditionFalse,
-			Message: fmt.Sprintf("Target destination no longer matches destinationSelectors for workloadGroups: [%s]", id),
-			Reason:  "DestinationSelectorMismatch",
+			Type:               "ScheduleSucceeded",
+			Status:             metav1.ConditionFalse,
+			Message:            fmt.Sprintf("Target destination no longer matches destinationSelectors for workloadGroups: [%s]", id),
+			Reason:             "DestinationSelectorMismatch",
+			ObservedGeneration: generation,
 		},
 		{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Message: "Misplaced",
-			Reason:  "Misplaced",
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Message:            "Misplaced",
+			Reason:             "Misplaced",
+			ObservedGeneration: generation,
 		},
 	}
 }
