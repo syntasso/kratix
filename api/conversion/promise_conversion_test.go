@@ -63,6 +63,16 @@ var _ = Describe("Promise conversion", func() {
 		Entry("a top-level pipelineNamespace with a per-side override: v1 keeps where each side runs", "pipeline-namespace"),
 	)
 
+	DescribeTable("stores a v1 Promise's pipelines in v1alpha1",
+		func(example string) {
+			stored, err := toV1alpha1(readExample[platformv1.Promise](example + "-v1.yaml"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stored.Spec).To(Equal(readExample[platformv1alpha1.Promise](example + "-v1alpha1.yaml").Spec))
+		},
+		Entry("in an order that follows needs: each pipeline after the steps it needs", "needs-order"),
+		Entry("in written order when steps need each other in a loop, so the webhook can refuse it", "needs-loop"),
+	)
+
 	It("refuses a v1 version rule v1alpha1 can't hold", func() {
 		_, err := toV1alpha1(readExample[platformv1.Promise]("version-range-v1.yaml"))
 		Expect(err).To(MatchError(ContainSubstring("requiredPromises[0] (postgres)")))

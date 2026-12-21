@@ -102,11 +102,15 @@ type DryRunConfig struct {
 
 // Step is one piece of work a Promise does
 type Step struct {
-	// The step's name in this Promise: lowercase letters, digits and '-', up to 63 characters. It names and labels the step's Kubernetes objects.
+	// The step's name in this Promise: lowercase letters, digits and '-', up to 63 characters. It names and labels the step's Kubernetes objects. self, promise, each and global are reserved.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	ID string `json:"id"`
+
+	// Steps this one runs after, and is deleted before
+	// +listType=set
+	Needs []string `json:"needs,omitempty"`
 
 	// Runs containers in a Kubernetes Job
 	Pipeline *PipelineStep `json:"pipeline,omitempty"`

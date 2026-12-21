@@ -125,6 +125,7 @@ spec:
               - name: deprovision
                 image: ghcr.io/acme/deprovision:1.0
       - id: backup
+        needs: [provision]
         pipeline:
           configure:
             containers:
