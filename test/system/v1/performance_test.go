@@ -41,7 +41,7 @@ var _ = Describe("Manifests rollout", Serial, Label("perf"), func() {
 		Expect(platform.Context).To(HavePrefix("kind-"), "use a disposable Kind cluster")
 		kubeutils.SetTimeoutAndInterval(6*time.Minute, time.Second)
 		c := benchmarkClient()
-		// Reserve the namespace before touching the cluster-wide v1 serving flag.
+		// A concurrent run could turn off the v1 API while this run still needs it.
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: benchmarkNamespace}}
 		Expect(c.Create(ctx, ns)).To(Succeed(), "the benchmark needs an unused namespace")
 		DeferCleanup(func() { platform.Kubectl("delete", "namespace", ns.Name, "--timeout=3m") })
@@ -54,17 +54,17 @@ var _ = Describe("Manifests rollout", Serial, Label("perf"), func() {
 		}
 
 		promise := createBenchmarkPromise(ctx, c)
-		expected := createRequests(ctx, c, promise, n)
+		pending := createRequests(ctx, c, promise, n)
 		selector := client.MatchingLabels{v1alpha1.PromiseNameLabel: promise.Name, "kratix.io/step": "config"}
 		works := &v1alpha1.WorkList{}
-		Eventually(func(g Gomega) {
+		Eventually(ctx, func(g Gomega) {
 			g.Expect(c.List(ctx, works, client.InNamespace(benchmarkNamespace), selector)).To(Succeed())
 			g.Expect(works.Items).To(HaveLen(n))
 			for i := range works.Items {
 				work := &works.Items[i]
-				g.Expect(expected).To(HaveKey(work.Name))
+				g.Expect(pending).To(HaveKey(work.Name))
 				g.Expect(workColour(work)).To(Equal("blue"))
-				expected[work.Name] = work.UID
+				pending[work.Name] = work.UID
 			}
 		}, 10*time.Minute, time.Second).Should(Succeed())
 
@@ -77,7 +77,7 @@ var _ = Describe("Manifests rollout", Serial, Label("perf"), func() {
 		patch := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"replace","path":"/spec/resource/steps/0/manifests/0/data/colour","value":"green"}]`))
 		start := time.Now()
 		Expect(c.Patch(ctx, promise, patch)).To(Succeed())
-		reportRollout(observeRollout(ctx, stream, expected, start))
+		reportRollout(observeRollout(ctx, stream, pending, start))
 	}, SpecTimeout(20*time.Minute))
 })
 
@@ -102,12 +102,13 @@ func createBenchmarkPromise(ctx context.Context, c client.Client) *v1.Promise {
 	Expect(err).NotTo(HaveOccurred())
 	promise := &v1.Promise{}
 	run := string(uuid.NewUUID())[:8]
-	Expect(yaml.Unmarshal([]byte(strings.ReplaceAll(string(data), "RUN", run)), promise)).To(Succeed())
-	Eventually(func() error { return c.Create(ctx, promise) }, time.Minute, time.Second).Should(Succeed())
+	fixture := strings.NewReplacer("RUN", run, "BENCHMARK_NAMESPACE", benchmarkNamespace)
+	Expect(yaml.Unmarshal([]byte(fixture.Replace(string(data))), promise)).To(Succeed())
+	Eventually(ctx, func() error { return c.Create(ctx, promise) }, time.Minute, time.Second).Should(Succeed())
 	DeferCleanup(func() {
 		platform.Kubectl("delete", "promises.v1alpha1.platform.kratix.io", promise.Name, "--timeout=5m")
 	})
-	Eventually(func() string {
+	Eventually(ctx, func() string {
 		return platform.Kubectl("get", "promises.v1alpha1.platform.kratix.io", promise.Name, "-o=jsonpath={.status.status}")
 	}, time.Minute, time.Second).Should(Equal("Available"))
 	return promise
@@ -119,7 +120,7 @@ func createRequests(ctx context.Context, c client.Client, promise *v1.Promise, n
 	Expect(crd.UnmarshalJSON(promise.Spec.API.Raw)).To(Succeed())
 	kind, _, err := unstructured.NestedString(crd.Object, "spec", "names", "kind")
 	Expect(err).NotTo(HaveOccurred())
-	expected := make(map[string]types.UID, n)
+	pending := make(map[string]types.UID, n)
 	for i := range n {
 		request := &unstructured.Unstructured{}
 		request.SetAPIVersion("test.kratix.io/v1alpha1")
@@ -128,9 +129,9 @@ func createRequests(ctx context.Context, c client.Client, promise *v1.Promise, n
 		request.SetName(fmt.Sprintf("request-%05d", i))
 		request.Object["spec"] = map[string]any{"colour": "blue"}
 		Expect(c.Create(ctx, request)).To(Succeed())
-		expected[request.GetName()+"-config"] = ""
+		pending[request.GetName()+"-config"] = ""
 	}
-	return expected
+	return pending
 }
 
 func workColour(work *v1alpha1.Work) string {
@@ -173,17 +174,21 @@ func observeRollout(ctx context.Context, stream watch.Interface, pending map[str
 }
 
 func reportRollout(times []time.Duration) {
-	// Watch observations are chronological. Use nearest-rank percentiles as in #844.
+	// Watch observations are chronological.
 	n := len(times)
 	pick := func(p float64) time.Duration { return times[int(math.Ceil(p*float64(n)))-1] }
-	total := times[n-1]
+	p50, p95, total := pick(.50).Seconds(), pick(.95).Seconds(), times[n-1].Seconds()
+	rate := float64(n) / total
 	result := map[string]any{
 		"scenario": "manifests-update", "requests": n,
-		"p50_seconds": pick(.50).Seconds(), "p95_seconds": pick(.95).Seconds(),
-		"total_seconds": total.Seconds(), "works_per_second": float64(n) / total.Seconds(),
+		"p50_seconds": p50, "p95_seconds": p95,
+		"total_seconds": total, "works_per_second": rate,
 	}
 	data, err := json.Marshal(result)
 	Expect(err).NotTo(HaveOccurred())
 	GinkgoWriter.Printf("\nRequests\tp50\tp95\tTotal\tWorks/s\n%d\t%.3fs\t%.3fs\t%.3fs\t%.2f\n%s\n",
-		n, pick(.50).Seconds(), pick(.95).Seconds(), total.Seconds(), result["works_per_second"], data)
+		n, p50, p95, total, rate, data)
+	if path := os.Getenv("PERF_RESULT_PATH"); path != "" {
+		Expect(os.WriteFile(path, data, 0o600)).To(Succeed())
+	}
 }

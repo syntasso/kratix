@@ -39,6 +39,6 @@ spec:
             kind: ConfigMap
             metadata:
               name: perf-RUN-config
-              namespace: kratix-manifests-benchmark
+              namespace: BENCHMARK_NAMESPACE
             data:
               colour: blue
