@@ -415,6 +415,38 @@ var _ = Describe("WriteFiles", func() {
 		Expect(err).To(MatchError(writers.ErrPathOutsideRepository))
 		Expect(runner.added).To(BeEmpty())
 	})
+
+	It("refuses a workload that escapes its destination dir but stays inside the clone", func() {
+		workloads := []v1alpha1.Workload{
+			{Filepath: "../../sibling-dest/resources/file.yaml", Content: "kind: ConfigMap"},
+		}
+
+		err := writers.WriteFiles(runner, dir, workloads, logger)
+		Expect(err).To(MatchError(writers.ErrPathOutsideRepository))
+		Expect(runner.added).To(BeEmpty())
+		Expect(filepath.Join(runner.root, "sibling-dest", "resources", "file.yaml")).NotTo(BeAnExistingFile())
+	})
+
+	It("refuses a workload targeting a sibling that shares the directory-name prefix", func() {
+		workloads := []v1alpha1.Workload{
+			{Filepath: "../resources-sibling/other.yaml", Content: "kind: ConfigMap"},
+		}
+
+		err := writers.WriteFiles(runner, dir, workloads, logger)
+		Expect(err).To(MatchError(writers.ErrPathOutsideRepository))
+		Expect(runner.added).To(BeEmpty())
+		Expect(filepath.Join(runner.root, "dest", "resources-sibling", "other.yaml")).NotTo(BeAnExistingFile())
+	})
+
+	It("allows a contained filename that merely contains ..", func() {
+		workloads := []v1alpha1.Workload{
+			{Filepath: "weird..name.yaml", Content: "kind: ConfigMap"},
+		}
+
+		Expect(writers.WriteFiles(runner, dir, workloads, logger)).To(Succeed())
+		Expect(os.ReadFile(filepath.Join(dir, "weird..name.yaml"))).To(Equal([]byte("kind: ConfigMap")))
+		Expect(runner.added).To(ConsistOf(filepath.Join(dir, "weird..name.yaml")))
+	})
 })
 
 // fakeGitExecutor records what the writer asks the git runner to do.

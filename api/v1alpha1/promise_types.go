@@ -527,7 +527,10 @@ func (p *Promise) resourcePipelineNamespace() string {
 	if ns := config.Resource.pipelineNamespace(); ns != "" {
 		return ns
 	}
-	return config.PipelineNamespace
+	if config.PipelineNamespace != "" {
+		return config.PipelineNamespace
+	}
+	return DefaultResourcePipelineNamespace
 }
 
 func (p *Promise) GetControllerResourceName() string {

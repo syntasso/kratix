@@ -150,6 +150,32 @@ var _ = Describe("Promise", func() {
 			Entry("dry run, only dry-run set", "", "", "dry-ns", true, "dry-ns", true),
 			Entry("dry run, all set", "shared", "resource-ns", "dry-ns", true, "dry-ns", true),
 		)
+
+		When("a platform-wide default resource pipeline namespace is set", func() {
+			BeforeEach(func() {
+				platformv1alpha1.DefaultResourcePipelineNamespace = "kratix-workflows"
+			})
+
+			AfterEach(func() {
+				platformv1alpha1.DefaultResourcePipelineNamespace = ""
+			})
+
+			It("runs resource workflows there, leaving Promise workflows in the system namespace", func() {
+				Expect(promise.ResourceWorkflowNamespaceSetFor(false)).To(BeTrue())
+				Expect(promise.ResourceWorkflowNamespaceFor("team-a", false)).To(Equal("kratix-workflows"))
+				Expect(promise.PromiseWorkflowNamespace()).To(Equal(platformv1alpha1.SystemNamespace))
+			})
+
+			It("is overridden by a per-Promise resource pipeline namespace", func() {
+				promise.Spec.Workflows.Config.Resource = &platformv1alpha1.WorkflowTypeConfig{PipelineNamespace: "resource-ns"}
+				Expect(promise.ResourceWorkflowNamespaceFor("team-a", false)).To(Equal("resource-ns"))
+			})
+
+			It("is overridden by the shared per-Promise pipeline namespace", func() {
+				promise.Spec.Workflows.Config.PipelineNamespace = "shared"
+				Expect(promise.ResourceWorkflowNamespaceFor("team-a", false)).To(Equal("shared"))
+			})
+		})
 	})
 
 	Describe("Status", func() {
