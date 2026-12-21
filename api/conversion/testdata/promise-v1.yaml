@@ -72,7 +72,6 @@ spec:
       namespace: dry-runs
     steps:
       - id: provision
-        needs: [cleanup]
         pipeline:
           metadata:
             labels:

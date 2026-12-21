@@ -12,17 +12,9 @@ spec:
             containers:
               - name: db-configure
                 image: ghcr.io/acme/db-configure:1.0
-          delete:
-            containers:
-              - name: db-delete
-                image: ghcr.io/acme/db-delete:1.0
       - id: network
         pipeline:
           configure:
             containers:
               - name: network-configure
                 image: ghcr.io/acme/network-configure:1.0
-          delete:
-            containers:
-              - name: network-delete
-                image: ghcr.io/acme/network-delete:1.0

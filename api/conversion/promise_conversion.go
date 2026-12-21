@@ -278,15 +278,19 @@ func configFromV1(promise, resource platformv1.StepsSpec) platformv1alpha1.Workf
 
 func stepsFromWorkflows(triggers platformv1alpha1.WorkflowTriggers) ([]platformv1.Step, error) {
 	var steps []platformv1.Step
-	for _, pipeline := range triggers.Configure {
+	for i, pipeline := range triggers.Configure {
 		spec, metadata, err := pipelineFromUnstructured(pipeline)
 		if err != nil {
 			return nil, err
 		}
-		steps = append(steps, platformv1.Step{
+		step := platformv1.Step{
 			ID:       pipeline.GetName(),
 			Pipeline: &platformv1.PipelineStep{Metadata: metadata, Configure: spec},
-		})
+		}
+		if i > 0 {
+			step.Needs = []string{triggers.Configure[i-1].GetName()}
+		}
+		steps = append(steps, step)
 	}
 
 	for _, pipeline := range triggers.Delete {
@@ -303,46 +307,7 @@ func stepsFromWorkflows(triggers platformv1alpha1.WorkflowTriggers) ([]platformv
 			Pipeline: &platformv1.PipelineStep{Metadata: metadata, Delete: spec},
 		})
 	}
-
-	for i := 1; i < len(triggers.Configure); i++ {
-		addNeed(steps, triggers.Configure[i].GetName(), triggers.Configure[i-1].GetName())
-	}
-	// Steps are deleted before the steps they need, so a delete pipeline needs the one after it.
-	// Where that would make a loop with the configure order, the configure order wins.
-	for i := 0; i+1 < len(triggers.Delete); i++ {
-		addNeed(steps, triggers.Delete[i].GetName(), triggers.Delete[i+1].GetName())
-	}
 	return steps, nil
-}
-
-func addNeed(steps []platformv1.Step, id, needed string) {
-	step := stepWithID(steps, id)
-	if step == nil || id == needed || slices.Contains(step.Needs, needed) || needs(steps, needed, id) {
-		return
-	}
-	step.Needs = append(step.Needs, needed)
-}
-
-func needs(steps []platformv1.Step, id, target string) bool {
-	step := stepWithID(steps, id)
-	if step == nil {
-		return false
-	}
-	for _, needed := range step.Needs {
-		if needed == target || needs(steps, needed, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func stepWithID(steps []platformv1.Step, id string) *platformv1.Step {
-	for i := range steps {
-		if steps[i].ID == id {
-			return &steps[i]
-		}
-	}
-	return nil
 }
 
 func configureStepWithoutDelete(steps []platformv1.Step, id string) *platformv1.Step {
@@ -377,29 +342,52 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1al
 
 func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTriggers, error) {
 	var triggers platformv1alpha1.WorkflowTriggers
-	// The webhook refuses a loop with a clear message; failing here would leave it no Promise to refuse.
-	configureOrder, _ := platformv1.ConfigureOrder(steps)
-	for _, step := range configureOrder {
-		if step.Pipeline == nil || step.Pipeline.Configure == nil {
+	for _, step := range stepsAfterTheStepsTheyNeed(steps) {
+		if step.Pipeline == nil {
 			continue
 		}
-		pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure)
-		if err != nil {
-			return platformv1alpha1.WorkflowTriggers{}, err
+		if step.Pipeline.Configure != nil {
+			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Configure)
+			if err != nil {
+				return platformv1alpha1.WorkflowTriggers{}, err
+			}
+			triggers.Configure = append(triggers.Configure, pipeline)
 		}
-		triggers.Configure = append(triggers.Configure, pipeline)
-	}
-	for _, step := range platformv1.DeleteOrder(steps) {
-		if step.Pipeline == nil || step.Pipeline.Delete == nil {
-			continue
+		if step.Pipeline.Delete != nil {
+			pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete)
+			if err != nil {
+				return platformv1alpha1.WorkflowTriggers{}, err
+			}
+			triggers.Delete = append(triggers.Delete, pipeline)
 		}
-		pipeline, err := pipelineToUnstructured(step.ID, step.Pipeline.Metadata, step.Pipeline.Delete)
-		if err != nil {
-			return platformv1alpha1.WorkflowTriggers{}, err
-		}
-		triggers.Delete = append(triggers.Delete, pipeline)
 	}
 	return triggers, nil
+}
+
+func stepsAfterTheStepsTheyNeed(steps []platformv1.Step) []platformv1.Step {
+	var ordered []platformv1.Step
+	remaining := slices.Clone(steps)
+	for len(remaining) > 0 {
+		next := slices.IndexFunc(remaining, func(step platformv1.Step) bool {
+			return needsNoneOf(step, remaining)
+		})
+		// Steps in a loop keep their written order: the webhook refuses them with a clearer message.
+		if next == -1 {
+			return append(ordered, remaining...)
+		}
+		ordered = append(ordered, remaining[next])
+		remaining = slices.Delete(remaining, next, next+1)
+	}
+	return ordered
+}
+
+func needsNoneOf(step platformv1.Step, others []platformv1.Step) bool {
+	for _, other := range others {
+		if slices.Contains(step.Needs, other.ID) {
+			return false
+		}
+	}
+	return true
 }
 
 func pipelineToUnstructured(id string, metadata *platformv1.PipelineMetadata, spec *platformv1alpha1.PipelineSpec) (unstructured.Unstructured, error) {

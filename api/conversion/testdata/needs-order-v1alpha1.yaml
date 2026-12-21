@@ -22,20 +22,3 @@ spec:
             containers:
               - name: db-configure
                 image: ghcr.io/acme/db-configure:1.0
-      delete:
-        - apiVersion: platform.kratix.io/v1alpha1
-          kind: Pipeline
-          metadata:
-            name: db
-          spec:
-            containers:
-              - name: db-delete
-                image: ghcr.io/acme/db-delete:1.0
-        - apiVersion: platform.kratix.io/v1alpha1
-          kind: Pipeline
-          metadata:
-            name: network
-          spec:
-            containers:
-              - name: network-delete
-                image: ghcr.io/acme/network-delete:1.0
