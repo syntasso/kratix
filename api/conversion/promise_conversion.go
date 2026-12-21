@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -342,7 +341,7 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1al
 
 func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTriggers, error) {
 	var triggers platformv1alpha1.WorkflowTriggers
-	for _, step := range stepsAfterTheStepsTheyNeed(steps) {
+	for _, step := range stepsInV1alpha1Order(steps) {
 		if step.Pipeline == nil {
 			continue
 		}
@@ -364,30 +363,54 @@ func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTrigg
 	return triggers, nil
 }
 
-func stepsAfterTheStepsTheyNeed(steps []platformv1.Step) []platformv1.Step {
-	var ordered []platformv1.Step
-	remaining := slices.Clone(steps)
-	for len(remaining) > 0 {
-		next := slices.IndexFunc(remaining, func(step platformv1.Step) bool {
-			return needsNoneOf(step, remaining)
-		})
-		// Steps in a loop keep their written order: the webhook refuses them with a clearer message.
-		if next == -1 {
-			return append(ordered, remaining...)
+func stepsInV1alpha1Order(steps []platformv1.Step) []platformv1.Step {
+	var orderedSteps []platformv1.Step
+	alreadyOrderedStepIDs := map[string]bool{}
+	for range steps {
+		nextStep, found := findFirstStepWithAllNeedsAlreadyOrdered(steps, alreadyOrderedStepIDs)
+		if !found {
+			return append(orderedSteps, stepsNotYetOrdered(steps, alreadyOrderedStepIDs)...)
 		}
-		ordered = append(ordered, remaining[next])
-		remaining = slices.Delete(remaining, next, next+1)
+		orderedSteps = append(orderedSteps, nextStep)
+		alreadyOrderedStepIDs[nextStep.ID] = true
 	}
-	return ordered
+	return orderedSteps
 }
 
-func needsNoneOf(step platformv1.Step, others []platformv1.Step) bool {
-	for _, other := range others {
-		if slices.Contains(step.Needs, other.ID) {
+func findFirstStepWithAllNeedsAlreadyOrdered(
+	steps []platformv1.Step, alreadyOrderedStepIDs map[string]bool,
+) (platformv1.Step, bool) {
+	for _, step := range steps {
+		if alreadyOrderedStepIDs[step.ID] {
+			continue
+		}
+		if allNeedsAlreadyOrdered(step, alreadyOrderedStepIDs) {
+			return step, true
+		}
+	}
+	return platformv1.Step{}, false
+}
+
+// A step can go next in the list when either:
+//  1. it has no needs, or
+//  2. every step it needs is already in the list.
+func allNeedsAlreadyOrdered(step platformv1.Step, alreadyOrderedStepIDs map[string]bool) bool {
+	for _, neededID := range step.Needs {
+		if !alreadyOrderedStepIDs[neededID] {
 			return false
 		}
 	}
 	return true
+}
+
+func stepsNotYetOrdered(steps []platformv1.Step, alreadyOrderedStepIDs map[string]bool) []platformv1.Step {
+	var notYetOrdered []platformv1.Step
+	for _, step := range steps {
+		if !alreadyOrderedStepIDs[step.ID] {
+			notYetOrdered = append(notYetOrdered, step)
+		}
+	}
+	return notYetOrdered
 }
 
 func pipelineToUnstructured(id string, metadata *platformv1.PipelineMetadata, spec *platformv1alpha1.PipelineSpec) (unstructured.Unstructured, error) {
