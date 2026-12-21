@@ -15,13 +15,10 @@ jobs:
       alert: ${{ steps.publish.outputs.alert }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: syntasso/ci/.github/actions/setup-common@bae5d46012273c3eb75d293967f08ff5fc5f5a98
         with:
-          go-version-file: go.mod
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
-        with:
-          install_only: true
-          version: v0.29.0
+          path: .
+          tools_base_path: .
       - name: Install this commit on a fresh cluster
         run: |
           kind create cluster --name platform --image kindest/node:v1.33.1
