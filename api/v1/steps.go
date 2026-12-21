@@ -36,13 +36,13 @@ func ValidateSteps(steps []Step) error {
 }
 
 func findLoopInNeeds(steps []Step) []string {
-	needsByStepID := map[string][]string{}
+	needsOfStep := map[string][]string{}
 	for _, step := range steps {
-		needsByStepID[step.ID] = step.Needs
+		needsOfStep[step.ID] = step.Needs
 	}
-	loopFreeStepIDs := map[string]bool{}
+	stepIDsCheckedWithNoLoop := map[string]bool{}
 	for _, step := range steps {
-		loop := followNeeds(step.ID, needsByStepID, []string{}, loopFreeStepIDs)
+		loop := findLoopByFollowingNeedsFrom(step.ID, []string{}, needsOfStep, stepIDsCheckedWithNoLoop)
 		if len(loop) > 0 {
 			return loop
 		}
@@ -50,23 +50,30 @@ func findLoopInNeeds(steps []Step) []string {
 	return nil
 }
 
-func followNeeds(
-	stepID string, needsByStepID map[string][]string, path []string, loopFreeStepIDs map[string]bool,
+// Follows needs one step at a time, remembering the steps on the path so far.
+// Reaching a step that is already on the path means we went round in a loop.
+func findLoopByFollowingNeedsFrom(
+	stepID string, stepIDsOnPath []string, needsOfStep map[string][]string, stepIDsCheckedWithNoLoop map[string]bool,
 ) []string {
-	loopStart := slices.Index(path, stepID)
-	if loopStart != -1 {
-		return append(slices.Clone(path[loopStart:]), stepID)
+	if slices.Contains(stepIDsOnPath, stepID) {
+		return loopFromPath(stepIDsOnPath, stepID)
 	}
-	if loopFreeStepIDs[stepID] {
+	if stepIDsCheckedWithNoLoop[stepID] {
 		return nil
 	}
-	path = append(path, stepID)
-	for _, neededID := range needsByStepID[stepID] {
-		loop := followNeeds(neededID, needsByStepID, path, loopFreeStepIDs)
+	stepIDsOnPath = append(stepIDsOnPath, stepID)
+	for _, neededID := range needsOfStep[stepID] {
+		loop := findLoopByFollowingNeedsFrom(neededID, stepIDsOnPath, needsOfStep, stepIDsCheckedWithNoLoop)
 		if len(loop) > 0 {
 			return loop
 		}
 	}
-	loopFreeStepIDs[stepID] = true
+	stepIDsCheckedWithNoLoop[stepID] = true
 	return nil
+}
+
+// The path may start before the loop does, so it drops the steps before the repeated one.
+func loopFromPath(stepIDsOnPath []string, repeatedStepID string) []string {
+	loopStart := slices.Index(stepIDsOnPath, repeatedStepID)
+	return append(slices.Clone(stepIDsOnPath[loopStart:]), repeatedStepID)
 }
