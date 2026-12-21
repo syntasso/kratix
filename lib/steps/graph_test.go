@@ -63,6 +63,30 @@ var _ = Describe("Build", func() {
 		Expect(graph.Steps).To(ConsistOf(HaveField("ID", "db")))
 	})
 
+	It("reads each step's needs, and lists the steps in the order they run", func() {
+		promise := storedPromise(pipelineStepNamed("db", "network"), pipelineStepNamed("network"))
+
+		graph, err := steps.Build(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(graph.Steps).To(HaveExactElements(
+			SatisfyAll(HaveField("ID", "network"), HaveField("Needs", BeEmpty())),
+			SatisfyAll(HaveField("ID", "db"), HaveField("Needs", ConsistOf("network"))),
+		))
+	})
+
+	It("reads more than one pipeline step and more than one manifests step", func() {
+		promise := storedPromise(
+			pipelineStepNamed("network"), pipelineStepNamed("db"),
+			manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests},
+		)
+
+		graph, err := steps.Build(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(graph.Steps).To(HaveLen(4))
+	})
+
 	DescribeTable("errors when the Promise can't run as steps",
 		func(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, message string) {
 			_, err := steps.Build(promise, "v1.2.0", workflowType)
@@ -80,18 +104,15 @@ var _ = Describe("Build", func() {
 		Entry("pipeline step has neither configure nor delete",
 			storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
 			platformv1alpha1.WorkflowTypeResource, `step "db"`),
-		Entry("more than one request pipeline step",
-			storedPromise(dbStep("a"), platformv1.Step{ID: "cache", Pipeline: dbStep("b").Pipeline}),
-			platformv1alpha1.WorkflowTypeResource, "at most one pipeline step and one manifests step"),
-		Entry("more than one Promise pipeline step",
-			storedPromiseWithPromiseSteps(dbStep("a"), platformv1.Step{ID: "cache", Pipeline: dbStep("b").Pipeline}),
-			platformv1alpha1.WorkflowTypePromise, "at most one pipeline step and one manifests step"),
-		Entry("more than one request manifests step",
-			storedPromise(manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests}),
-			platformv1alpha1.WorkflowTypeResource, "at most one pipeline step and one manifests step"),
-		Entry("more than one Promise manifests step",
-			storedPromiseWithPromiseSteps(manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests}),
-			platformv1alpha1.WorkflowTypePromise, "at most one pipeline step and one manifests step"),
+		Entry("more than one request step with a delete pipeline",
+			storedPromise(stepWithDeletePipeline("db"), stepWithDeletePipeline("cache")),
+			platformv1alpha1.WorkflowTypeResource, "at most one step with a delete pipeline"),
+		Entry("more than one Promise step with a delete pipeline",
+			storedPromiseWithPromiseSteps(stepWithDeletePipeline("db"), stepWithDeletePipeline("cache")),
+			platformv1alpha1.WorkflowTypePromise, "at most one step with a delete pipeline"),
+		Entry("steps that need each other in a loop",
+			storedPromise(pipelineStepNamed("db", "network"), pipelineStepNamed("network", "db")),
+			platformv1alpha1.WorkflowTypeResource, "steps need each other in a loop"),
 		Entry("step with both a pipeline and manifests",
 			storedPromise(platformv1.Step{ID: "db", Pipeline: dbStep("a").Pipeline, Manifests: manifestsStep().Manifests}),
 			platformv1alpha1.WorkflowTypeResource, `step "db" has both`),
