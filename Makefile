@@ -281,6 +281,10 @@ run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against cluster
 run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
 	$(RUN_SYSTEM_TESTS) ./test/system/v1/
 
+.PHONY: perf-test
+perf-test: ## Measure a manifests-only Promise rollout on an existing Kind cluster (PERF_N=100)
+	go test -tags=perf -count=1 -timeout=30m -v ./test/system/v1 -args -ginkgo.label-filter=perf -ginkgo.v
+
 .PHONY: run-system-test-v1alpha1
 run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
 	$(RUN_SYSTEM_TESTS) ./test/system/

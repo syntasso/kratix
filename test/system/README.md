@@ -16,6 +16,33 @@ GINKGO_PROCS=--procs=4 make system-test  # cap parallelism
 The suite runs in parallel, one ginkgo process per core. On a machine with many
 cores that may overload the kind apiserver. `GINKGO_PROCS` caps this.
 
+## Measure a manifests rollout
+
+Use a disposable Kind cluster running the build under test. Run the benchmark
+alone, since it temporarily enables the v1 Promise API if needed.
+
+```sh
+make perf-test                                    # 100 requests on kind-platform
+PLATFORM_CONTEXT=kind-bench PERF_N=10 make perf-test
+```
+
+The opt-in `perf` build tag keeps this out of ordinary system tests. Each run
+reserves the `kratix-manifests-benchmark` namespace and creates a unique
+Promise and request API. Once all Works contain the blue ConfigMap,
+the benchmark patches the Promise to green. It
+watches for the new content on each original Work and counts each UID once.
+Cleanup removes the Promise and namespace and restores the v1 serving flag.
+
+The table and JSON line report elapsed time from the start of the patch to
+the observed 50th, 95th and last Work updates, plus Works per second. The
+selector deliberately matches no Destination. This measures controller fan-out
+through Work updates and excludes pipeline Jobs and downstream delivery.
+Compare repeated runs with the same request count, cluster resources and
+controller settings. There is no pass/fail speed threshold.
+
+Adapted from [Phillip Morton's performance rig](https://github.com/syntasso/kratix/pull/844),
+including its Kubernetes client setup and nearest-rank percentile calculation.
+
 ## Adding a spec
 
 Default to parallel and unlabelled. Give every resource a unique name (promise,
