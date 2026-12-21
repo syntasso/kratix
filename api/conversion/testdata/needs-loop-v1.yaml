@@ -1,0 +1,21 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: database
+spec:
+  resource:
+    steps:
+      - id: a
+        needs: [b]
+        pipeline:
+          configure:
+            containers:
+              - name: a-configure
+                image: ghcr.io/acme/a-configure:1.0
+      - id: b
+        needs: [a, missing]
+        pipeline:
+          configure:
+            containers:
+              - name: b-configure
+                image: ghcr.io/acme/b-configure:1.0

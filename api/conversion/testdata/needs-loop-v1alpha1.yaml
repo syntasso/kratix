@@ -1,0 +1,24 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: database
+spec:
+  workflows:
+    resource:
+      configure:
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: a
+          spec:
+            containers:
+              - name: a-configure
+                image: ghcr.io/acme/a-configure:1.0
+        - apiVersion: platform.kratix.io/v1alpha1
+          kind: Pipeline
+          metadata:
+            name: b
+          spec:
+            containers:
+              - name: b-configure
+                image: ghcr.io/acme/b-configure:1.0

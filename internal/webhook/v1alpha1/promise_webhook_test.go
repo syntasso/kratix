@@ -597,13 +597,18 @@ resource:
             - name: backup
               image: ghcr.io/acme/backup:1.0
 `
-		v1WrittenPromise := func(specYAML string) *platformv1alpha1.Promise {
-			v1Promise := &platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}}
-			Expect(yaml.UnmarshalStrict([]byte(specYAML), &v1Promise.Spec)).To(Succeed())
+		v1WrittenPromiseWithSpec := func(spec platformv1.PromiseSpec) *platformv1alpha1.Promise {
+			v1Promise := &platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}, Spec: spec}
 			v1Promise.Spec.API = RawExtension(newCRD)
 			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
 			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 			return promise
+		}
+
+		v1WrittenPromise := func(specYAML string) *platformv1alpha1.Promise {
+			var spec platformv1.PromiseSpec
+			Expect(yaml.UnmarshalStrict([]byte(specYAML), &spec)).To(Succeed())
+			return v1WrittenPromiseWithSpec(spec)
 		}
 
 		It("admits it on create and update when its spec is what the v1 spec gives", func() {
@@ -706,6 +711,40 @@ resource:
             permissions: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
 `, `step "teardown" in spec.resource.steps sets pipeline.delete.rbac.permissions`),
 		)
+
+		DescribeTable("refuses steps whose needs can't be followed, naming the problem",
+			func(spec platformv1.PromiseSpec, expectedErr string) {
+				promise := v1WrittenPromiseWithSpec(spec)
+
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+
+				_, err = validator.ValidateUpdate(ctx, promise, promise)
+				Expect(err).To(MatchError(ContainSubstring(expectedErr)))
+			},
+			Entry("a step that needs a missing step",
+				resourceSteps(pipelineStep("db", "network")),
+				`spec.resource.steps: step "db" needs "network", which is not a step here`),
+			Entry("a loop",
+				resourceSteps(pipelineStep("network", "db"), pipelineStep("db", "network")),
+				`spec.resource.steps: steps need each other in a loop: network -> db -> network`),
+			Entry("a step that needs itself",
+				promiseSteps(pipelineStep("install", "install")),
+				`spec.promise.steps: steps need each other in a loop: install -> install`),
+			Entry("a reserved id",
+				resourceSteps(pipelineStep("self")),
+				`spec.resource.steps: step "self" has a reserved id; self, promise, each and global are reserved`),
+			Entry("two steps with the same id",
+				resourceSteps(pipelineStep("db"), manifestsStep("db")),
+				`spec.resource.steps: more than one step has the id "db"`),
+		)
+
+		It("accepts steps with valid needs", func() {
+			promise := v1WrittenPromiseWithSpec(resourceSteps(pipelineStep("network"), manifestsStep("db", "network")))
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
 
 		It("admits rbac.serviceAccount", func() {
 			promise := v1WrittenPromise(`
@@ -950,4 +989,24 @@ func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise
 	src.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}
 	dst.TypeMeta = metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}
 	return converter.ConvertObject(context.Background(), src, dst)
+}
+
+func resourceSteps(steps ...platformv1.Step) platformv1.PromiseSpec {
+	return platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: steps}}
+}
+
+func promiseSteps(steps ...platformv1.Step) platformv1.PromiseSpec {
+	return platformv1.PromiseSpec{Promise: platformv1.StepsSpec{Steps: steps}}
+}
+
+func pipelineStep(id string, needs ...string) platformv1.Step {
+	return platformv1.Step{ID: id, Needs: needs, Pipeline: &platformv1.PipelineStep{
+		Configure: &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "a", Image: "a"}}},
+	}}
+}
+
+func manifestsStep(id string, needs ...string) platformv1.Step {
+	return platformv1.Step{ID: id, Needs: needs, Manifests: []runtime.RawExtension{
+		{Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"dbs"}}`)},
+	}}
 }

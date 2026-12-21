@@ -1,0 +1,20 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: database
+spec:
+  resource:
+    steps:
+      - id: db
+        needs: [network]
+        pipeline:
+          configure:
+            containers:
+              - name: db-configure
+                image: ghcr.io/acme/db-configure:1.0
+      - id: network
+        pipeline:
+          configure:
+            containers:
+              - name: network-configure
+                image: ghcr.io/acme/network-configure:1.0

@@ -277,15 +277,19 @@ func configFromV1(promise, resource platformv1.StepsSpec) platformv1alpha1.Workf
 
 func stepsFromWorkflows(triggers platformv1alpha1.WorkflowTriggers) ([]platformv1.Step, error) {
 	var steps []platformv1.Step
-	for _, pipeline := range triggers.Configure {
+	for i, pipeline := range triggers.Configure {
 		spec, metadata, err := pipelineFromUnstructured(pipeline)
 		if err != nil {
 			return nil, err
 		}
-		steps = append(steps, platformv1.Step{
+		step := platformv1.Step{
 			ID:       pipeline.GetName(),
 			Pipeline: &platformv1.PipelineStep{Metadata: metadata, Configure: spec},
-		})
+		}
+		if i > 0 {
+			step.Needs = []string{triggers.Configure[i-1].GetName()}
+		}
+		steps = append(steps, step)
 	}
 
 	for _, pipeline := range triggers.Delete {
@@ -337,7 +341,7 @@ func pipelineFromUnstructured(pipeline unstructured.Unstructured) (*platformv1al
 
 func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTriggers, error) {
 	var triggers platformv1alpha1.WorkflowTriggers
-	for _, step := range steps {
+	for _, step := range stepsInV1alpha1Order(steps) {
 		if step.Pipeline == nil {
 			continue
 		}
@@ -357,6 +361,56 @@ func workflowsFromSteps(steps []platformv1.Step) (platformv1alpha1.WorkflowTrigg
 		}
 	}
 	return triggers, nil
+}
+
+func stepsInV1alpha1Order(steps []platformv1.Step) []platformv1.Step {
+	var orderedSteps []platformv1.Step
+	alreadyOrderedStepIDs := map[string]bool{}
+	for range steps {
+		nextStep, found := findFirstStepWithAllNeedsAlreadyOrdered(steps, alreadyOrderedStepIDs)
+		if !found {
+			return append(orderedSteps, stepsNotYetOrdered(steps, alreadyOrderedStepIDs)...)
+		}
+		orderedSteps = append(orderedSteps, nextStep)
+		alreadyOrderedStepIDs[nextStep.ID] = true
+	}
+	return orderedSteps
+}
+
+func findFirstStepWithAllNeedsAlreadyOrdered(
+	steps []platformv1.Step, alreadyOrderedStepIDs map[string]bool,
+) (platformv1.Step, bool) {
+	for _, step := range steps {
+		if alreadyOrderedStepIDs[step.ID] {
+			continue
+		}
+		if allNeedsAlreadyOrdered(step, alreadyOrderedStepIDs) {
+			return step, true
+		}
+	}
+	return platformv1.Step{}, false
+}
+
+// A step can go next in the list when either:
+//  1. it has no needs, or
+//  2. every step it needs is already in the list.
+func allNeedsAlreadyOrdered(step platformv1.Step, alreadyOrderedStepIDs map[string]bool) bool {
+	for _, neededID := range step.Needs {
+		if !alreadyOrderedStepIDs[neededID] {
+			return false
+		}
+	}
+	return true
+}
+
+func stepsNotYetOrdered(steps []platformv1.Step, alreadyOrderedStepIDs map[string]bool) []platformv1.Step {
+	var notYetOrdered []platformv1.Step
+	for _, step := range steps {
+		if !alreadyOrderedStepIDs[step.ID] {
+			notYetOrdered = append(notYetOrdered, step)
+		}
+	}
+	return notYetOrdered
 }
 
 func pipelineToUnstructured(id string, metadata *platformv1.PipelineMetadata, spec *platformv1alpha1.PipelineSpec) (unstructured.Unstructured, error) {

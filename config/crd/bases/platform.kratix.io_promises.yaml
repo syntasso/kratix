@@ -101,7 +101,8 @@ spec:
                         id:
                           description: 'The step''s name in this Promise: lowercase
                             letters, digits and ''-'', up to 63 characters. It names
-                            and labels the step''s Kubernetes objects.'
+                            and labels the step''s Kubernetes objects. self, promise,
+                            each and global are reserved.'
                           maxLength: 63
                           minLength: 1
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -113,6 +114,12 @@ spec:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           type: array
+                        needs:
+                          description: Steps this one runs after, and is deleted before
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
                         pipeline:
                           description: Runs containers in a Kubernetes Job
                           properties:
@@ -527,7 +534,8 @@ spec:
                         id:
                           description: 'The step''s name in this Promise: lowercase
                             letters, digits and ''-'', up to 63 characters. It names
-                            and labels the step''s Kubernetes objects.'
+                            and labels the step''s Kubernetes objects. self, promise,
+                            each and global are reserved.'
                           maxLength: 63
                           minLength: 1
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -539,6 +547,12 @@ spec:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           type: array
+                        needs:
+                          description: Steps this one runs after, and is deleted before
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
                         pipeline:
                           description: Runs containers in a Kubernetes Job
                           properties:
