@@ -2,6 +2,7 @@ package lib_test
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 )
 
@@ -74,7 +76,7 @@ var _ = Describe("Reader", func() {
 		v1alpha1.AddToScheme(scheme)
 
 		fakeClient = fake.NewSimpleDynamicClient(scheme,
-			newUnstructured("group/version", "TheKind", "ns-foo", "name-foo"),
+			newUnstructured("ns-foo", "name-foo"),
 			&promise,
 		)
 
@@ -89,6 +91,132 @@ var _ = Describe("Reader", func() {
 	AfterEach(func() {
 		outputLog.Close()
 		Expect(os.RemoveAll(tempDir)).To(Succeed())
+	})
+
+	Describe("dry-run pipeline input", func() {
+		var request *unstructured.Unstructured
+
+		BeforeEach(func() {
+			GinkgoT().Setenv("KRATIX_DRY_RUN", "true")
+			request = newUnstructured("ns-foo", "name-foo")
+			request.SetLabels(map[string]string{
+				"kratix.io/dry-run":                 "true",
+				"kratix.io/dry-run-owner":           "preview",
+				"kratix.io/dry-run-owner-namespace": "ns-foo",
+			})
+			request.SetAnnotations(map[string]string{
+				"kratix.io/dry-run-resource-name":      "service",
+				"kratix.io/dry-run-resource-namespace": "production",
+				"kratix.io/dry-run-resource-metadata": `{
+					"labels": {"team":"blue","kratix.io/project":"catalogue","kratix.io/dry-run":"false",
+						"kratix.io/dry-run-owner":"other","kratix.io/dry-run-owner-namespace":"elsewhere"},
+					"annotations": {"commit":"new","pr":"123","kratix.io/dry-run-resource-name":"other",
+						"kratix.io/dry-run-resource-namespace":"elsewhere","kratix.io/dry-run-resource-metadata":"hidden"}
+				}`,
+			})
+		})
+
+		readInput := func() *unstructured.Unstructured {
+			GinkgoHelper()
+			Expect(subject.Run(ctx)).To(Succeed())
+			data, err := os.ReadFile(params.GetObjectPath())
+			Expect(err).NotTo(HaveOccurred())
+			var object unstructured.Unstructured
+			Expect(yaml.Unmarshal(data, &object)).To(Succeed())
+			return &object
+		}
+
+		It("falls back to the temporary request on lookup failure without exposing transport", func() {
+			client := fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
+			client.PrependReactor("get", "thekinds", func(action testing.Action) (bool, runtime.Object, error) {
+				if action.GetNamespace() == "production" {
+					return true, nil, errors.New("lookup failed")
+				}
+				return false, nil, nil
+			})
+			fakeClient = client
+
+			input := readInput()
+			Expect(input.GetName()).To(Equal("name-foo"))
+			Expect(input.GetNamespace()).To(Equal("ns-foo"))
+			Expect(input.GetAnnotations()).To(Equal(map[string]string{
+				"kratix.io/dry-run-resource-name":      "service",
+				"kratix.io/dry-run-resource-namespace": "production",
+				"commit":                               "new",
+				"pr":                                   "123",
+			}))
+		})
+
+		It("leaves the request unchanged outside a dry run", func() {
+			GinkgoT().Setenv("KRATIX_DRY_RUN", "false")
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
+
+			input := readInput()
+			Expect(input.GetName()).To(Equal("name-foo"))
+			Expect(input.GetLabels()).To(Equal(request.GetLabels()))
+			Expect(input.GetAnnotations()).To(Equal(request.GetAnnotations()))
+		})
+
+		It("reports malformed proposed metadata", func() {
+			request.SetAnnotations(map[string]string{"kratix.io/dry-run-resource-metadata": "{"})
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
+
+			Expect(subject.Run(ctx)).To(MatchError(ContainSubstring("kratix.io/dry-run-resource-metadata")))
+		})
+
+		It("overlays proposed keys on live metadata without transferring dry-run controls", func() {
+			live := newUnstructured("production", "service")
+			live.SetUID("live-uid")
+			live.SetLabels(map[string]string{"team": "red", "env": "prod"})
+			live.SetAnnotations(map[string]string{"commit": "old", "ticket": "42"})
+			live.Object["spec"] = map[string]interface{}{"test": "old"}
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, live)
+
+			input := readInput()
+			Expect(input.GetName()).To(Equal("service"))
+			Expect(input.GetNamespace()).To(Equal("production"))
+			Expect(string(input.GetUID())).To(Equal("live-uid"))
+			Expect(input.Object["spec"]).To(HaveKeyWithValue("test", "bar"))
+			Expect(input.GetLabels()).To(Equal(map[string]string{
+				"team": "blue", "env": "prod", "kratix.io/project": "catalogue",
+			}))
+			Expect(input.GetAnnotations()).To(Equal(map[string]string{
+				"commit": "new", "pr": "123", "ticket": "42",
+			}))
+		})
+
+		It("adds annotations to an unannotated live request without adding labels", func() {
+			live := newUnstructured("production", "service")
+			annotations := request.GetAnnotations()
+			annotations["kratix.io/dry-run-resource-metadata"] = `{"annotations":{"pr":"123"}}`
+			request.SetAnnotations(annotations)
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, live)
+
+			input := readInput()
+			Expect(input.GetAnnotations()).To(Equal(map[string]string{"pr": "123"}))
+			Expect(input.GetLabels()).To(BeNil())
+		})
+
+		It("keeps the intended identity and Kratix labels for a new request", func() {
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
+
+			input := readInput()
+			Expect(input.GetName()).To(Equal("service"))
+			Expect(input.GetNamespace()).To(Equal("production"))
+			Expect(input.GetLabels()).To(Equal(map[string]string{
+				"kratix.io/dry-run":                 "true",
+				"kratix.io/dry-run-owner":           "preview",
+				"kratix.io/dry-run-owner-namespace": "ns-foo",
+				"team":                              "blue",
+				"kratix.io/project":                 "catalogue",
+			}))
+			Expect(input.GetAnnotations()).To(Equal(map[string]string{
+				"kratix.io/dry-run-resource-name":      "service",
+				"kratix.io/dry-run-resource-namespace": "production",
+				"commit":                               "new",
+				"pr":                                   "123",
+			}))
+		})
 	})
 
 	It("should write the object to a file", func() {
@@ -119,11 +247,11 @@ var _ = Describe("Reader", func() {
 	})
 })
 
-func newUnstructured(apiVersion, kind, namespace, name string) *unstructured.Unstructured {
+func newUnstructured(namespace, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
-			"apiVersion": apiVersion,
-			"kind":       kind,
+			"apiVersion": "group/version",
+			"kind":       "TheKind",
 			"metadata": map[string]interface{}{
 				"namespace": namespace,
 				"name":      name,

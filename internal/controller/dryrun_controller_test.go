@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -278,7 +279,7 @@ spec:
 				})).To(Succeed())
 			}
 
-			componentOutput := func() map[string]string {
+			componentOutput := func(spec string) map[string]string {
 				GinkgoHelper()
 				gvk, _, err := promise.GetAPI()
 				Expect(err).NotTo(HaveOccurred())
@@ -288,10 +289,11 @@ metadata:
   name: component
   namespace: default
   labels:
-    %s: preview
-spec:
-  size: small
-`, gvk.GroupVersion().String(), gvk.Kind, v1alpha1.ParentResourceNameLabel)}
+    kratix.io/parent-resource-name: preview
+    team: payments
+  annotations:
+    commit: abc
+%s`, gvk.GroupVersion().String(), gvk.Kind, spec)}
 			}
 
 			summary := func() string {
@@ -351,6 +353,71 @@ spec:
 					Scheme:    scheme.Scheme,
 					Log:       ctrl.Log.WithName("DryRun"),
 				}
+			})
+
+			It("skips legacy flat previews but still finalises them on deletion", func() {
+				legacy := &v1alpha1.DryRun{ObjectMeta: dryRun.ObjectMeta}
+				legacy.Spec.PromiseRef = dryRun.Spec.PromiseRef
+				legacy.Spec.ResourceRequestRef = dryRun.Spec.ResourceRequestRef
+				legacy.Finalizers = []string{"kratix.io/dry-run-cleanup"}
+				Expect(json.Unmarshal([]byte(`{"size":"large"}`), &legacy.Spec.Resource)).To(Succeed())
+				Expect(fakeK8sClient.Create(ctx, legacy)).To(Succeed())
+
+				reconcileOnce(legacy)
+				reconcileOnce(legacy)
+				Expect(bindingsIn(legacy.Namespace)).To(BeEmpty())
+
+				Expect(fakeK8sClient.Delete(ctx, legacy)).To(Succeed())
+				reconcileOnce(legacy)
+				err := fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(legacy), &v1alpha1.DryRun{})
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			})
+
+			It("removes stale metadata and lookup annotations when the preview changes", func() {
+				dryRun.Spec.Resource.Metadata = map[string]map[string]string{"labels": {"team": "payments"}}
+				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+				rr := reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+				annotations := rr.GetAnnotations()
+				Expect(annotations).To(HaveKey("kratix.io/dry-run-resource-metadata"))
+				Expect(annotations).To(HaveKeyWithValue("kratix.io/dry-run-resource-name", "existing-request"))
+				annotations["preserve"] = "yes"
+				rr.SetAnnotations(annotations)
+				Expect(fakeK8sClient.Update(ctx, rr)).To(Succeed())
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(dryRun), dryRun)).To(Succeed())
+				dryRun.Spec.Resource.Metadata = nil
+				dryRun.Spec.ResourceRequestRef.Name = ""
+				Expect(fakeK8sClient.Update(ctx, dryRun)).To(Succeed())
+				reconcileOnce(dryRun)
+
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(rr), rr)).To(Succeed())
+				Expect(rr.GetAnnotations()).To(Equal(map[string]string{"preserve": "yes"}))
+			})
+
+			It("keeps proposed metadata separate from request ownership and live lookup", func() {
+				const metadata = `{
+					"labels":{"team":"payments","kratix.io/dry-run":"false","kratix.io/dry-run-owner":"other","kratix.io/dry-run-owner-namespace":"other"},
+					"annotations":{"commit":"abc","kratix.io/dry-run-resource-name":"wrong","kratix.io/dry-run-resource-namespace":"wrong"}
+				}`
+				dryRun.Labels = map[string]string{"team": "outer"}
+				dryRun.Annotations = map[string]string{"commit": "outer"}
+				dryRun.Spec.ResourceRequestRef.Namespace = "team-a"
+				Expect(json.Unmarshal([]byte(`{"spec":{"size":"small"},"metadata":`+metadata+`}`), &dryRun.Spec.Resource)).To(Succeed())
+				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+
+				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+				rr := reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+				Expect(rr.Object["spec"]).To(Equal(map[string]any{"size": "small"}))
+				Expect(rr.GetLabels()).To(Equal(map[string]string{
+					"kratix.io/dry-run":                 "true",
+					"kratix.io/dry-run-owner":           "preview",
+					"kratix.io/dry-run-owner-namespace": "default",
+				}))
+				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-name", "existing-request"))
+				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-namespace", "team-a"))
+				Expect(rr.GetAnnotations()).NotTo(HaveKey("commit"))
+				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-metadata", MatchJSON(metadata)))
 			})
 
 			for _, field := range resourcePipelineNamespaceFields {
@@ -421,13 +488,19 @@ spec:
 
 					It("raises component DryRuns from the dry-run Works in the request's namespace", func() {
 						reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
-						writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput())
+						writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput("spec: {size: small}"))
 
 						reconcileOnce(dryRun)
 
 						children := &v1alpha1.DryRunList{}
 						Expect(fakeK8sClient.List(ctx, children, client.InNamespace(dryRun.Namespace))).To(Succeed())
-						Expect(children.Items).To(ContainElement(HaveField("Spec.ResourceRequestRef.Name", "component")))
+						var child v1alpha1.DryRun
+						Expect(children.Items).To(ContainElement(HaveField("Spec.ResourceRequestRef.Name", "component"), &child))
+						Expect(child.Spec.Resource.Spec.Raw).To(MatchJSON(`{"size":"small"}`))
+						Expect(child.Spec.Resource.Metadata).To(Equal(map[string]map[string]string{
+							"labels":      {"kratix.io/parent-resource-name": "preview", "team": "payments"},
+							"annotations": {"commit": "abc"},
+						}))
 					})
 				})
 			}
@@ -701,16 +774,18 @@ spec:
 
 				It("raises component DryRuns in the DryRun's namespace", func() {
 					reconcileUntilRequestExists(dryRun, requestName, dryRunNamespace)
-					writeWork("component-output", dryRunNamespace, requestName, dryRunNamespace, true, componentOutput())
+					writeWork("component-output", dryRunNamespace, requestName, dryRunNamespace, true, componentOutput(""))
 
 					reconcileOnce(dryRun)
 
 					children := &v1alpha1.DryRunList{}
 					Expect(fakeK8sClient.List(ctx, children, client.InNamespace(dryRun.Namespace))).To(Succeed())
+					var child v1alpha1.DryRun
 					Expect(children.Items).To(ContainElement(SatisfyAll(
 						HaveField("Spec.ResourceRequestRef.Name", "component"),
 						HaveField("Spec.ResourceRequestRef.Namespace", "default"),
-					)))
+					), &child))
+					Expect(child.Spec.Resource.Spec.Raw).To(MatchJSON(`{}`))
 				})
 
 				It("gives a same-named DryRun in another namespace its own throwaway request", func() {
