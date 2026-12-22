@@ -15,7 +15,7 @@ const (
 	maxNameLength = 63
 )
 
-func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action,
+func inputHash(obj *unstructured.Unstructured, step GraphStep, action platformv1alpha1.Action,
 	hashesOfNeededSteps map[string]string,
 ) (string, error) {
 	input := map[string]any{

@@ -19,15 +19,23 @@ type Graph struct {
 	Promise        *platformv1alpha1.Promise
 	PromiseVersion string
 	WorkflowType   platformv1alpha1.Type
-	Steps          []Step
+	Steps          []GraphStep
 }
 
-// Step is either a pipeline step or a manifests step.
-type Step struct {
+// GraphStep is either a pipeline step or a manifests step.
+type GraphStep struct {
 	ID        string
 	Needs     []string `json:",omitempty"`
 	Pipeline  *platformv1.PipelineStep
 	Manifests []runtime.RawExtension
+}
+
+func (g *GraphStep) IsPipeline() bool {
+	return g.Pipeline != nil
+}
+
+func (g *GraphStep) IsManifests() bool {
+	return len(g.Manifests) > 0
 }
 
 func Build(promise *platformv1alpha1.Promise, promiseVersion string, workflowType platformv1alpha1.Type) (Graph, error) {
@@ -52,12 +60,12 @@ func Build(promise *platformv1alpha1.Promise, promiseVersion string, workflowTyp
 		case step.Pipeline != nil && len(step.Manifests) > 0:
 			return Graph{}, fmt.Errorf("step %q has both a pipeline and manifests", step.ID)
 		case len(step.Manifests) > 0:
-			graph.Steps = append(graph.Steps, Step{ID: step.ID, Needs: step.Needs, Manifests: step.Manifests})
+			graph.Steps = append(graph.Steps, GraphStep{ID: step.ID, Needs: step.Needs, Manifests: step.Manifests})
 		case step.Pipeline != nil && (step.Pipeline.Configure != nil || step.Pipeline.Delete != nil):
 			if step.Pipeline.Delete != nil {
 				stepsWithDeletePipeline++
 			}
-			graph.Steps = append(graph.Steps, Step{ID: step.ID, Needs: step.Needs, Pipeline: step.Pipeline})
+			graph.Steps = append(graph.Steps, GraphStep{ID: step.ID, Needs: step.Needs, Pipeline: step.Pipeline})
 		default:
 			return Graph{}, fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
 		}

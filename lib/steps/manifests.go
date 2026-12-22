@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/compression"
@@ -18,34 +18,36 @@ import (
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
-func manifestsStepWork(graph Graph, step Step, obj *unstructured.Unstructured,
-	lastObservedStepStatuses []platformv1alpha1.StepStatus,
-	hashesOfNeededSteps map[string]string, neededStepsNotYetSucceeded []string, now time.Time,
-) (*platformv1alpha1.Work, platformv1alpha1.StepStatus, error) {
-	work, err := newManifestsWork(graph, step, obj)
+func (d stepDecider) decideManifestsStep(step GraphStep, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
+) ([]client.Object, platformv1alpha1.StepStatus, error) {
+	work, err := newManifestsWork(d.graph, step, d.obj)
+	if err != nil {
+		return nil, platformv1alpha1.StepStatus{}, err
+	}
+	hash, err := manifestsStepHash(work.Spec, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
 
-	stepHash, err := manifestsStepHash(work.Spec, hashesOfNeededSteps)
-	if err != nil {
-		return nil, platformv1alpha1.StepStatus{}, err
-	}
+	lastObservedStepStatus := findStepStatusWithHash(d.lastObservedStepStatuses, step.ID, hash)
 	stepStatus := platformv1alpha1.StepStatus{
-		ID: step.ID, Hash: stepHash, Phase: platformv1alpha1.StepPhaseSucceeded, LastTransitionTime: metav1.NewTime(now),
-		Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
+		ID: step.ID, Hash: hash, Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
 	}
+
+	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
 	if len(neededStepsNotYetSucceeded) > 0 {
 		stepStatus.Phase = platformv1alpha1.StepPhasePending
 		stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
+		stepStatus.LastTransitionTime = d.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
+		return nil, stepStatus, nil
 	}
-	if last := findStepStatusWithHash(lastObservedStepStatuses, step.ID, stepHash); last != nil && last.Phase == stepStatus.Phase {
-		stepStatus.LastTransitionTime = last.LastTransitionTime
-	}
-	return work, stepStatus, nil
+
+	stepStatus.Phase = platformv1alpha1.StepPhaseSucceeded
+	stepStatus.LastTransitionTime = d.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
+	return []client.Object{work}, stepStatus, nil
 }
 
-func newManifestsWork(graph Graph, step Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
+func newManifestsWork(graph Graph, step GraphStep, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
 	var manifests platformv1alpha1.Dependencies
 	for _, manifest := range step.Manifests {
 		var object map[string]any

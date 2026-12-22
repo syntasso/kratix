@@ -7,14 +7,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func pipelineSpec(step Step, action platformv1alpha1.Action) *platformv1alpha1.PipelineSpec {
+func pipelineSpec(step GraphStep, action platformv1alpha1.Action) *platformv1alpha1.PipelineSpec {
 	if action == platformv1alpha1.WorkflowActionDelete {
 		return step.Pipeline.Delete
 	}
 	return step.Pipeline.Configure
 }
 
-func pipelineResources(graph Graph, step Step, obj *unstructured.Unstructured, action platformv1alpha1.Action,
+func pipelineResources(graph Graph, step GraphStep, obj *unstructured.Unstructured, action platformv1alpha1.Action,
 ) (platformv1alpha1.PipelineJobResources, error) {
 	pipeline := &platformv1alpha1.Pipeline{ObjectMeta: metav1.ObjectMeta{Name: step.ID}}
 	if metadata := step.Pipeline.Metadata; metadata != nil {
