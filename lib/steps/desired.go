@@ -32,19 +32,19 @@ type Desired struct {
 // finished for the current input is not run again, even if its Job is gone. A manifests step is its Work,
 // which the caller writes in place, and has succeeded once that is written. A step waits as Pending
 // until every step it needs has succeeded, and its hash includes theirs, so it runs again after them.
-func DesiredForConfigure(resourceOrPromiseSteps ResourceOrPromiseSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
+func DesiredForConfigure(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
 ) (Desired, error) {
-	return desiredFor(resourceOrPromiseSteps, obj, observed, now, platformv1alpha1.WorkflowActionConfigure)
+	return desiredFor(workflowSteps, obj, observed, now, platformv1alpha1.WorkflowActionConfigure)
 }
 
 // DesiredForDelete does the same for the delete pipeline of each step that has one. It waits for any other
 // Job of the step, such as a configure Job still running, to finish first.
-func DesiredForDelete(resourceOrPromiseSteps ResourceOrPromiseSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
+func DesiredForDelete(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
 ) (Desired, error) {
-	return desiredFor(resourceOrPromiseSteps, obj, observed, now, platformv1alpha1.WorkflowActionDelete)
+	return desiredFor(workflowSteps, obj, observed, now, platformv1alpha1.WorkflowActionDelete)
 }
 
-func desiredFor(resourceOrPromiseSteps ResourceOrPromiseSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
+func desiredFor(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
 	action platformv1alpha1.Action,
 ) (Desired, error) {
 	lastObservedStepStatuses, err := ReadStatus(obj)
@@ -52,12 +52,12 @@ func desiredFor(resourceOrPromiseSteps ResourceOrPromiseSteps, obj *unstructured
 		return Desired{}, err
 	}
 	builder := desiredStateBuilder{
-		resourceOrPromiseSteps: resourceOrPromiseSteps, obj: obj, observed: observed, now: now, action: action,
+		workflowSteps: workflowSteps, obj: obj, observed: observed, now: now, action: action,
 		lastObservedStepStatuses: lastObservedStepStatuses,
 	}
 
 	var desired Desired
-	for _, step := range resourceOrPromiseSteps.StepsInTraversalOrder {
+	for _, step := range workflowSteps.StepsInTraversalOrder {
 		if stepHasNothingToRunFor(step, action) {
 			continue
 		}
@@ -73,7 +73,7 @@ func desiredFor(resourceOrPromiseSteps ResourceOrPromiseSteps, obj *unstructured
 }
 
 type desiredStateBuilder struct {
-	resourceOrPromiseSteps   ResourceOrPromiseSteps
+	workflowSteps            WorkflowSteps
 	obj                      *unstructured.Unstructured
 	observed                 Observed
 	now                      time.Time
@@ -141,7 +141,7 @@ func (b desiredStateBuilder) desiredForPipelineStep(step platformv1.Step, status
 }
 
 func (b desiredStateBuilder) newJobWithItsObjects(step platformv1.Step, name string) ([]client.Object, error) {
-	resources, err := pipelineResources(b.resourceOrPromiseSteps, step, b.obj, b.action)
+	resources, err := pipelineResources(b.workflowSteps, step, b.obj, b.action)
 	if err != nil {
 		return nil, err
 	}

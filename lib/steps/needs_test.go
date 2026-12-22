@@ -14,13 +14,13 @@ import (
 )
 
 var _ = Describe("DesiredForConfigure for steps with needs", func() {
-	readResourceSteps := func(specSteps ...platformv1.Step) steps.ResourceOrPromiseSteps {
-		resourceSteps, err := steps.ReadResourceOrPromiseSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+	readResourceSteps := func(specSteps ...platformv1.Step) steps.WorkflowSteps {
+		resourceSteps, err := steps.ReadWorkflowSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 		return resourceSteps
 	}
 
-	desiredFor := func(resourceSteps steps.ResourceOrPromiseSteps, jobs ...batchv1.Job) steps.Desired {
+	desiredFor := func(resourceSteps steps.WorkflowSteps, jobs ...batchv1.Job) steps.Desired {
 		desired, err := steps.DesiredForConfigure(resourceSteps, request("my-db", map[string]any{"size": "small"}), steps.Observed{Jobs: jobs}, time.Now())
 		Expect(err).NotTo(HaveOccurred())
 		return desired

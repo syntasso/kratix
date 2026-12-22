@@ -13,7 +13,7 @@ var _ = Describe("Build", func() {
 	It("reads the request steps from the Promise's v1 spec", func() {
 		promise := storedPromise(dbStep("acme/provision:1.0"))
 
-		resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err := steps.ReadWorkflowSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resourceSteps.Promise).To(BeIdenticalTo(promise))
@@ -27,7 +27,7 @@ var _ = Describe("Build", func() {
 	It("reads the Promise's own steps from the Promise's v1 spec", func() {
 		promise := storedPromiseWithPromiseSteps(dbStep("acme/setup:1.0"))
 
-		promiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+		promiseSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(promiseSteps.WorkflowType).To(Equal(platformv1alpha1.WorkflowTypePromise))
@@ -42,10 +42,10 @@ var _ = Describe("Build", func() {
 				promise = storedPromiseWithPromiseSteps(manifestsStep(), dbStep("acme/setup:1.0"))
 			}
 
-			resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", workflowType)
+			workflowSteps, err := steps.ReadWorkflowSteps(promise, "", workflowType)
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(resourceOrPromiseSteps.StepsInTraversalOrder).To(ConsistOf(
+			Expect(workflowSteps.StepsInTraversalOrder).To(ConsistOf(
 				SatisfyAll(HaveField("ID", "dependencies"), HaveField("Pipeline", BeNil()), HaveField("Manifests", HaveLen(1))),
 				SatisfyAll(HaveField("ID", "db"), HaveField("Pipeline", Not(BeNil()))),
 			))
@@ -57,7 +57,7 @@ var _ = Describe("Build", func() {
 			Delete: dbStep("acme/teardown:1.0").Pipeline.Configure,
 		}})
 
-		resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err := steps.ReadWorkflowSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resourceSteps.StepsInTraversalOrder).To(ConsistOf(HaveField("ID", "db")))
@@ -66,7 +66,7 @@ var _ = Describe("Build", func() {
 	It("reads each step's needs, and lists the steps in the order they run", func() {
 		promise := storedPromise(pipelineStepNamed("db", "network"), pipelineStepNamed("network"))
 
-		resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err := steps.ReadWorkflowSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resourceSteps.StepsInTraversalOrder).To(HaveExactElements(
@@ -81,7 +81,7 @@ var _ = Describe("Build", func() {
 			manifestsStep(), platformv1.Step{ID: "more", Manifests: manifestsStep().Manifests},
 		)
 
-		resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err := steps.ReadWorkflowSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resourceSteps.StepsInTraversalOrder).To(HaveLen(4))
@@ -89,7 +89,7 @@ var _ = Describe("Build", func() {
 
 	DescribeTable("errors when the Promise can't run as steps",
 		func(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, message string) {
-			_, err := steps.ReadResourceOrPromiseSteps(promise, "v1.2.0", workflowType)
+			_, err := steps.ReadWorkflowSteps(promise, "v1.2.0", workflowType)
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("no v1 spec annotation",

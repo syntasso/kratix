@@ -12,19 +12,19 @@ import (
 
 const StepLabel = "kratix.io/step"
 
-// ResourceOrPromiseSteps is the steps under the Promise's spec.resource or spec.promise.
-type ResourceOrPromiseSteps struct {
+// WorkflowSteps is the steps under the Promise's spec.resource or spec.promise.
+type WorkflowSteps struct {
 	Promise               *platformv1alpha1.Promise
 	PromiseVersion        string
 	WorkflowType          platformv1alpha1.Type
 	StepsInTraversalOrder []platformv1.Step
 }
 
-func ReadResourceOrPromiseSteps(promise *platformv1alpha1.Promise, promiseVersion string, workflowType platformv1alpha1.Type,
-) (ResourceOrPromiseSteps, error) {
+func ReadWorkflowSteps(promise *platformv1alpha1.Promise, promiseVersion string, workflowType platformv1alpha1.Type,
+) (WorkflowSteps, error) {
 	spec, err := conversion.V1SpecFromAnnotation(promise)
 	if err != nil {
-		return ResourceOrPromiseSteps{}, err
+		return WorkflowSteps{}, err
 	}
 
 	specSteps := spec.Resource.Steps
@@ -33,30 +33,30 @@ func ReadResourceOrPromiseSteps(promise *platformv1alpha1.Promise, promiseVersio
 	}
 
 	if err := platformv1.ValidateSteps(specSteps); err != nil {
-		return ResourceOrPromiseSteps{}, err
+		return WorkflowSteps{}, err
 	}
 
-	resourceOrPromiseSteps := ResourceOrPromiseSteps{Promise: promise, PromiseVersion: promiseVersion, WorkflowType: workflowType}
+	workflowSteps := WorkflowSteps{Promise: promise, PromiseVersion: promiseVersion, WorkflowType: workflowType}
 	stepsWithDeletePipeline := 0
 	for _, step := range stepsInTraversalOrder(specSteps) {
 		switch {
 		case step.IsPipeline() && step.IsManifests():
-			return ResourceOrPromiseSteps{}, fmt.Errorf("step %q has both a pipeline and manifests", step.ID)
+			return WorkflowSteps{}, fmt.Errorf("step %q has both a pipeline and manifests", step.ID)
 		case step.IsManifests():
-			resourceOrPromiseSteps.StepsInTraversalOrder = append(resourceOrPromiseSteps.StepsInTraversalOrder, step)
+			workflowSteps.StepsInTraversalOrder = append(workflowSteps.StepsInTraversalOrder, step)
 		case step.IsPipeline() && (step.Pipeline.Configure != nil || step.Pipeline.Delete != nil):
 			if step.Pipeline.Delete != nil {
 				stepsWithDeletePipeline++
 			}
-			resourceOrPromiseSteps.StepsInTraversalOrder = append(resourceOrPromiseSteps.StepsInTraversalOrder, step)
+			workflowSteps.StepsInTraversalOrder = append(workflowSteps.StepsInTraversalOrder, step)
 		default:
-			return ResourceOrPromiseSteps{}, fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
+			return WorkflowSteps{}, fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
 		}
 	}
 	if stepsWithDeletePipeline > 1 {
-		return ResourceOrPromiseSteps{}, fmt.Errorf("%s steps can have at most one step with a delete pipeline", workflowType)
+		return WorkflowSteps{}, fmt.Errorf("%s steps can have at most one step with a delete pipeline", workflowType)
 	}
-	return resourceOrPromiseSteps, nil
+	return workflowSteps, nil
 }
 
 func stepsInTraversalOrder(steps []platformv1.Step) []platformv1.Step {

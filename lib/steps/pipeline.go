@@ -15,7 +15,7 @@ func pipelineSpec(step platformv1.Step, action platformv1alpha1.Action) *platfor
 	return step.Pipeline.Configure
 }
 
-func pipelineResources(resourceOrPromiseSteps ResourceOrPromiseSteps, step platformv1.Step, obj *unstructured.Unstructured, action platformv1alpha1.Action,
+func pipelineResources(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured, action platformv1alpha1.Action,
 ) (platformv1alpha1.PipelineJobResources, error) {
 	pipeline := &platformv1alpha1.Pipeline{ObjectMeta: metav1.ObjectMeta{Name: step.ID}}
 	if metadata := step.Pipeline.Metadata; metadata != nil {
@@ -24,9 +24,9 @@ func pipelineResources(resourceOrPromiseSteps ResourceOrPromiseSteps, step platf
 	}
 	pipeline.Spec = *pipelineSpec(step, action).DeepCopy()
 
-	factory := pipeline.ForResource(resourceOrPromiseSteps.Promise, resourceOrPromiseSteps.PromiseVersion, action, obj, false)
-	if resourceOrPromiseSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
-		factory = pipeline.ForPromise(resourceOrPromiseSteps.Promise, action)
+	factory := pipeline.ForResource(workflowSteps.Promise, workflowSteps.PromiseVersion, action, obj, false)
+	if workflowSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
+		factory = pipeline.ForPromise(workflowSteps.Promise, action)
 	}
 	return factory.Resources([]corev1.EnvVar{{Name: "IS_LAST_PIPELINE", Value: "false"}})
 }

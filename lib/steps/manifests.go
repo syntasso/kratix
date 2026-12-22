@@ -21,7 +21,7 @@ import (
 
 func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
 ) ([]client.Object, platformv1alpha1.StepStatus, error) {
-	work, err := newManifestsWork(b.resourceOrPromiseSteps, step, b.obj)
+	work, err := newManifestsWork(b.workflowSteps, step, b.obj)
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
@@ -48,7 +48,7 @@ func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statu
 	return []client.Object{work}, stepStatus, nil
 }
 
-func newManifestsWork(resourceOrPromiseSteps ResourceOrPromiseSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
+func newManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
 	var manifests platformv1alpha1.Dependencies
 	for _, manifest := range step.Manifests {
 		var object map[string]any
@@ -67,7 +67,7 @@ func newManifestsWork(resourceOrPromiseSteps ResourceOrPromiseSteps, step platfo
 		return nil, err
 	}
 
-	promise := resourceOrPromiseSteps.Promise
+	promise := workflowSteps.Promise
 	group := platformv1alpha1.WorkloadGroup{
 		ID:        hash.ComputeHash(platformv1alpha1.DefaultWorkloadGroupDirectory),
 		Directory: platformv1alpha1.DefaultWorkloadGroupDirectory,
@@ -87,7 +87,7 @@ func newManifestsWork(resourceOrPromiseSteps ResourceOrPromiseSteps, step platfo
 			WorkloadGroups: []platformv1alpha1.WorkloadGroup{group},
 		},
 	}
-	if resourceOrPromiseSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
+	if workflowSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
 		work.Namespace = platformv1alpha1.SystemNamespace
 		work.Labels = resourceutil.GetWorkLabels(promise.GetName(), "", "", step.ID, platformv1alpha1.WorkTypePromise)
 	} else {

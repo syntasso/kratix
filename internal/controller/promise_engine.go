@@ -16,7 +16,7 @@ import (
 )
 
 func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
-	promiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -86,7 +86,7 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desired steps.Desi
 }
 
 func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
-	promiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -123,10 +123,10 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 }
 
 // removeWorksOfRemovedManifestsSteps deletes the Works of manifests
-// steps that are no longer in resourceOrPromiseSteps.
-func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, resourceOrPromiseSteps steps.ResourceOrPromiseSteps, works []platformv1alpha1.Work) error {
+// steps that are no longer in workflowSteps.
+func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, workflowSteps steps.WorkflowSteps, works []platformv1alpha1.Work) error {
 	manifestsSteps := map[string]bool{}
-	for _, step := range resourceOrPromiseSteps.StepsInTraversalOrder {
+	for _, step := range workflowSteps.StepsInTraversalOrder {
 		if step.Pipeline == nil {
 			manifestsSteps[step.ID] = true
 		}

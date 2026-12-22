@@ -17,15 +17,15 @@ import (
 )
 
 var _ = Describe("DesiredForConfigure", func() {
-	var resourceSteps steps.ResourceOrPromiseSteps
+	var resourceSteps steps.WorkflowSteps
 
 	BeforeEach(func() {
 		var err error
-		resourceSteps, err = steps.ReadResourceOrPromiseSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err = steps.ReadWorkflowSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	desiredFor := func(g steps.ResourceOrPromiseSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) []client.Object {
+	desiredFor := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) []client.Object {
 		desired, err := steps.DesiredForConfigure(g, rr, steps.Observed{Jobs: jobs}, time.Now())
 		Expect(err).NotTo(HaveOccurred())
 		return desired.Objects
@@ -38,7 +38,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		return job
 	}
 
-	jobNameFor := func(g steps.ResourceOrPromiseSteps, rr *unstructured.Unstructured) string {
+	jobNameFor := func(g steps.WorkflowSteps, rr *unstructured.Unstructured) string {
 		return jobOf(desiredFor(g, rr)).Name
 	}
 
@@ -79,7 +79,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		}
 		step.Pipeline.Configure.NodeSelector = map[string]string{"pool": "pipelines"}
 		step.Pipeline.Configure.Containers[0].Env = []corev1.EnvVar{{Name: "REGION", Value: "eu"}}
-		g, err := steps.ReadResourceOrPromiseSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		g, err := steps.ReadWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 
 		job := jobOf(desiredFor(g, request("my-db", map[string]any{"size": "small"})))
@@ -182,7 +182,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		})
 
 		It("changes when the step changes", func() {
-			changed, err := steps.ReadResourceOrPromiseSteps(storedPromise(dbStep("acme/provision:2.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+			changed, err := steps.ReadWorkflowSteps(storedPromise(dbStep("acme/provision:2.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 
 			rr := request("my-db", map[string]any{"size": "small"})
@@ -434,8 +434,8 @@ var _ = Describe("DesiredForConfigure", func() {
 			promise = storedPromiseWithPromiseSteps(dbStep("acme/setup:1.0"))
 		})
 
-		stepsOfThePromise := func() steps.ResourceOrPromiseSteps {
-			g, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+		stepsOfThePromise := func() steps.WorkflowSteps {
+			g, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 			Expect(err).NotTo(HaveOccurred())
 			return g
 		}
@@ -466,7 +466,7 @@ var _ = Describe("DesiredForConfigure", func() {
 	})
 
 	It("does not run a step that only has a delete pipeline", func() {
-		g, err := steps.ReadResourceOrPromiseSteps(storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{
+		g, err := steps.ReadWorkflowSteps(storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{
 			Delete: dbStep("acme/teardown:1.0").Pipeline.Configure,
 		}}), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
@@ -478,7 +478,7 @@ var _ = Describe("DesiredForConfigure", func() {
 	})
 
 	Describe("DesiredForDelete", func() {
-		var stepsWithDeletePipeline steps.ResourceOrPromiseSteps
+		var stepsWithDeletePipeline steps.WorkflowSteps
 
 		BeforeEach(func() {
 			step := dbStep("acme/provision:1.0")
@@ -486,11 +486,11 @@ var _ = Describe("DesiredForConfigure", func() {
 				Containers: []platformv1alpha1.Container{{Name: "teardown", Image: "acme/teardown:1.0"}},
 			}
 			var err error
-			stepsWithDeletePipeline, err = steps.ReadResourceOrPromiseSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+			stepsWithDeletePipeline, err = steps.ReadWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		desiredForDelete := func(g steps.ResourceOrPromiseSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) steps.Desired {
+		desiredForDelete := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) steps.Desired {
 			desired, err := steps.DesiredForDelete(g, rr, steps.Observed{Jobs: jobs}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			return desired
