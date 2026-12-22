@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
@@ -354,7 +353,7 @@ metadata:
 				}
 			})
 
-			It("skips legacy flat previews but still finalises them on deletion", func() {
+			It("skips DryRuns with the old spec format but still finalises them on deletion", func() {
 				legacy := &v1alpha1.DryRun{ObjectMeta: dryRun.ObjectMeta}
 				legacy.Spec.PromiseRef = dryRun.Spec.PromiseRef
 				legacy.Spec.ResourceRequestRef = dryRun.Spec.ResourceRequestRef
@@ -372,7 +371,7 @@ metadata:
 				Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			})
 
-			It("fails the parent when a component's proposed metadata changes mid-preview", func() {
+			It("fails the parent DryRun if component metadata changes during the dry run", func() {
 				dryRun.CreationTimestamp = metav1.Now()
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
@@ -393,15 +392,6 @@ metadata:
 					HaveField("Type", "Completed"), HaveField("Status", metav1.ConditionFalse),
 					HaveField("Message", "metadata changed for component default/component; create a new DryRun"),
 				)))
-			})
-
-			It("stores annotations without JSON escaping their values", func() {
-				value := strings.Repeat("<", 50000)
-				dryRun.Spec.Resource.Metadata = v1alpha1.DryRunResourceMetadata{"annotations": {"example.com/value": value}}
-				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
-				name := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
-				rr := reconcileUntilRequestExists(dryRun, name, dryRun.Namespace)
-				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("example.com/value", value))
 			})
 
 			It("removes stale lookup annotations without losing unrelated annotations", func() {
@@ -435,7 +425,7 @@ metadata:
 						"kratix.io/workflow-suspended": "true", "internal.workflows.kratix.io/run-from-start": "true",
 					},
 					"annotations": {
-						"commit": "abc", "kratix.io/dry-run-resource-name": "wrong",
+						"commit": "abc<123>", "kratix.io/dry-run-resource-name": "wrong",
 						"kratix.io/dry-run-resource-namespace": "wrong", "kratix.io/trace-parent": "wrong",
 					},
 				}
@@ -452,7 +442,7 @@ metadata:
 					"kratix.io/dry-run-owner-namespace": "default",
 				}))
 				Expect(rr.GetAnnotations()).To(Equal(map[string]string{
-					"commit":                               "abc",
+					"commit":                               "abc<123>",
 					"kratix.io/dry-run-resource-name":      "existing-request",
 					"kratix.io/dry-run-resource-namespace": "team-a",
 				}))

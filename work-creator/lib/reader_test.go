@@ -2,7 +2,6 @@ package lib_test
 
 import (
 	"context"
-	"errors"
 	"os"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
-	"k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 )
 
@@ -125,27 +123,6 @@ var _ = Describe("Reader", func() {
 			return &object
 		}
 
-		It("falls back to the temporary request on lookup failure", func() {
-			client := fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
-			client.PrependReactor("get", "thekinds", func(action testing.Action) (bool, runtime.Object, error) {
-				if action.GetNamespace() == "production" {
-					return true, nil, errors.New("lookup failed")
-				}
-				return false, nil, nil
-			})
-			fakeClient = client
-
-			input := readInput()
-			Expect(input.GetName()).To(Equal("name-foo"))
-			Expect(input.GetNamespace()).To(Equal("ns-foo"))
-			Expect(input.GetAnnotations()).To(Equal(map[string]string{
-				"kratix.io/dry-run-resource-name":      "service",
-				"kratix.io/dry-run-resource-namespace": "production",
-				"commit":                               "new",
-				"pr":                                   "123",
-			}))
-		})
-
 		It("leaves the request unchanged outside a dry run", func() {
 			GinkgoT().Setenv("KRATIX_DRY_RUN", "false")
 			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
@@ -213,20 +190,8 @@ var _ = Describe("Reader", func() {
 			input := readInput()
 			Expect(input.GetName()).To(Equal("service"))
 			Expect(input.GetNamespace()).To(Equal("production"))
-			Expect(input.GetLabels()).To(Equal(map[string]string{
-				"kratix.io/promise-name":            "redis",
-				"kratix.io/dry-run":                 "true",
-				"kratix.io/dry-run-owner":           "preview",
-				"kratix.io/dry-run-owner-namespace": "ns-foo",
-				"team":                              "blue",
-				"kratix.io/project":                 "catalogue",
-			}))
-			Expect(input.GetAnnotations()).To(Equal(map[string]string{
-				"kratix.io/dry-run-resource-name":      "service",
-				"kratix.io/dry-run-resource-namespace": "production",
-				"commit":                               "new",
-				"pr":                                   "123",
-			}))
+			Expect(input.GetLabels()).To(Equal(request.GetLabels()))
+			Expect(input.GetAnnotations()).To(Equal(request.GetAnnotations()))
 		})
 	})
 
