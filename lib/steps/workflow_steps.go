@@ -18,7 +18,7 @@ type WorkflowSteps struct {
 	StepsInTraversalOrder []platformv1.Step
 }
 
-func ReadWorkflowSteps(promise *platformv1alpha1.Promise, promiseVersion string, workflowType platformv1alpha1.Type,
+func BuildWorkflowSteps(promise *platformv1alpha1.Promise, promiseVersion string, workflowType platformv1alpha1.Type,
 ) (WorkflowSteps, error) {
 	spec, err := conversion.V1SpecFromAnnotation(promise)
 	if err != nil {

@@ -21,7 +21,7 @@ var _ = Describe("DesiredForConfigure", func() {
 
 	BeforeEach(func() {
 		var err error
-		resourceSteps, err = steps.ReadWorkflowSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err = steps.BuildWorkflowSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -79,7 +79,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		}
 		step.Pipeline.Configure.NodeSelector = map[string]string{"pool": "pipelines"}
 		step.Pipeline.Configure.Containers[0].Env = []corev1.EnvVar{{Name: "REGION", Value: "eu"}}
-		g, err := steps.ReadWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		g, err := steps.BuildWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 
 		job := jobOf(desiredFor(g, request("my-db", map[string]any{"size": "small"})))
@@ -182,7 +182,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		})
 
 		It("changes when the step changes", func() {
-			changed, err := steps.ReadWorkflowSteps(storedPromise(dbStep("acme/provision:2.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+			changed, err := steps.BuildWorkflowSteps(storedPromise(dbStep("acme/provision:2.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 
 			rr := request("my-db", map[string]any{"size": "small"})
@@ -435,7 +435,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		})
 
 		stepsOfThePromise := func() steps.WorkflowSteps {
-			g, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+			g, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 			Expect(err).NotTo(HaveOccurred())
 			return g
 		}
@@ -466,7 +466,7 @@ var _ = Describe("DesiredForConfigure", func() {
 	})
 
 	It("does not run a step that only has a delete pipeline", func() {
-		g, err := steps.ReadWorkflowSteps(storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{
+		g, err := steps.BuildWorkflowSteps(storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{
 			Delete: dbStep("acme/teardown:1.0").Pipeline.Configure,
 		}}), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
@@ -486,7 +486,7 @@ var _ = Describe("DesiredForConfigure", func() {
 				Containers: []platformv1alpha1.Container{{Name: "teardown", Image: "acme/teardown:1.0"}},
 			}
 			var err error
-			stepsWithDeletePipeline, err = steps.ReadWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+			stepsWithDeletePipeline, err = steps.BuildWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 		})
 

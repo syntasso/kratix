@@ -16,7 +16,7 @@ import (
 )
 
 func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
-	promiseSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -86,7 +86,7 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desired steps.Desi
 }
 
 func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
-	promiseSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}

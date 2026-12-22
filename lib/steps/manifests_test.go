@@ -98,7 +98,7 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 		})
 
 		It("does nothing when the request is deleted", func() {
-			resourceSteps, err := steps.ReadWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
+			resourceSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 
 			desired, err := steps.DesiredForDelete(resourceSteps, request("my-db", nil), steps.Observed{}, time.Now())
@@ -144,7 +144,7 @@ func withSelectors(v1 *platformv1.Promise) *platformv1alpha1.Promise {
 
 func desiredFor(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured) steps.Desired {
 	GinkgoHelper()
-	workflowSteps, err := steps.ReadWorkflowSteps(promise, "", workflowType)
+	workflowSteps, err := steps.BuildWorkflowSteps(promise, "", workflowType)
 	Expect(err).NotTo(HaveOccurred())
 	desired, err := steps.DesiredForConfigure(workflowSteps, obj, steps.Observed{}, time.Now())
 	Expect(err).NotTo(HaveOccurred())

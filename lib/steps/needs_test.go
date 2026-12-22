@@ -15,7 +15,7 @@ import (
 
 var _ = Describe("DesiredForConfigure for steps with needs", func() {
 	readResourceSteps := func(specSteps ...platformv1.Step) steps.WorkflowSteps {
-		resourceSteps, err := steps.ReadWorkflowSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err := steps.BuildWorkflowSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 		return resourceSteps
 	}

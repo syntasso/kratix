@@ -45,7 +45,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		}
 	}
 
-	resourceSteps, err := steps.ReadWorkflowSteps(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.BuildWorkflowSteps(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")
 		return ctrl.Result{}, err
@@ -218,7 +218,7 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 		return ctrl.Result{}, nil
 	}
 
-	resourceSteps, err := steps.ReadWorkflowSteps(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.BuildWorkflowSteps(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
