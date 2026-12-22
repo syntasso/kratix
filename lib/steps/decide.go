@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"strings"
 	"time"
 
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
@@ -27,7 +28,8 @@ type Decision struct {
 // It depends only on its arguments. A step runs again only when obj's spec or generation, or the step,
 // changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
 // finished for the current input is not run again, even if its Job is gone. A manifests step is its Work,
-// which the caller writes in place, and has succeeded once that is written.
+// which the caller writes in place, and has succeeded once that is written. A step waits as Pending
+// until every step it needs has succeeded, and its hash includes theirs, so it runs again after them.
 func Decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Time) (Decision, error) {
 	return decide(graph, obj, seen, now, platformv1alpha1.WorkflowActionConfigure)
 }
@@ -45,24 +47,32 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 	}
 
 	var decision Decision
+	decidedStepStatuses := map[string]platformv1alpha1.StepStatus{}
 	for _, step := range graph.Steps {
+		hashesOfNeededSteps := findHashesOfNeededSteps(step, decidedStepStatuses)
+		neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, decidedStepStatuses)
+
 		if step.Pipeline == nil {
 			if action == platformv1alpha1.WorkflowActionDelete {
 				continue
 			}
-			work, stepStatus, err := manifestsStepWork(graph, step, obj, lastObservedStepStatuses, now)
+			work, stepStatus, err := manifestsStepWork(graph, step, obj, lastObservedStepStatuses,
+				hashesOfNeededSteps, neededStepsNotYetSucceeded, now)
 			if err != nil {
 				return Decision{}, err
 			}
-			decision.Objects = append(decision.Objects, work)
+			if stepStatus.Phase == platformv1alpha1.StepPhaseSucceeded {
+				decision.Objects = append(decision.Objects, work)
+			}
 			decision.Steps = append(decision.Steps, stepStatus)
+			decidedStepStatuses[step.ID] = stepStatus
 			continue
 		}
 		if pipelineSpec(step, action) == nil {
 			continue
 		}
 
-		hash, err := inputHash(obj, step, action)
+		hash, err := inputHash(obj, step, action, hashesOfNeededSteps)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -78,11 +88,15 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 			stepStatus := *lastObservedStepStatus
 			stepStatus.Pipeline = pipelineStatus
 			decision.Steps = append(decision.Steps, stepStatus)
+			decidedStepStatuses[step.ID] = stepStatus
 			continue
 		}
 
 		stepStatus := platformv1alpha1.StepStatus{ID: step.ID, Hash: hash, Phase: platformv1alpha1.StepPhaseRunning, Pipeline: pipelineStatus}
-		if job := findJobNamed(seen, name); job != nil {
+		if len(neededStepsNotYetSucceeded) > 0 {
+			stepStatus.Phase = platformv1alpha1.StepPhasePending
+			stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
+		} else if job := findJobNamed(seen, name); job != nil {
 			stepStatus.Phase, stepStatus.Message = jobPhase(*job)
 		} else if otherJobOfStepIsRunning(seen, step.ID, name) {
 			stepStatus.Phase = platformv1alpha1.StepPhasePending
@@ -103,8 +117,38 @@ func decide(graph Graph, obj *unstructured.Unstructured, seen Seen, now time.Tim
 			stepStatus.LastTransitionTime = lastObservedStepStatus.LastTransitionTime
 		}
 		decision.Steps = append(decision.Steps, stepStatus)
+		decidedStepStatuses[step.ID] = stepStatus
 	}
 	return decision, nil
+}
+
+// A step with only a delete pipeline is never decided for configure, so it has no hash to add.
+func findHashesOfNeededSteps(step Step, decidedStepStatuses map[string]platformv1alpha1.StepStatus) map[string]string {
+	hashesOfNeededSteps := map[string]string{}
+	for _, neededID := range step.Needs {
+		neededStepStatus, decided := decidedStepStatuses[neededID]
+		if decided {
+			hashesOfNeededSteps[neededID] = neededStepStatus.Hash
+		}
+	}
+	return hashesOfNeededSteps
+}
+
+// A step with only a delete pipeline is never decided for configure, so it never holds up the steps
+// that need it.
+func findNeededStepsNotYetSucceeded(step Step, decidedStepStatuses map[string]platformv1alpha1.StepStatus) []string {
+	var neededStepsNotYetSucceeded []string
+	for _, neededID := range step.Needs {
+		neededStepStatus, decided := decidedStepStatuses[neededID]
+		if decided && neededStepStatus.Phase != platformv1alpha1.StepPhaseSucceeded {
+			neededStepsNotYetSucceeded = append(neededStepsNotYetSucceeded, neededID)
+		}
+	}
+	return neededStepsNotYetSucceeded
+}
+
+func waitingForMessage(neededStepsNotYetSucceeded []string) string {
+	return "waiting for " + strings.Join(neededStepsNotYetSucceeded, ", ")
 }
 
 func hasFinished(s platformv1alpha1.StepStatus) bool {

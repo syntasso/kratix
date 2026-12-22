@@ -594,6 +594,82 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 	})
 
+	When("the Promise's steps need each other", func() {
+		pipelineStep := func(id string, needs ...string) platformv1.Step {
+			return platformv1.Step{ID: id, Needs: needs, Pipeline: &platformv1.PipelineStep{
+				Configure: &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}}},
+			}}
+		}
+
+		writeStepsAsV1 := func(resourceSteps ...platformv1.Step) {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API:      promise.Spec.API,
+					Resource: platformv1.StepsSpec{Steps: resourceSteps},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			writeStepsAsV1(pipelineStep("network"), pipelineStep("db", "network"))
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			reconcile()
+		})
+
+		It("runs only the step that needs nothing, and lists the waiting step as Pending", func() {
+			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, "network"))))
+			Expect(stepStatuses()).To(ContainElement(SatisfyAll(
+				HaveKeyWithValue("id", "db"),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhasePending)),
+				HaveKeyWithValue("message", "waiting for network"),
+			)))
+		})
+
+		It("runs the waiting step once the step it needs has succeeded", func() {
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+
+			Expect(stepJobs()).To(ConsistOf(
+				HaveField("Labels", HaveKeyWithValue(steps.StepLabel, "network")),
+				HaveField("Labels", HaveKeyWithValue(steps.StepLabel, "db")),
+			))
+		})
+
+		It("keeps the waiting step Pending, and names the failed step, when the step it needs fails", func() {
+			finishJob(batchv1.JobFailed, "network is down")
+			reconcile()
+
+			Expect(stepJobs()).To(HaveLen(1))
+			Expect(stepStatuses()).To(ContainElement(SatisfyAll(
+				HaveKeyWithValue("id", "db"),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhasePending)),
+			)))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Message", ContainSubstring("network: network is down")),
+			))
+		})
+
+		It("marks the configure workflow as completed once every step is removed", func() {
+			finishJob(batchv1.JobFailed, "network is down")
+			reconcile()
+
+			writeStepsAsV1()
+			reconcile()
+
+			Expect(latestRequest().Object).NotTo(HaveKeyWithValue("status", HaveKeyWithValue("kratix", HaveKey("steps"))))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(HaveField("Status", metav1.ConditionTrue))
+		})
+	})
+
 	When("a request has the workflow finalizers and its Promise is re-applied as v1", func() {
 		BeforeEach(func() {
 			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))

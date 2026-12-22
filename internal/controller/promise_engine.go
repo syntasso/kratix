@@ -79,7 +79,7 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, decision steps.Dec
 		promise.Status.ObservedGeneration = promise.GetGeneration()
 		changed = true
 	}
-	if len(decision.Steps) > 0 && updateConditionOnPromise(promise, configureWorkflowCompletedCondition(decision.Steps)) {
+	if updateConditionOnPromise(promise, configureWorkflowCompletedCondition(decision.Steps)) {
 		changed = true
 	}
 	return changed

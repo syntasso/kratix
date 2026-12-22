@@ -109,7 +109,7 @@ func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, decision 
 		changed = true
 	}
 
-	if len(decision.Steps) > 0 && setConfigureWorkflowCompleted(rr, decision.Steps) {
+	if setConfigureWorkflowCompleted(rr, decision.Steps) {
 		changed = true
 	}
 
@@ -121,6 +121,12 @@ func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, decision 
 }
 
 func setStepEntries(rr *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) (bool, error) {
+	if len(stepStatuses) == 0 {
+		_, found, _ := unstructured.NestedFieldNoCopy(rr.Object, "status", "kratix", "steps")
+		unstructured.RemoveNestedField(rr.Object, "status", "kratix", "steps")
+		return found, nil
+	}
+
 	raw, err := json.Marshal(stepStatuses)
 	if err != nil {
 		return false, err

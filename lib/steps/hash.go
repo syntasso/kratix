@@ -15,15 +15,21 @@ const (
 	maxNameLength = 63
 )
 
-func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action) (string, error) {
-	data, err := json.Marshal(map[string]any{
+func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action,
+	hashesOfNeededSteps map[string]string,
+) (string, error) {
+	input := map[string]any{
 		"name":       obj.GetName(),
 		"namespace":  obj.GetNamespace(),
 		"spec":       obj.Object["spec"],
 		"generation": obj.GetGeneration(),
 		"step":       step,
 		"action":     action,
-	})
+	}
+	if len(hashesOfNeededSteps) > 0 {
+		input["hashesOfNeededSteps"] = hashesOfNeededSteps
+	}
+	data, err := json.Marshal(input)
 	if err != nil {
 		return "", err
 	}

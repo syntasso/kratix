@@ -19,22 +19,27 @@ import (
 )
 
 func manifestsStepWork(graph Graph, step Step, obj *unstructured.Unstructured,
-	lastObservedStepStatuses []platformv1alpha1.StepStatus, now time.Time,
+	lastObservedStepStatuses []platformv1alpha1.StepStatus,
+	hashesOfNeededSteps map[string]string, neededStepsNotYetSucceeded []string, now time.Time,
 ) (*platformv1alpha1.Work, platformv1alpha1.StepStatus, error) {
 	work, err := newManifestsWork(graph, step, obj)
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
 
-	workHash, err := specHash(work.Spec)
+	stepHash, err := manifestsStepHash(work.Spec, hashesOfNeededSteps)
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
 	stepStatus := platformv1alpha1.StepStatus{
-		ID: step.ID, Hash: workHash, Phase: platformv1alpha1.StepPhaseSucceeded, LastTransitionTime: metav1.NewTime(now),
+		ID: step.ID, Hash: stepHash, Phase: platformv1alpha1.StepPhaseSucceeded, LastTransitionTime: metav1.NewTime(now),
 		Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
 	}
-	if last := findStepStatusWithHash(lastObservedStepStatuses, step.ID, workHash); last != nil && last.Phase == stepStatus.Phase {
+	if len(neededStepsNotYetSucceeded) > 0 {
+		stepStatus.Phase = platformv1alpha1.StepPhasePending
+		stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
+	}
+	if last := findStepStatusWithHash(lastObservedStepStatuses, step.ID, stepHash); last != nil && last.Phase == stepStatus.Phase {
 		stepStatus.LastTransitionTime = last.LastTransitionTime
 	}
 	return work, stepStatus, nil
@@ -104,6 +109,23 @@ func manifestsWorkName(objName, stepID string) string {
 	}
 	suffix := hash.ComputeHash(name)[:hashLength]
 	return strings.TrimRight(name[:maxNameLength-hashLength-1], "-.") + "-" + suffix
+}
+
+// A step with no needs keeps the hash of its Work's spec alone.
+func manifestsStepHash(spec platformv1alpha1.WorkSpec, hashesOfNeededSteps map[string]string) (string, error) {
+	workHash, err := specHash(spec)
+	if err != nil {
+		return "", err
+	}
+	if len(hashesOfNeededSteps) == 0 {
+		return workHash, nil
+	}
+	data, err := json.Marshal(map[string]any{"work": workHash, "hashesOfNeededSteps": hashesOfNeededSteps})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:hashLength], nil
 }
 
 func specHash(spec platformv1alpha1.WorkSpec) (string, error) {
