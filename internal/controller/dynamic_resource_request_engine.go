@@ -45,7 +45,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		}
 	}
 
-	graph, err := steps.Build(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.BuildWorkflowSteps(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")
 		return ctrl.Result{}, err
@@ -66,19 +66,19 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	decision, err := steps.Decide(graph, rr, steps.Seen{Jobs: jobs.Items, Works: works.Items}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Jobs: jobs.Items, Works: works.Items}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := apply.Objects(ctx, r.Client, decision.Objects); err != nil {
+	if err := apply.Objects(ctx, r.Client, desiredState.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, graph, works.Items); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, resourceSteps, works.Items); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	written, err := apply.Status(ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
-		return setStepsStatus(logger, latest, decision)
+		return setStepsStatus(logger, latest, desiredState)
 	})
 	if err != nil {
 		if apierrors.IsConflict(err) {
@@ -90,7 +90,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, nil
 	}
 
-	if !allStepsSucceeded(decision.Steps) {
+	if !allStepsSucceeded(desiredState.Steps) {
 		return ctrl.Result{}, nil
 	}
 	return r.reconcileAfterConfigure(ctx, logger, opts, rr, promise, bindingVersion, promiseRevisionUsed)
@@ -98,24 +98,35 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 
 // setStepsStatus writes the steps, the ConfigureWorkflowCompleted condition and, when a Job is
 // started, the observed generation onto rr, and reports whether anything changed.
-func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, decision steps.Decision) (bool, error) {
-	changed, err := setStepEntries(rr, decision.Steps)
+func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, desiredState steps.DesiredState) (bool, error) {
+	changed, err := setStepEntries(rr, desiredState.Steps)
 	if err != nil {
 		return false, err
 	}
 
-	if startsJob(decision.Objects) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
+	if startsJob(desiredState.Objects) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
 		resourceutil.SetStatus(rr, logger, "observedGeneration", rr.GetGeneration())
 		changed = true
 	}
 
-	if len(decision.Steps) > 0 && setConfigureWorkflowCompleted(rr, decision.Steps) {
+	if setConfigureWorkflowCompleted(rr, desiredState.Steps) {
+		changed = true
+	}
+
+	if allStepsSucceeded(desiredState.Steps) && resourceutil.GetStatus(rr, "message") == "Pending" {
+		resourceutil.SetStatus(rr, logger, "message", "Resource requested")
 		changed = true
 	}
 	return changed, nil
 }
 
 func setStepEntries(rr *unstructured.Unstructured, stepStatuses []platformv1alpha1.StepStatus) (bool, error) {
+	if len(stepStatuses) == 0 {
+		_, found, _ := unstructured.NestedFieldNoCopy(rr.Object, "status", "kratix", "steps")
+		unstructured.RemoveNestedField(rr.Object, "status", "kratix", "steps")
+		return found, nil
+	}
+
 	raw, err := json.Marshal(stepStatuses)
 	if err != nil {
 		return false, err
@@ -207,12 +218,12 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 		return ctrl.Result{}, nil
 	}
 
-	graph, err := steps.Build(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.BuildWorkflowSteps(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	deleteSteps, statusWritten, err := r.runDeleteSteps(o, graph, promise, rr)
+	deleteSteps, statusWritten, err := r.runDeleteSteps(o, resourceSteps, promise, rr)
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			return fastRequeue, nil
@@ -256,7 +267,7 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 // is re-applied as v1; the engine's cleanup covers what they guarded.
 var v1RRCleanupFinalizers = append([]string{stepsCleanupFinalizer}, workflowRRFinalizers...)
 
-func (r *DynamicResourceRequestController) runDeleteSteps(o opts, graph steps.Graph, promise *platformv1alpha1.Promise,
+func (r *DynamicResourceRequestController) runDeleteSteps(o opts, resourceSteps steps.WorkflowSteps, promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
 ) ([]platformv1alpha1.StepStatus, bool, error) {
 	jobs := &batchv1.JobList{}
@@ -268,26 +279,26 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, graph steps.Gr
 		return nil, false, err
 	}
 
-	decision, err := steps.DecideDelete(graph, rr, steps.Seen{Jobs: jobs.Items}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Jobs: jobs.Items}, platformv1alpha1.WorkflowActionDelete, time.Now())
 	if err != nil {
 		return nil, false, err
 	}
-	if len(decision.Steps) == 0 {
+	if len(desiredState.Steps) == 0 {
 		return nil, false, nil
 	}
-	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
+	if err := apply.Objects(o.ctx, r.Client, desiredState.Objects); err != nil {
 		return nil, false, err
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
-		changed, err := setStepEntries(latest, decision.Steps)
+		changed, err := setStepEntries(latest, desiredState.Steps)
 		if err != nil {
 			return false, err
 		}
-		condition := deleteWorkflowCompletedCondition(decision.Steps)
+		condition := deleteWorkflowCompletedCondition(desiredState.Steps)
 		return resourceutil.SetConditionWithTransitionTime(latest, &condition) || changed, nil
 	})
-	return decision.Steps, written, err
+	return desiredState.Steps, written, err
 }
 
 // A step's Works carry its id as their pipeline name. They stay until the step's delete pipeline has
