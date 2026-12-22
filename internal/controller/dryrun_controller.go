@@ -21,6 +21,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -41,6 +42,8 @@ const dryRunComponentsSucceededCondition = "ComponentsSucceeded"
 const componentDryRunTimeout = 10 * time.Minute
 const dryRunWorksTimeout = 2 * time.Minute
 const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
+
+var errDryRunMetadataTooLarge = errors.New("encoded spec.resource.metadata and temporary request annotations exceed the Kubernetes limit of 256 KiB")
 
 type DryRunReconciler struct {
 	Client    client.Client
@@ -109,6 +112,9 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if err := r.ensureDryRunRequest(ctx, dryRun, target); err != nil {
+		if errors.Is(err, errDryRunMetadataTooLarge) {
+			return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, err.Error())
+		}
 		return ctrl.Result{}, fmt.Errorf("failed to create DryRun request: %w", err)
 	}
 
@@ -647,7 +653,7 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 		rrObj.SetLabels(existing)
 
 		annotations := rrObj.GetAnnotations()
-		if annotations == nil && (target.liveRequest.Name != "" || len(dryRun.Spec.Resource.Metadata) > 0) {
+		if annotations == nil {
 			annotations = map[string]string{}
 		}
 		if target.liveRequest.Name != "" {
@@ -658,11 +664,11 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 			delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
 		}
 		if len(dryRun.Spec.Resource.Metadata) > 0 {
-			metadata, err := json.Marshal(dryRun.Spec.Resource.Metadata)
-			if err != nil {
-				return fmt.Errorf("marshalling resource metadata: %w", err)
-			}
+			metadata, _ := json.Marshal(dryRun.Spec.Resource.Metadata)
 			annotations[v1alpha1.DryRunResourceMetadataAnnotation] = string(metadata)
+			if validation.ValidateAnnotationsSize(annotations) != nil {
+				return errDryRunMetadataTooLarge
+			}
 		} else {
 			delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)
 		}

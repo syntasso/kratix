@@ -68,7 +68,7 @@ spec:
                           nullable: true
                         type: object
                         nullable: true
-                      description: Metadata accepts only labels and annotations. Proposed values override matching live values.
+                      description: Metadata accepts only labels and annotations. Proposed values override matching live values and cannot be changed after creation.
                       maxProperties: 2
                       type: object
                       x-kubernetes-validations:
@@ -83,6 +83,9 @@ spec:
                   required:
                     - spec
                   type: object
+                  x-kubernetes-validations:
+                    - message: resource.metadata is immutable; create a new DryRun
+                      rule: has(self.metadata) == has(oldSelf.metadata) && (!has(self.metadata) || self.metadata == oldSelf.metadata)
                 resourceRequestRef:
                   description: |-
                     ResourceRequestRef identifies the live ResourceRequest to diff against.
