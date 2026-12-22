@@ -1,9 +1,6 @@
 package steps
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,34 +18,41 @@ import (
 
 func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
 ) ([]client.Object, platformv1alpha1.StepStatus, error) {
-	work, err := newManifestsWork(b.workflowSteps, step, b.obj)
+	hash, err := manifestsStepHash(b.workflowSteps, step, b.obj, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
-	hash, err := manifestsStepHash(work.Spec, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
-	if err != nil {
-		return nil, platformv1alpha1.StepStatus{}, err
-	}
-
 	lastObservedStepStatus := findStepStatusWithHash(b.lastObservedStepStatuses, step.ID, hash)
-	stepStatus := platformv1alpha1.StepStatus{
-		ID: step.ID, Hash: hash, Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
-	}
 
-	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
-	if len(neededStepsNotYetSucceeded) > 0 {
-		stepStatus.Phase = platformv1alpha1.StepPhasePending
-		stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
-		stepStatus.LastTransitionTime = b.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
-		return nil, stepStatus, nil
+	state := checkWhetherManifestsStepCanStart(step, statusesOfEarlierSteps)
+	var objects []client.Object
+	if state.readyToStart {
+		work, err := buildManifestsWork(b.workflowSteps, step, b.obj)
+		if err != nil {
+			return nil, platformv1alpha1.StepStatus{}, err
+		}
+		objects = []client.Object{work}
 	}
-
-	stepStatus.Phase = platformv1alpha1.StepPhaseSucceeded
-	stepStatus.LastTransitionTime = b.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
-	return []client.Object{work}, stepStatus, nil
+	return objects, platformv1alpha1.StepStatus{
+		ID:                 step.ID,
+		Hash:               hash,
+		Phase:              state.phase,
+		Message:            state.message,
+		LastTransitionTime: b.lastTransitionTime(lastObservedStepStatus, state.phase),
+		Manifests:          &platformv1alpha1.StepOutputs{Work: manifestsWorkName(b.obj.GetName(), step.ID)},
+	}, nil
 }
 
-func newManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
+// A manifests step has succeeded as soon as its Work is written.
+func checkWhetherManifestsStepCanStart(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus) stepState {
+	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
+	if len(neededStepsNotYetSucceeded) > 0 {
+		return stepState{phase: platformv1alpha1.StepPhasePending, message: waitingForMessage(neededStepsNotYetSucceeded)}
+	}
+	return stepState{phase: platformv1alpha1.StepPhaseSucceeded, readyToStart: true}
+}
+
+func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
 	var manifests platformv1alpha1.Dependencies
 	for _, manifest := range step.Manifests {
 		var object map[string]any
@@ -112,30 +116,4 @@ func manifestsWorkName(objName, stepID string) string {
 	}
 	suffix := hash.ComputeHash(name)[:hashLength]
 	return strings.TrimRight(name[:maxNameLength-hashLength-1], "-.") + "-" + suffix
-}
-
-// A step with no needs keeps the hash of its Work's spec alone.
-func manifestsStepHash(spec platformv1alpha1.WorkSpec, hashesOfNeededSteps map[string]string) (string, error) {
-	workHash, err := specHash(spec)
-	if err != nil {
-		return "", err
-	}
-	if len(hashesOfNeededSteps) == 0 {
-		return workHash, nil
-	}
-	data, err := json.Marshal(map[string]any{"work": workHash, "hashesOfNeededSteps": hashesOfNeededSteps})
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])[:hashLength], nil
-}
-
-func specHash(spec platformv1alpha1.WorkSpec) (string, error) {
-	data, err := json.Marshal(spec)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])[:hashLength], nil
 }

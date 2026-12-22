@@ -38,6 +38,27 @@ func inputHash(obj *unstructured.Unstructured, step platformv1.Step, action plat
 	return hex.EncodeToString(sum[:])[:hashLength], nil
 }
 
+// manifestsStepHash covers everything its Work is built from, so it changes whenever the Work does.
+func manifestsStepHash(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured,
+	hashesOfNeededSteps map[string]string,
+) (string, error) {
+	input := map[string]any{
+		"name":                 obj.GetName(),
+		"namespace":            obj.GetNamespace(),
+		"step":                 step,
+		"destinationSelectors": workflowSteps.Promise.Spec.DestinationSelectors,
+	}
+	if len(hashesOfNeededSteps) > 0 {
+		input["hashesOfNeededSteps"] = hashesOfNeededSteps
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:hashLength], nil
+}
+
 // jobName shortens the object and step part, never the hash, so the name always says which input it ran.
 func jobName(objName, stepID, hash string) string {
 	prefix := objName + "-" + stepID

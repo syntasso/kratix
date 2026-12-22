@@ -117,30 +117,48 @@ func (b desiredStateBuilder) desiredForPipelineStep(step platformv1.Step, status
 		return nil, stepStatus, nil
 	}
 
-	stepStatus := platformv1alpha1.StepStatus{ID: step.ID, Hash: hash, Pipeline: outputs}
+	state := b.checkWhetherPipelineStepCanStart(step, name, statusesOfEarlierSteps)
 	var objects []client.Object
-	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
-	job := findJobNamed(b.observed, name)
-	switch {
-	case len(neededStepsNotYetSucceeded) > 0:
-		stepStatus.Phase = platformv1alpha1.StepPhasePending
-		stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
-	case job != nil:
-		stepStatus.Phase, stepStatus.Message = jobPhase(*job)
-	case otherJobOfStepIsRunning(b.observed, step.ID, name):
-		stepStatus.Phase = platformv1alpha1.StepPhasePending
-	default:
-		objects, err = b.newJobWithItsObjects(step, name)
+	if state.readyToStart {
+		objects, err = b.buildJobWithItsObjects(step, name)
 		if err != nil {
 			return nil, platformv1alpha1.StepStatus{}, err
 		}
-		stepStatus.Phase = platformv1alpha1.StepPhaseRunning
 	}
-	stepStatus.LastTransitionTime = b.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
-	return objects, stepStatus, nil
+	return objects, platformv1alpha1.StepStatus{
+		ID:                 step.ID,
+		Hash:               hash,
+		Phase:              state.phase,
+		Message:            state.message,
+		LastTransitionTime: b.lastTransitionTime(lastObservedStepStatus, state.phase),
+		Pipeline:           outputs,
+	}, nil
 }
 
-func (b desiredStateBuilder) newJobWithItsObjects(step platformv1.Step, name string) ([]client.Object, error) {
+type stepState struct {
+	phase        platformv1alpha1.StepPhase
+	message      string
+	readyToStart bool
+}
+
+func (b desiredStateBuilder) checkWhetherPipelineStepCanStart(step platformv1.Step, jobName string,
+	statusesOfEarlierSteps []platformv1alpha1.StepStatus,
+) stepState {
+	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
+	if len(neededStepsNotYetSucceeded) > 0 {
+		return stepState{phase: platformv1alpha1.StepPhasePending, message: waitingForMessage(neededStepsNotYetSucceeded)}
+	}
+	if job := findJobNamed(b.observed, jobName); job != nil {
+		phase, message := jobPhase(*job)
+		return stepState{phase: phase, message: message}
+	}
+	if otherJobOfStepIsRunning(b.observed, step.ID, jobName) {
+		return stepState{phase: platformv1alpha1.StepPhasePending}
+	}
+	return stepState{phase: platformv1alpha1.StepPhaseRunning, readyToStart: true}
+}
+
+func (b desiredStateBuilder) buildJobWithItsObjects(step platformv1.Step, name string) ([]client.Object, error) {
 	resources, err := pipelineResources(b.workflowSteps, step, b.obj, b.action)
 	if err != nil {
 		return nil, err

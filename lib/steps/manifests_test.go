@@ -78,6 +78,18 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 			Expect(second.Steps[0].Hash).NotTo(Equal(first.Steps[0].Hash))
 		})
 
+		It("changes the hash when the Promise's destination selectors change", func() {
+			first := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+
+			v1 := v1Promise(manifestsStep())
+			v1.Spec.DestinationSelectors = []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "prod"}}}
+			changedPromise := &platformv1alpha1.Promise{}
+			Expect(convertPromiseFromV1(v1, changedPromise)).To(Succeed())
+			second := desiredFor(changedPromise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+
+			Expect(second.Steps[0].Hash).NotTo(Equal(first.Steps[0].Hash))
+		})
+
 		It("keeps the step's last transition time while its Work is unchanged", func() {
 			rr := request("my-db", nil)
 			first := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, rr)
