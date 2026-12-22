@@ -14,14 +14,14 @@ import (
 )
 
 var _ = Describe("DesiredForConfigure for steps with needs", func() {
-	readPromiseSteps := func(specSteps ...platformv1.Step) steps.ResourceOrPromiseSteps {
-		resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+	readResourceSteps := func(specSteps ...platformv1.Step) steps.ResourceOrPromiseSteps {
+		resourceSteps, err := steps.ReadResourceOrPromiseSteps(storedPromise(specSteps...), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
-		return resourceOrPromiseSteps
+		return resourceSteps
 	}
 
-	desiredFor := func(resourceOrPromiseSteps steps.ResourceOrPromiseSteps, jobs ...batchv1.Job) steps.Desired {
-		desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"}), steps.Observed{Jobs: jobs}, time.Now())
+	desiredFor := func(resourceSteps steps.ResourceOrPromiseSteps, jobs ...batchv1.Job) steps.Desired {
+		desired, err := steps.DesiredForConfigure(resourceSteps, request("my-db", map[string]any{"size": "small"}), steps.Observed{Jobs: jobs}, time.Now())
 		Expect(err).NotTo(HaveOccurred())
 		return desired
 	}
@@ -62,7 +62,7 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 	}
 
 	It("runs steps that need nothing at the same time", func() {
-		desired := desiredFor(readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("cache")))
+		desired := desiredFor(readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("cache")))
 
 		Expect(jobsIn(desired.Objects)).To(HaveLen(2))
 		Expect(desired.Steps).To(ConsistOf(
@@ -72,7 +72,7 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 	})
 
 	It("keeps a step Pending, with no Job, until the step it needs has succeeded", func() {
-		desired := desiredFor(readPromiseSteps(pipelineStepNamed("db", "network"), pipelineStepNamed("network")))
+		desired := desiredFor(readResourceSteps(pipelineStepNamed("db", "network"), pipelineStepNamed("network")))
 
 		Expect(jobsIn(desired.Objects)).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, "network"))))
 		Expect(stepStatusOf(desired, "db")).To(SatisfyAll(
@@ -82,26 +82,26 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 	})
 
 	It("names every step it is still waiting for", func() {
-		desired := desiredFor(readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("cache"), pipelineStepNamed("db", "network", "cache")))
+		desired := desiredFor(readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("cache"), pipelineStepNamed("db", "network", "cache")))
 
 		Expect(stepStatusOf(desired, "db").Message).To(Equal("waiting for network, cache"))
 	})
 
 	It("runs the step once the step it needs has succeeded", func() {
-		resourceOrPromiseSteps := readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network"))
-		networkJob := jobOfStep(desiredFor(resourceOrPromiseSteps), "network")
+		resourceSteps := readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network"))
+		networkJob := jobOfStep(desiredFor(resourceSteps), "network")
 
-		desired := desiredFor(resourceOrPromiseSteps, finished(networkJob, batchv1.JobComplete))
+		desired := desiredFor(resourceSteps, finished(networkJob, batchv1.JobComplete))
 
 		Expect(jobOfStep(desired, "db")).NotTo(BeNil())
 		Expect(stepStatusOf(desired, "db").Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 	})
 
 	It("keeps the step Pending when the step it needs fails", func() {
-		resourceOrPromiseSteps := readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network"))
-		networkJob := jobOfStep(desiredFor(resourceOrPromiseSteps), "network")
+		resourceSteps := readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network"))
+		networkJob := jobOfStep(desiredFor(resourceSteps), "network")
 
-		desired := desiredFor(resourceOrPromiseSteps, finished(networkJob, batchv1.JobFailed))
+		desired := desiredFor(resourceSteps, finished(networkJob, batchv1.JobFailed))
 
 		Expect(jobsIn(desired.Objects)).To(BeEmpty())
 		Expect(stepStatusOf(desired, "network").Phase).To(Equal(platformv1alpha1.StepPhaseFailed))
@@ -115,28 +115,28 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 		cleanup := stepWithDeletePipeline("cleanup")
 		cleanup.Pipeline.Configure = nil
 
-		desired := desiredFor(readPromiseSteps(cleanup, pipelineStepNamed("db", "cleanup")))
+		desired := desiredFor(readResourceSteps(cleanup, pipelineStepNamed("db", "cleanup")))
 
 		Expect(jobOfStep(desired, "db")).NotTo(BeNil())
 		Expect(stepStatusOf(desired, "db").Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 	})
 
 	It("gives a step a new hash when a step it needs changes, so it runs again after it", func() {
-		before := desiredFor(readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network")))
+		before := desiredFor(readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("db", "network")))
 
 		changedNetwork := pipelineStepNamed("network")
 		changedNetwork.Pipeline.Configure.Containers[0].Image = "acme/network:2.0"
-		after := desiredFor(readPromiseSteps(changedNetwork, pipelineStepNamed("db", "network")))
+		after := desiredFor(readResourceSteps(changedNetwork, pipelineStepNamed("db", "network")))
 
 		Expect(stepStatusOf(after, "db").Hash).NotTo(Equal(stepStatusOf(before, "db").Hash))
 	})
 
 	It("keeps the hash of a step that needs nothing when another step changes", func() {
-		before := desiredFor(readPromiseSteps(pipelineStepNamed("network"), pipelineStepNamed("cache")))
+		before := desiredFor(readResourceSteps(pipelineStepNamed("network"), pipelineStepNamed("cache")))
 
 		changedNetwork := pipelineStepNamed("network")
 		changedNetwork.Pipeline.Configure.Containers[0].Image = "acme/network:2.0"
-		after := desiredFor(readPromiseSteps(changedNetwork, pipelineStepNamed("cache")))
+		after := desiredFor(readResourceSteps(changedNetwork, pipelineStepNamed("cache")))
 
 		Expect(stepStatusOf(after, "cache").Hash).To(Equal(stepStatusOf(before, "cache").Hash))
 	})
@@ -149,7 +149,7 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 		}
 
 		It("writes no Work while it waits for the step it needs", func() {
-			desired := desiredFor(readPromiseSteps(pipelineStepNamed("network"), manifestsStepNeeding("network")))
+			desired := desiredFor(readResourceSteps(pipelineStepNamed("network"), manifestsStepNeeding("network")))
 
 			Expect(desired.Objects).NotTo(ContainElement(BeAssignableToTypeOf(&platformv1alpha1.Work{})))
 			Expect(stepStatusOf(desired, "dependencies")).To(SatisfyAll(
@@ -159,27 +159,27 @@ var _ = Describe("DesiredForConfigure for steps with needs", func() {
 		})
 
 		It("writes its Work once the step it needs has succeeded", func() {
-			resourceOrPromiseSteps := readPromiseSteps(pipelineStepNamed("network"), manifestsStepNeeding("network"))
-			networkJob := jobOfStep(desiredFor(resourceOrPromiseSteps), "network")
+			resourceSteps := readResourceSteps(pipelineStepNamed("network"), manifestsStepNeeding("network"))
+			networkJob := jobOfStep(desiredFor(resourceSteps), "network")
 
-			desired := desiredFor(resourceOrPromiseSteps, finished(networkJob, batchv1.JobComplete))
+			desired := desiredFor(resourceSteps, finished(networkJob, batchv1.JobComplete))
 
 			Expect(desired.Objects).To(ContainElement(BeAssignableToTypeOf(&platformv1alpha1.Work{})))
 			Expect(stepStatusOf(desired, "dependencies").Phase).To(Equal(platformv1alpha1.StepPhaseSucceeded))
 		})
 
 		It("lets a step that needs it run straight away, as its Work is written in the same pass", func() {
-			desired := desiredFor(readPromiseSteps(manifestsStep(), pipelineStepNamed("db", "dependencies")))
+			desired := desiredFor(readResourceSteps(manifestsStep(), pipelineStepNamed("db", "dependencies")))
 
 			Expect(jobOfStep(desired, "db")).NotTo(BeNil())
 		})
 
 		It("gets a new hash when a step it needs changes", func() {
-			before := desiredFor(readPromiseSteps(pipelineStepNamed("network"), manifestsStepNeeding("network")))
+			before := desiredFor(readResourceSteps(pipelineStepNamed("network"), manifestsStepNeeding("network")))
 
 			changedNetwork := pipelineStepNamed("network")
 			changedNetwork.Pipeline.Configure.Containers[0].Image = "acme/network:2.0"
-			after := desiredFor(readPromiseSteps(changedNetwork, manifestsStepNeeding("network")))
+			after := desiredFor(readResourceSteps(changedNetwork, manifestsStepNeeding("network")))
 
 			Expect(stepStatusOf(after, "dependencies").Hash).NotTo(Equal(stepStatusOf(before, "dependencies").Hash))
 		})

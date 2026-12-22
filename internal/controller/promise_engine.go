@@ -16,7 +16,7 @@ import (
 )
 
 func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
-	resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -32,14 +32,14 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, usPromise, steps.Observed{Jobs: jobs, Works: works.Items}, time.Now())
+	desired, err := steps.DesiredForConfigure(promiseSteps, usPromise, steps.Observed{Jobs: jobs, Works: works.Items}, time.Now())
 	if err != nil {
 		return false, err
 	}
 	if err := apply.Objects(o.ctx, r.Client, desired.Objects); err != nil {
 		return false, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, resourceOrPromiseSteps, works.Items); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, promiseSteps, works.Items); err != nil {
 		return false, err
 	}
 
@@ -86,7 +86,7 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desired steps.Desi
 }
 
 func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
-	resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -100,7 +100,7 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 	if err != nil {
 		return false, err
 	}
-	desired, err := steps.DesiredForDelete(resourceOrPromiseSteps, usPromise, steps.Observed{Jobs: jobs}, time.Now())
+	desired, err := steps.DesiredForDelete(promiseSteps, usPromise, steps.Observed{Jobs: jobs}, time.Now())
 	if err != nil {
 		return false, err
 	}

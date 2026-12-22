@@ -45,7 +45,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		}
 	}
 
-	resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, promiseRevisionUsed.Spec.Version, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		logging.Error(logger, err, "failed to read the Promise's steps")
 		return ctrl.Result{}, err
@@ -66,14 +66,14 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{Jobs: jobs.Items, Works: works.Items}, time.Now())
+	desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Jobs: jobs.Items, Works: works.Items}, time.Now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := apply.Objects(ctx, r.Client, desired.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, resourceOrPromiseSteps, works.Items); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, resourceSteps, works.Items); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -218,12 +218,12 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 		return ctrl.Result{}, nil
 	}
 
-	resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
+	resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, promiseVersion, platformv1alpha1.WorkflowTypeResource)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	deleteSteps, statusWritten, err := r.runDeleteSteps(o, resourceOrPromiseSteps, promise, rr)
+	deleteSteps, statusWritten, err := r.runDeleteSteps(o, resourceSteps, promise, rr)
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			return fastRequeue, nil
@@ -267,7 +267,7 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 // is re-applied as v1; the engine's cleanup covers what they guarded.
 var v1RRCleanupFinalizers = append([]string{stepsCleanupFinalizer}, workflowRRFinalizers...)
 
-func (r *DynamicResourceRequestController) runDeleteSteps(o opts, resourceOrPromiseSteps steps.ResourceOrPromiseSteps, promise *platformv1alpha1.Promise,
+func (r *DynamicResourceRequestController) runDeleteSteps(o opts, resourceSteps steps.ResourceOrPromiseSteps, promise *platformv1alpha1.Promise,
 	rr *unstructured.Unstructured,
 ) ([]platformv1alpha1.StepStatus, bool, error) {
 	jobs := &batchv1.JobList{}
@@ -279,7 +279,7 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, resourceOrProm
 		return nil, false, err
 	}
 
-	desired, err := steps.DesiredForDelete(resourceOrPromiseSteps, rr, steps.Observed{Jobs: jobs.Items}, time.Now())
+	desired, err := steps.DesiredForDelete(resourceSteps, rr, steps.Observed{Jobs: jobs.Items}, time.Now())
 	if err != nil {
 		return nil, false, err
 	}

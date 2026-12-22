@@ -98,10 +98,10 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 		})
 
 		It("does nothing when the request is deleted", func() {
-			resourceOrPromiseSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
+			resourceSteps, err := steps.ReadResourceOrPromiseSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 
-			desired, err := steps.DesiredForDelete(resourceOrPromiseSteps, request("my-db", nil), steps.Observed{}, time.Now())
+			desired, err := steps.DesiredForDelete(resourceSteps, request("my-db", nil), steps.Observed{}, time.Now())
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(desired.Objects).To(BeEmpty())

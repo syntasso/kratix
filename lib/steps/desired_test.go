@@ -17,11 +17,11 @@ import (
 )
 
 var _ = Describe("DesiredForConfigure", func() {
-	var resourceOrPromiseSteps steps.ResourceOrPromiseSteps
+	var resourceSteps steps.ResourceOrPromiseSteps
 
 	BeforeEach(func() {
 		var err error
-		resourceOrPromiseSteps, err = steps.ReadResourceOrPromiseSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
+		resourceSteps, err = steps.ReadResourceOrPromiseSteps(storedPromise(dbStep("acme/provision:1.0")), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -45,7 +45,7 @@ var _ = Describe("DesiredForConfigure", func() {
 	Describe("when no Job of the step has been observed", func() {
 		It("creates the step's shared objects and then its Job", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			objects := desiredFor(resourceOrPromiseSteps, rr)
+			objects := desiredFor(resourceSteps, rr)
 
 			job := jobOf(objects)
 			Expect(job.Name).To(MatchRegexp(`^my-db-db-[0-9a-f]{10}$`))
@@ -100,10 +100,10 @@ var _ = Describe("DesiredForConfigure", func() {
 		func(observedSpec map[string]any, createsJob bool) {
 			var observed []batchv1.Job
 			if observedSpec != nil {
-				observed = append(observed, *jobOf(desiredFor(resourceOrPromiseSteps, request("my-db", observedSpec))))
+				observed = append(observed, *jobOf(desiredFor(resourceSteps, request("my-db", observedSpec))))
 			}
 
-			objects := desiredFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "large"}), observed...)
+			objects := desiredFor(resourceSteps, request("my-db", map[string]any{"size": "large"}), observed...)
 
 			if !createsJob {
 				Expect(objects).To(BeEmpty())
@@ -124,27 +124,27 @@ var _ = Describe("DesiredForConfigure", func() {
 		var largeRequest *unstructured.Unstructured
 
 		BeforeEach(func() {
-			olderJob = jobOf(desiredFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"})))
+			olderJob = jobOf(desiredFor(resourceSteps, request("my-db", map[string]any{"size": "small"})))
 			largeRequest = request("my-db", map[string]any{"size": "large"})
 		})
 
 		It("waits while the older Job is still running, and marks the step Pending", func() {
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(desired.Objects).To(BeEmpty())
 			Expect(desired.Steps).To(HaveLen(1))
 			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhasePending))
-			Expect(desired.Steps[0].Pipeline.Job).To(Equal(jobNameFor(resourceOrPromiseSteps, largeRequest)))
+			Expect(desired.Steps[0].Pipeline.Job).To(Equal(jobNameFor(resourceSteps, largeRequest)))
 		})
 
 		It("creates the new Job once the older Job has completed, and keeps the older Job", func() {
 			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceOrPromiseSteps, largeRequest)))
+			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
 			Expect(desired.Objects).NotTo(ContainElement(HaveField("ObjectMeta.Name", olderJob.Name)))
 			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
@@ -152,33 +152,33 @@ var _ = Describe("DesiredForConfigure", func() {
 		It("creates the new Job once the older Job has failed", func() {
 			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceOrPromiseSteps, largeRequest)))
+			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
 			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 
 		It("does not wait for a running Job of another step", func() {
 			olderJob.Labels[steps.StepLabel] = "cache"
 
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceOrPromiseSteps, largeRequest)))
+			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
 			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 	})
 
 	Describe("Job name", func() {
 		It("is the same for the same request spec and step", func() {
-			Expect(jobNameFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"}))).
-				To(Equal(jobNameFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"}))))
+			Expect(jobNameFor(resourceSteps, request("my-db", map[string]any{"size": "small"}))).
+				To(Equal(jobNameFor(resourceSteps, request("my-db", map[string]any{"size": "small"}))))
 		})
 
 		It("changes when the request spec changes", func() {
-			Expect(jobNameFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"}))).
-				NotTo(Equal(jobNameFor(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "large"}))))
+			Expect(jobNameFor(resourceSteps, request("my-db", map[string]any{"size": "small"}))).
+				NotTo(Equal(jobNameFor(resourceSteps, request("my-db", map[string]any{"size": "large"}))))
 		})
 
 		It("changes when the step changes", func() {
@@ -186,29 +186,29 @@ var _ = Describe("DesiredForConfigure", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			rr := request("my-db", map[string]any{"size": "small"})
-			Expect(jobNameFor(resourceOrPromiseSteps, rr)).NotTo(Equal(jobNameFor(changed, rr)))
+			Expect(jobNameFor(resourceSteps, rr)).NotTo(Equal(jobNameFor(changed, rr)))
 		})
 
 		It("changes when the request's generation goes up", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
 			rr.SetGeneration(1)
-			before := jobNameFor(resourceOrPromiseSteps, rr)
+			before := jobNameFor(resourceSteps, rr)
 			rr.SetGeneration(2)
-			Expect(jobNameFor(resourceOrPromiseSteps, rr)).NotTo(Equal(before))
+			Expect(jobNameFor(resourceSteps, rr)).NotTo(Equal(before))
 		})
 
 		It("stays the same when only the status or labels change", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
 			rr.SetGeneration(1)
-			before := jobNameFor(resourceOrPromiseSteps, rr)
+			before := jobNameFor(resourceSteps, rr)
 
 			rr.SetLabels(map[string]string{"team": "a"})
 			rr.Object["status"] = map[string]any{"message": "hello"}
-			Expect(jobNameFor(resourceOrPromiseSteps, rr)).To(Equal(before))
+			Expect(jobNameFor(resourceSteps, rr)).To(Equal(before))
 		})
 
 		It("fits in 63 characters and keeps the whole hash for a long request name", func() {
-			long := jobNameFor(resourceOrPromiseSteps, request("a-very-long-request-name-that-goes-on-and-on-and-on-and-on", map[string]any{"size": "small"}))
+			long := jobNameFor(resourceSteps, request("a-very-long-request-name-that-goes-on-and-on-and-on-and-on", map[string]any{"size": "small"}))
 
 			Expect(len(long)).To(BeNumerically("<=", 63))
 			Expect(long).To(MatchRegexp(`-[0-9a-f]{10}$`))
@@ -217,8 +217,8 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		It("differs for two long request names that only differ after the shortened part", func() {
 			spec := map[string]any{"size": "small"}
-			first := jobNameFor(resourceOrPromiseSteps, request("a-very-long-team-database-name-for-the-payments-service-prod-1", spec))
-			second := jobNameFor(resourceOrPromiseSteps, request("a-very-long-team-database-name-for-the-payments-service-prod-2", spec))
+			first := jobNameFor(resourceSteps, request("a-very-long-team-database-name-for-the-payments-service-prod-1", spec))
+			second := jobNameFor(resourceSteps, request("a-very-long-team-database-name-for-the-payments-service-prod-2", spec))
 
 			Expect(first).NotTo(Equal(second))
 		})
@@ -230,7 +230,7 @@ var _ = Describe("DesiredForConfigure", func() {
 			inTeamB := request("my-db", spec)
 			inTeamB.SetNamespace("team-b")
 
-			Expect(jobNameFor(resourceOrPromiseSteps, inTeamA)).NotTo(Equal(jobNameFor(resourceOrPromiseSteps, inTeamB)))
+			Expect(jobNameFor(resourceSteps, inTeamA)).NotTo(Equal(jobNameFor(resourceSteps, inTeamB)))
 		})
 	})
 
@@ -242,7 +242,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		})
 
 		desiredAt := func(rr *unstructured.Unstructured, at time.Time, jobs ...batchv1.Job) steps.Desired {
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{Jobs: jobs}, at)
+			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Jobs: jobs}, at)
 			Expect(err).NotTo(HaveOccurred())
 			return desired
 		}
@@ -385,7 +385,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		}
 
 		It("is empty until the pipeline has written its Work", func() {
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, request("my-db", nil), steps.Observed{}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, request("my-db", nil), steps.Observed{}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(desired.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
@@ -393,12 +393,12 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		It("names the Work the step's pipeline wrote, next to its Job", func() {
 			rr := request("my-db", nil)
-			first, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{}, time.Now())
+			first, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			job := jobNamed(first.Steps[0].Pipeline.Job)
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{
+			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{
 				Jobs:  []batchv1.Job{*job},
 				Works: []platformv1alpha1.Work{pipelineWork("database-my-db-other-abcde", "other"), pipelineWork("database-my-db-db-12345", "db")},
 			}, time.Now())
@@ -413,13 +413,13 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		It("is filled in when the Work is observed after the step has already succeeded", func() {
 			rr := request("my-db", nil)
-			first, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{}, time.Now())
+			first, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			succeeded := first.Steps[0]
 			succeeded.Phase = platformv1alpha1.StepPhaseSucceeded
 			setStepStatus(rr, []platformv1alpha1.StepStatus{succeeded})
 
-			desired, err := steps.DesiredForConfigure(resourceOrPromiseSteps, rr, steps.Observed{Works: []platformv1alpha1.Work{pipelineWork("database-my-db-db-12345", "db")}}, time.Now())
+			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Works: []platformv1alpha1.Work{pipelineWork("database-my-db-db-12345", "db")}}, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(desired.Objects).To(BeEmpty())
@@ -523,7 +523,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		})
 
 		It("does nothing for a step with no delete pipeline", func() {
-			desired := desiredForDelete(resourceOrPromiseSteps, request("my-db", map[string]any{"size": "small"}))
+			desired := desiredForDelete(resourceSteps, request("my-db", map[string]any{"size": "small"}))
 			Expect(desired.Objects).To(BeEmpty())
 			Expect(desired.Steps).To(BeEmpty())
 		})
