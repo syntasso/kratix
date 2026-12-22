@@ -3850,6 +3850,25 @@ var _ = Describe("DynamicResourceRequestController", func() {
 					})
 				})
 
+				It("clears both rerun labels and settles when a run from before the pipelines were removed is past the reconciliation interval", func() {
+					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+					setConfigureWorkflowStatus(resReq, metav1.ConditionTrue, time.Now().Add(-reconciler.ReconciliationInterval-time.Hour))
+					resourceLabels := resReq.GetLabels()
+					resourceLabels[resourceutil.ManualReconciliationLabel] = "true"
+					resourceLabels[resourceutil.WorkflowRunFromStartLabel] = "true"
+					resReq.SetLabels(resourceLabels)
+					Expect(fakeK8sClient.Update(ctx, resReq)).To(Succeed())
+
+					result, err := t.reconcileUntilCompletion(reconciler, resReq)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+
+					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+					Expect(resReq.GetLabels()).NotTo(HaveKey(resourceutil.ManualReconciliationLabel))
+					Expect(resReq.GetLabels()).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
+					Expect(resourceutil.GetStatus(resReq, "promiseVersion")).To(Equal(promiseVersion))
+				})
+
 			})
 		})
 
