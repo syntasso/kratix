@@ -712,7 +712,7 @@ resource:
 `, `step "teardown" in spec.resource.steps sets pipeline.delete.rbac.permissions`),
 		)
 
-		DescribeTable("refuses steps whose needs can't be followed, naming the problem",
+		DescribeTable("refuses steps Kratix can't run, naming the problem",
 			func(spec platformv1.PromiseSpec, expectedErr string) {
 				promise := v1WrittenPromiseWithSpec(spec)
 
@@ -737,6 +737,18 @@ resource:
 			Entry("two steps with the same id",
 				resourceSteps(pipelineStep("db"), manifestsStep("db")),
 				`spec.resource.steps: more than one step has the id "db"`),
+			Entry("a step with both a pipeline and manifests",
+				resourceSteps(platformv1.Step{ID: "db", Pipeline: pipelineStep("db").Pipeline, Manifests: manifestsStep("db").Manifests}),
+				`spec.resource.steps: step "db" has both a pipeline and manifests`),
+			Entry("a step with neither a pipeline nor manifests",
+				promiseSteps(platformv1.Step{ID: "install"}),
+				`spec.promise.steps: step "install" has neither a pipeline nor manifests`),
+			Entry("a pipeline with neither configure nor delete",
+				resourceSteps(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
+				`spec.resource.steps: step "db" has a pipeline with neither configure nor delete`),
+			Entry("more than one step with a delete pipeline",
+				resourceSteps(pipelineStepWithDelete("db"), pipelineStepWithDelete("cache")),
+				`spec.resource.steps: at most one step can have a delete pipeline`),
 		)
 
 		It("accepts steps with valid needs", func() {
@@ -1003,6 +1015,12 @@ func pipelineStep(id string, needs ...string) platformv1.Step {
 	return platformv1.Step{ID: id, Needs: needs, Pipeline: &platformv1.PipelineStep{
 		Configure: &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "a", Image: "a"}}},
 	}}
+}
+
+func pipelineStepWithDelete(id string) platformv1.Step {
+	step := pipelineStep(id)
+	step.Pipeline.Delete = step.Pipeline.Configure
+	return step
 }
 
 func manifestsStep(id string, needs ...string) platformv1.Step {

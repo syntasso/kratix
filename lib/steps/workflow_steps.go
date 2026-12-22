@@ -3,8 +3,6 @@
 package steps
 
 import (
-	"fmt"
-
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
@@ -35,28 +33,12 @@ func ReadWorkflowSteps(promise *platformv1alpha1.Promise, promiseVersion string,
 	if err := platformv1.ValidateSteps(specSteps); err != nil {
 		return WorkflowSteps{}, err
 	}
-
-	workflowSteps := WorkflowSteps{Promise: promise, PromiseVersion: promiseVersion, WorkflowType: workflowType}
-	stepsWithDeletePipeline := 0
-	for _, step := range stepsInTraversalOrder(specSteps) {
-		switch {
-		case step.IsPipeline() && step.IsManifests():
-			return WorkflowSteps{}, fmt.Errorf("step %q has both a pipeline and manifests", step.ID)
-		case step.IsManifests():
-			workflowSteps.StepsInTraversalOrder = append(workflowSteps.StepsInTraversalOrder, step)
-		case step.IsPipeline() && (step.Pipeline.Configure != nil || step.Pipeline.Delete != nil):
-			if step.Pipeline.Delete != nil {
-				stepsWithDeletePipeline++
-			}
-			workflowSteps.StepsInTraversalOrder = append(workflowSteps.StepsInTraversalOrder, step)
-		default:
-			return WorkflowSteps{}, fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
-		}
-	}
-	if stepsWithDeletePipeline > 1 {
-		return WorkflowSteps{}, fmt.Errorf("%s steps can have at most one step with a delete pipeline", workflowType)
-	}
-	return workflowSteps, nil
+	return WorkflowSteps{
+		Promise:               promise,
+		PromiseVersion:        promiseVersion,
+		WorkflowType:          workflowType,
+		StepsInTraversalOrder: stepsInTraversalOrder(specSteps),
+	}, nil
 }
 
 func stepsInTraversalOrder(steps []platformv1.Step) []platformv1.Step {

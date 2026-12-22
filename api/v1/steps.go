@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ func (s *Step) IsManifests() bool {
 	return len(s.Manifests) > 0
 }
 
-// ValidateSteps refuses steps whose needs can't be followed.
+// ValidateSteps refuses steps Kratix can't run.
 func ValidateSteps(steps []Step) error {
 	ids := map[string]bool{}
 	for _, step := range steps {
@@ -28,6 +29,12 @@ func ValidateSteps(steps []Step) error {
 			return fmt.Errorf("more than one step has the id %q", step.ID)
 		}
 		ids[step.ID] = true
+		if err := validateStepHasAPipelineOrManifests(step); err != nil {
+			return err
+		}
+	}
+	if countStepsWithDeletePipeline(steps) > 1 {
+		return errors.New("at most one step can have a delete pipeline")
 	}
 	for _, step := range steps {
 		for _, needed := range step.Needs {
@@ -41,6 +48,31 @@ func ValidateSteps(steps []Step) error {
 		return fmt.Errorf("steps need each other in a loop: %s", strings.Join(loop, " -> "))
 	}
 	return nil
+}
+
+func validateStepHasAPipelineOrManifests(step Step) error {
+	switch {
+	case step.IsPipeline() && step.IsManifests():
+		return fmt.Errorf("step %q has both a pipeline and manifests", step.ID)
+	case step.IsManifests():
+		return nil
+	case step.IsPipeline() && (step.Pipeline.Configure != nil || step.Pipeline.Delete != nil):
+		return nil
+	case step.IsPipeline():
+		return fmt.Errorf("step %q has a pipeline with neither configure nor delete", step.ID)
+	default:
+		return fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
+	}
+}
+
+func countStepsWithDeletePipeline(steps []Step) int {
+	stepsWithDeletePipeline := 0
+	for _, step := range steps {
+		if step.IsPipeline() && step.Pipeline.Delete != nil {
+			stepsWithDeletePipeline++
+		}
+	}
+	return stepsWithDeletePipeline
 }
 
 func findLoopInNeeds(steps []Step) []string {

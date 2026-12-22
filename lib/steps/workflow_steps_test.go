@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-var _ = Describe("Build", func() {
+var _ = Describe("ReadWorkflowSteps", func() {
 	It("reads the request steps from the Promise's v1 spec", func() {
 		promise := storedPromise(dbStep("acme/provision:1.0"))
 
@@ -63,7 +63,7 @@ var _ = Describe("Build", func() {
 		Expect(resourceSteps.StepsInTraversalOrder).To(ConsistOf(HaveField("ID", "db")))
 	})
 
-	It("reads each step's needs, and lists the steps in the order they run", func() {
+	It("reads each step's needs, and lists each step after the steps it needs", func() {
 		promise := storedPromise(pipelineStepNamed("db", "network"), pipelineStepNamed("network"))
 
 		resourceSteps, err := steps.ReadWorkflowSteps(promise, "v1.2.0", platformv1alpha1.WorkflowTypeResource)
@@ -99,22 +99,8 @@ var _ = Describe("Build", func() {
 			&platformv1alpha1.Promise{ObjectMeta: metav1.ObjectMeta{
 				Name: "database", Annotations: map[string]string{platformv1alpha1.V1SpecAnnotation: "not-gzip"},
 			}}, platformv1alpha1.WorkflowTypeResource, "kratix.io/v1-spec"),
-		Entry("request step is not a pipeline step",
-			storedPromise(platformv1.Step{ID: "db"}), platformv1alpha1.WorkflowTypeResource, `step "db"`),
-		Entry("pipeline step has neither configure nor delete",
-			storedPromise(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
-			platformv1alpha1.WorkflowTypeResource, `step "db"`),
-		Entry("more than one request step with a delete pipeline",
-			storedPromise(stepWithDeletePipeline("db"), stepWithDeletePipeline("cache")),
-			platformv1alpha1.WorkflowTypeResource, "at most one step with a delete pipeline"),
-		Entry("more than one Promise step with a delete pipeline",
-			storedPromiseWithPromiseSteps(stepWithDeletePipeline("db"), stepWithDeletePipeline("cache")),
-			platformv1alpha1.WorkflowTypePromise, "at most one step with a delete pipeline"),
-		Entry("steps that need each other in a loop",
+		Entry("steps the webhook would refuse",
 			storedPromise(pipelineStepNamed("db", "network"), pipelineStepNamed("network", "db")),
 			platformv1alpha1.WorkflowTypeResource, "steps need each other in a loop"),
-		Entry("step with both a pipeline and manifests",
-			storedPromise(platformv1.Step{ID: "db", Pipeline: dbStep("a").Pipeline, Manifests: manifestsStep().Manifests}),
-			platformv1alpha1.WorkflowTypeResource, `step "db" has both`),
 	)
 })
