@@ -76,12 +76,12 @@ type stepDecider struct {
 	lastObservedStepStatuses []platformv1alpha1.StepStatus
 }
 
+// On delete, a manifests step's Work is removed along with the rest of the request's or Promise's Works.
 func stepHasNothingToRunFor(step GraphStep, action platformv1alpha1.Action) bool {
-	if step.IsManifests() {
-		//why?
-		return action == platformv1alpha1.WorkflowActionDelete
+	if action == platformv1alpha1.WorkflowActionDelete {
+		return step.IsManifests() || step.Pipeline.Delete == nil
 	}
-	return pipelineSpec(step, action) == nil
+	return step.IsPipeline() && step.Pipeline.Configure == nil
 }
 
 func (d stepDecider) decideStep(step GraphStep, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
