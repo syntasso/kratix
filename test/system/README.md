@@ -16,6 +16,50 @@ GINKGO_PROCS=--procs=4 make system-test  # cap parallelism
 The suite runs in parallel, one ginkgo process per core. On a machine with many
 cores that may overload the kind apiserver. `GINKGO_PROCS` caps this.
 
+## Measure a manifests rollout
+
+Run the benchmark alone on a disposable Kind cluster with Kratix installed.
+The context name must start with `kind-`. The benchmark temporarily enables
+the cluster-wide v1 Promise API if needed.
+
+```sh
+make perf-test                                    # 100 requests on kind-platform
+PLATFORM_CONTEXT=kind-bench PERF_N=10 make perf-test
+```
+
+Each run reserves the `kratix-manifests-benchmark` namespace and creates a
+unique Promise and request API. Once all Works contain the blue ConfigMap,
+the benchmark patches the Promise to green. It watches for the new content
+on each original Work and counts each UID once. Scheduling attempts and
+unscheduled status writes can affect timings. The selector matches no
+Destination, so there is no downstream delivery. No pipeline Jobs run.
+
+The table and JSON line show elapsed time from the start of the patch to the
+50th percentile, 95th percentile and last observed update, plus Works per
+second. Set `PERF_RESULT_PATH` to an absolute file path to save the JSON.
+The `perf` build tag keeps the benchmark out of ordinary system tests.
+
+Cleanup removes the Promise and namespace and restores the v1 serving flag.
+After a hard kill, first confirm no benchmark is running. Recreate the
+disposable cluster, or delete the run's `perf-…` Promise from the log, restore
+the previous v1 serving flag, and remove the stale namespace with
+`kubectl --context kind-platform delete namespace kratix-manifests-benchmark`
+(substitute the context used for the run).
+
+### Tracking regressions
+
+Each push to `main` runs three 100-request rollouts on a fresh Kind cluster.
+The [performance history](https://github.com/syntasso/kratix/tree/perf-history)
+shows the last 30 builds with links to commits and runs. The branch's
+`results.json` keeps every sample. Rerunning a build replaces its entry.
+
+After five previous builds within 14 days, compare the median total time
+with the median of the preceding 14 days' build medians. Orange marks a
+slowdown of at least 10%. Red marks a slowdown over 40% or two consecutive
+builds over 20% slower. A red result fails the regression job after publishing
+the report, so CI Signal alerts Slack. This check runs after merge.
+PR checks compile and vet the tagged benchmark and test the report logic.
+
 ## Adding a spec
 
 Default to parallel and unlabelled. Give every resource a unique name (promise,

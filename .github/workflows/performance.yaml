@@ -1,0 +1,56 @@
+name: Kratix manifests rollout
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      alert: ${{ steps.publish.outputs.alert }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: syntasso/ci/.github/actions/setup-common@bae5d46012273c3eb75d293967f08ff5fc5f5a98
+        with:
+          path: .
+          tools_base_path: .
+      - name: Install this commit on a fresh cluster
+        run: |
+          kind create cluster --name platform --image kindest/node:v1.33.1
+          make install-cert-manager
+          make docker-build distribution
+          kind load docker-image syntasso/kratix-platform:dev --name platform
+          kubectl apply -f distribution/kratix.yaml
+          kubectl rollout status -n kratix-platform-system deployment/kratix-platform-controller-manager --timeout=3m
+      - name: Measure three rollouts
+        run: |
+          for i in 1 2 3; do
+            PERF_RESULT_PATH="$RUNNER_TEMP/run-$i.json" PERF_N=100 make perf-test
+          done
+      - name: Publish history before checking the threshold
+        id: publish
+        env:
+          PUSH_DATE: ${{ github.event.head_commit.timestamp }}
+        run: |
+          bash .github/performance/publish.sh
+          cat "$RUNNER_TEMP/summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "alert=$(cat "$RUNNER_TEMP/alert")" >> "$GITHUB_OUTPUT"
+
+  # CI Signal includes the failing job's name in the Slack notification.
+  regression:
+    needs: benchmark
+    if: needs.benchmark.outputs.alert != ''
+    name: Rollout regression — ${{ needs.benchmark.outputs.alert }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          ALERT: ${{ needs.benchmark.outputs.alert }}
+        run: |
+          echo "::error::$ALERT"
+          exit 1

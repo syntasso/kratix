@@ -254,6 +254,7 @@ endif
 
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run unit tests.
+	go test -tags=perf -run '^$$' ./test/system/v1
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use -p path $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN))" go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
 
 PLATFORM_CLUSTER_NAME ?= platform
@@ -281,6 +282,12 @@ run-system-test: fmt vet ## Run the v1 and v1alpha1 system tests against cluster
 run-system-test-v1: fmt vet ## Run only the v1 system tests against clusters that are already up
 	$(RUN_SYSTEM_TESTS) ./test/system/v1/
 
+.PHONY: perf-test
+perf-test: PLATFORM_CLUSTER_NAME = $(patsubst kind-%,%,$(or $(PLATFORM_CONTEXT),kind-platform))
+perf-test: GINKGO_PROCS = --procs=1
+perf-test: fmt vet ## Measure a manifests-only Promise rollout on an existing Kind cluster (PERF_N=100)
+	$(RUN_SYSTEM_TESTS) --tags=perf --timeout=30m --label-filter=perf ./test/system/v1/
+
 .PHONY: run-system-test-v1alpha1
 run-system-test-v1alpha1: fmt vet ## Run only the v1alpha1 system tests against clusters that are already up
 	$(RUN_SYSTEM_TESTS) ./test/system/
@@ -301,6 +308,7 @@ fmt: ## Run go fmt against code.
 
 vet: ## Run go vet against code.
 	go vet ./...
+	go vet -tags=perf ./test/system/v1
 
 lint: golangci-lint # Lint with required config
 	$(GOLANGCI_LINT) run --config=.golangci-required.yml
