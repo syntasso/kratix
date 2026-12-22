@@ -372,8 +372,31 @@ metadata:
 				Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			})
 
+			It("fails the parent when a component's proposed metadata changes mid-preview", func() {
+				dryRun.CreationTimestamp = metav1.Now()
+				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+				reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+				writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput("  annotations: {commit: abc}"))
+				Expect(reconcileOnce(dryRun).RequeueAfter).To(BeNumerically(">", 0))
+
+				work := &v1alpha1.Work{}
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKey{Name: "component-output", Namespace: dryRun.Namespace}, work)).To(Succeed())
+				updated, err := compression.CompressContent([]byte(componentOutput("  annotations: {commit: def}")["component.yaml"]))
+				Expect(err).NotTo(HaveOccurred())
+				work.Spec.WorkloadGroups[0].Workloads[0].Content = string(updated)
+				Expect(fakeK8sClient.Update(ctx, work)).To(Succeed())
+
+				reconcileOnce(dryRun)
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(dryRun), dryRun)).To(Succeed())
+				Expect(dryRun.Status.Conditions).To(ContainElement(SatisfyAll(
+					HaveField("Type", "Completed"), HaveField("Status", metav1.ConditionFalse),
+					HaveField("Message", "metadata changed for component default/component; create a new DryRun"),
+				)))
+			})
+
 			It("fails the preview when encoded metadata exceeds the request annotation limit", func() {
-				dryRun.Spec.Resource.Metadata = map[string]map[string]string{"annotations": {"example.com/value": strings.Repeat("<", 50000)}}
+				dryRun.Spec.Resource.Metadata = v1alpha1.DryRunResourceMetadata{"annotations": {"example.com/value": strings.Repeat("<", 50000)}}
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 				for range 3 {
 					reconcileOnce(dryRun)
@@ -507,7 +530,7 @@ metadata:
 						var child v1alpha1.DryRun
 						Expect(children.Items).To(ContainElement(HaveField("Spec.ResourceRequestRef.Name", "component"), &child))
 						Expect(child.Spec.Resource.Spec.Raw).To(MatchJSON(`{"size":"small"}`))
-						Expect(child.Spec.Resource.Metadata).To(Equal(map[string]map[string]string{
+						Expect(child.Spec.Resource.Metadata).To(Equal(v1alpha1.DryRunResourceMetadata{
 							"labels":      {"kratix.io/parent-resource-name": "preview", "team": "payments"},
 							"annotations": {"commit": "abc"},
 						}))

@@ -100,6 +100,7 @@ var _ = Describe("Reader", func() {
 			GinkgoT().Setenv("KRATIX_DRY_RUN", "true")
 			request = newUnstructured("ns-foo", "name-foo")
 			request.SetLabels(map[string]string{
+				"kratix.io/promise-name":            "redis",
 				"kratix.io/dry-run":                 "true",
 				"kratix.io/dry-run-owner":           "preview",
 				"kratix.io/dry-run-owner-namespace": "ns-foo",
@@ -109,6 +110,7 @@ var _ = Describe("Reader", func() {
 				"kratix.io/dry-run-resource-namespace": "production",
 				"kratix.io/dry-run-resource-metadata": `{
 					"labels": {"team":"blue","kratix.io/project":"catalogue","kratix.io/dry-run":"false",
+						"kratix.io/promise-name":"postgres",
 						"kratix.io/dry-run-owner":"other","kratix.io/dry-run-owner-namespace":"elsewhere"},
 					"annotations": {"commit":"new","pr":"123","kratix.io/dry-run-resource-name":"other",
 						"kratix.io/dry-run-resource-namespace":"elsewhere","kratix.io/dry-run-resource-metadata":"hidden"}
@@ -167,7 +169,7 @@ var _ = Describe("Reader", func() {
 		It("overlays proposed keys on live metadata without transferring dry-run controls", func() {
 			live := newUnstructured("production", "service")
 			live.SetUID("live-uid")
-			live.SetLabels(map[string]string{"team": "red", "env": "prod"})
+			live.SetLabels(map[string]string{"team": "red", "env": "prod", "kratix.io/promise-name": "redis"})
 			live.SetAnnotations(map[string]string{"commit": "old", "ticket": "42"})
 			live.Object["spec"] = map[string]interface{}{"test": "old"}
 			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, live)
@@ -179,6 +181,7 @@ var _ = Describe("Reader", func() {
 			Expect(input.Object["spec"]).To(HaveKeyWithValue("test", "bar"))
 			Expect(input.GetLabels()).To(Equal(map[string]string{
 				"team": "blue", "env": "prod", "kratix.io/project": "catalogue",
+				"kratix.io/promise-name": "redis",
 			}))
 			Expect(input.GetAnnotations()).To(Equal(map[string]string{
 				"commit": "new", "pr": "123", "ticket": "42",
@@ -222,6 +225,7 @@ var _ = Describe("Reader", func() {
 			Expect(input.GetName()).To(Equal("service"))
 			Expect(input.GetNamespace()).To(Equal("production"))
 			Expect(input.GetLabels()).To(Equal(map[string]string{
+				"kratix.io/promise-name":            "redis",
 				"kratix.io/dry-run":                 "true",
 				"kratix.io/dry-run-owner":           "preview",
 				"kratix.io/dry-run-owner-namespace": "ns-foo",

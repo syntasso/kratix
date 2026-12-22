@@ -67,12 +67,13 @@ func (r *Reader) writeObjectToFile(ctx context.Context, client dynamic.Interface
 }
 
 func applyProposedMetadata(obj *unstructured.Unstructured, proposal string) error {
-	var metadata map[string]map[string]string
+	var metadata v1alpha1.DryRunResourceMetadata
 	if err := json.Unmarshal([]byte(proposal), &metadata); err != nil {
 		return err
 	}
 
-	labels := metadata["labels"]
+	labels := metadata.Labels()
+	delete(labels, v1alpha1.PromiseNameLabel)
 	delete(labels, v1alpha1.DryRunLabel)
 	delete(labels, v1alpha1.DryRunOwnerLabel)
 	delete(labels, v1alpha1.DryRunOwnerNamespaceLabel)
@@ -80,7 +81,7 @@ func applyProposedMetadata(obj *unstructured.Unstructured, proposal string) erro
 		obj.SetLabels(overlay(obj.GetLabels(), labels))
 	}
 
-	annotations := metadata["annotations"]
+	annotations := metadata.Annotations()
 	delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
 	delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
 	delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)

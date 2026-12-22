@@ -50,16 +50,25 @@ type DryRunSpec struct {
 	Resource DryRunResource `json:"resource"`
 }
 
+// DryRunResourceMetadata is a map so Kubernetes keeps unknown keys for CEL to reject.
+type DryRunResourceMetadata map[string]map[string]string
+
+func (m DryRunResourceMetadata) Labels() map[string]string {
+	return m["labels"]
+}
+
+func (m DryRunResourceMetadata) Annotations() map[string]string {
+	return m["annotations"]
+}
+
 // DryRunResource describes the request presented to the dry-run pipeline.
 type DryRunResource struct {
-	// A map keeps Kubernetes from pruning unknown keys before CEL can reject them.
-
 	// Metadata accepts only labels and annotations. Proposed values override matching live values and cannot be changed after creation.
 	// +kubebuilder:validation:MaxProperties=2
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k in ['labels', 'annotations'])",message="only labels and annotations are allowed"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, type(self[k]) == map && self[k].all(key, type(self[k][key]) == string))",message="labels and annotations must be maps of strings"
 	// +optional
-	Metadata map[string]map[string]string `json:"metadata"`
+	Metadata DryRunResourceMetadata `json:"metadata"`
 	// Spec is the complete proposed spec in the shape expected by the Promise's resource API.
 	Spec runtime.RawExtension `json:"spec"`
 }

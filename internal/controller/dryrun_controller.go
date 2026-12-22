@@ -45,6 +45,14 @@ const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
 
 var errDryRunMetadataTooLarge = errors.New("encoded spec.resource.metadata and temporary request annotations exceed the Kubernetes limit of 256 KiB")
 
+type componentMetadataChangedError struct {
+	request types.NamespacedName
+}
+
+func (e *componentMetadataChangedError) Error() string {
+	return fmt.Sprintf("metadata changed for component %s; create a new DryRun", e.request)
+}
+
 type DryRunReconciler struct {
 	Client    client.Client
 	APIReader client.Reader
@@ -149,6 +157,10 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	namespace := namespaceOrSystem(dryRun.Namespace)
 
 	components, result, err := r.reconcileComponentDryRuns(ctx, logger, dryRun, target, namespace)
+	var changed *componentMetadataChangedError
+	if errors.As(err, &changed) {
+		return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, changed.Error())
+	}
 	if err != nil || !result.IsZero() {
 		return result, err
 	}
@@ -666,7 +678,7 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 	return err
 }
 
-func setDryRunRequestAnnotations(request *unstructured.Unstructured, live types.NamespacedName, metadata map[string]map[string]string) error {
+func setDryRunRequestAnnotations(request *unstructured.Unstructured, live types.NamespacedName, metadata v1alpha1.DryRunResourceMetadata) error {
 	annotations := request.GetAnnotations()
 	if annotations == nil {
 		annotations = make(map[string]string)
@@ -824,7 +836,7 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 			return result, fmt.Errorf("marshalling spec of component request %s: %w", req.GetName(), err)
 		}
 
-		metadata := map[string]map[string]string{"labels": req.GetLabels()}
+		metadata := v1alpha1.DryRunResourceMetadata{"labels": req.GetLabels()}
 		if annotations := req.GetAnnotations(); len(annotations) > 0 {
 			metadata["annotations"] = annotations
 		}
@@ -843,6 +855,9 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 			child.Labels[v1alpha1.PromiseNameLabel] = componentPromise
 			if err := controllerutil.SetControllerReference(dryRun, child, r.Scheme); err != nil {
 				return err
+			}
+			if child.ResourceVersion != "" && !reflect.DeepEqual(child.Spec.Resource.Metadata, metadata) {
+				return &componentMetadataChangedError{request: types.NamespacedName{Namespace: componentNamespace, Name: req.GetName()}}
 			}
 			child.Spec = v1alpha1.DryRunSpec{
 				PromiseRef: v1alpha1.DryRunPromiseRef{Name: componentPromise, Version: componentRevision.Spec.Version},
