@@ -185,6 +185,24 @@ var _ = Describe("Reader", func() {
 			}))
 		})
 
+		DescribeTable("leaves absent live metadata absent", func(proposal string) {
+			annotations := request.GetAnnotations()
+			if proposal == "" {
+				delete(annotations, "kratix.io/dry-run-resource-metadata")
+			} else {
+				annotations["kratix.io/dry-run-resource-metadata"] = proposal
+			}
+			request.SetAnnotations(annotations)
+			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, newUnstructured("production", "service"))
+			input := readInput()
+			Expect(input.GetName()).To(Equal("service"))
+			Expect(input.Object["metadata"]).NotTo(HaveKey("labels"))
+			Expect(input.Object["metadata"]).NotTo(HaveKey("annotations"))
+		},
+			Entry("spec only", ""),
+			Entry("only reserved keys", `{"labels":{"kratix.io/dry-run":"false"},"annotations":{"kratix.io/dry-run-resource-name":"other"}}`),
+		)
+
 		It("adds annotations to an unannotated live request without adding labels", func() {
 			live := newUnstructured("production", "service")
 			annotations := request.GetAnnotations()

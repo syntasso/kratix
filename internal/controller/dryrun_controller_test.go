@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
@@ -291,8 +292,6 @@ metadata:
   labels:
     kratix.io/parent-resource-name: preview
     team: payments
-  annotations:
-    commit: abc
 %s`, gvk.GroupVersion().String(), gvk.Kind, spec)}
 			}
 
@@ -373,20 +372,31 @@ metadata:
 				Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			})
 
-			It("removes stale metadata and lookup annotations when the preview changes", func() {
-				dryRun.Spec.Resource.Metadata = map[string]map[string]string{"labels": {"team": "payments"}}
+			It("fails the preview when encoded metadata exceeds the request annotation limit", func() {
+				dryRun.Spec.Resource.Metadata = map[string]map[string]string{"annotations": {"example.com/value": strings.Repeat("<", 50000)}}
+				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
+				for range 3 {
+					reconcileOnce(dryRun)
+				}
+				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(dryRun), dryRun)).To(Succeed())
+				Expect(dryRun.Status.Conditions).To(ContainElement(SatisfyAll(
+					HaveField("Type", "Completed"), HaveField("Status", metav1.ConditionFalse),
+					HaveField("Message", ContainSubstring("256 KiB")),
+				)))
+			})
+
+			It("removes stale metadata and lookup annotations without losing unrelated annotations", func() {
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
 				rr := reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
 				annotations := rr.GetAnnotations()
-				Expect(annotations).To(HaveKey("kratix.io/dry-run-resource-metadata"))
+				annotations["kratix.io/dry-run-resource-metadata"] = `{"labels":{"team":"stale"}}`
 				Expect(annotations).To(HaveKeyWithValue("kratix.io/dry-run-resource-name", "existing-request"))
 				annotations["preserve"] = "yes"
 				rr.SetAnnotations(annotations)
 				Expect(fakeK8sClient.Update(ctx, rr)).To(Succeed())
 
 				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(dryRun), dryRun)).To(Succeed())
-				dryRun.Spec.Resource.Metadata = nil
 				dryRun.Spec.ResourceRequestRef.Name = ""
 				Expect(fakeK8sClient.Update(ctx, dryRun)).To(Succeed())
 				reconcileOnce(dryRun)
@@ -488,7 +498,7 @@ metadata:
 
 					It("raises component DryRuns from the dry-run Works in the request's namespace", func() {
 						reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
-						writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput("spec: {size: small}"))
+						writeWork("component-output", dryRun.Namespace, requestName, "", true, componentOutput("  annotations: {commit: abc}\nspec: {size: small}"))
 
 						reconcileOnce(dryRun)
 
@@ -786,6 +796,7 @@ metadata:
 						HaveField("Spec.ResourceRequestRef.Namespace", "default"),
 					), &child))
 					Expect(child.Spec.Resource.Spec.Raw).To(MatchJSON(`{}`))
+					Expect(child.Spec.Resource.Metadata).NotTo(HaveKey("annotations"))
 				})
 
 				It("gives a same-named DryRun in another namespace its own throwaway request", func() {

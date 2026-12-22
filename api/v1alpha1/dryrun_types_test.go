@@ -3,9 +3,11 @@ package v1alpha1_test
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -47,6 +49,38 @@ var _ = Describe("DryRun schema", Ordered, ContinueOnFailure, func() {
 		Entry("null label value", map[string]any{"spec": map[string]any{}, "metadata": map[string]any{"labels": map[string]any{"team": nil}}}),
 		Entry("flat spec", map[string]any{"size": "small"}),
 		Entry("non-string label", map[string]any{"spec": map[string]any{}, "metadata": map[string]any{"labels": map[string]any{"count": true}}}),
+	)
+
+	It("allows the controller to finalise a preview with empty metadata", func(ctx SpecContext) {
+		created, err := previews.Create(ctx, preview(map[string]any{"spec": map[string]any{}, "metadata": map[string]any{}}), metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		var typed v1alpha1.DryRun
+		Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(created.Object, &typed)).To(Succeed())
+		typed.Finalizers = []string{"kratix.io/dry-run-cleanup"}
+		created.Object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(&typed)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = previews.Update(ctx, created, metav1.UpdateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	DescribeTable("requires a new preview to change metadata", func(ctx SpecContext, before, after map[string]any) {
+		resource := map[string]any{"spec": map[string]any{}}
+		if before != nil {
+			resource["metadata"] = before
+		}
+		created, err := previews.Create(ctx, preview(resource), metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		if after == nil {
+			unstructured.RemoveNestedField(created.Object, "spec", "resource", "metadata")
+		} else {
+			Expect(unstructured.SetNestedField(created.Object, after, "spec", "resource", "metadata")).To(Succeed())
+		}
+		_, err = previews.Update(ctx, created, metav1.UpdateOptions{})
+		Expect(err).To(MatchError(ContainSubstring("resource.metadata is immutable")))
+	},
+		Entry("add", nil, map[string]any{"labels": map[string]any{"team": "data"}}),
+		Entry("remove", map[string]any{"annotations": map[string]any{"pr": "42"}}, nil),
+		Entry("replace", map[string]any{"labels": map[string]any{"team": "data"}}, map[string]any{"labels": map[string]any{"team": "ops"}}),
 	)
 
 	It("preserves the proposed request and rejects unsupported metadata on update", func(ctx SpecContext) {
