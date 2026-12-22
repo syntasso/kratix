@@ -52,6 +52,8 @@ type DryRunSpec struct {
 
 // DryRunResource describes the request presented to the dry-run pipeline.
 type DryRunResource struct {
+	// A map keeps Kubernetes from pruning unknown keys before CEL can reject them.
+
 	// Metadata accepts only labels and annotations. Proposed values override matching live values and cannot be changed after creation.
 	// +kubebuilder:validation:MaxProperties=2
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k in ['labels', 'annotations'])",message="only labels and annotations are allowed"
