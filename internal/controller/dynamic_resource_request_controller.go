@@ -231,8 +231,9 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 	reconciliationInterval, _ := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
 	// The engine reruns a step only when its input changes; it clears run-from-start without acting on it.
 	forcePipelineRun := !isWrittenAsV1(promise) &&
+		promise.HasPipeline(platformv1alpha1.WorkflowTypeResource, platformv1alpha1.WorkflowActionConfigure) &&
 		shouldForcePipelineRun(completedCond, reconciliationInterval, r.ReconcileAfterFailure) &&
-		rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel] != "true"
+		!isRunFromStart(rr)
 
 	if restarted, err := r.restartOnReconciliationInterval(opts.ctx, logger, rr,
 		completedCond, forcePipelineRun); restarted || err != nil {
@@ -288,10 +289,10 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, err
 	}
 
-	// Nothing consumes the label on this path, so left in place it would outlive this
-	// reconcile and trigger an unasked-for run whenever a configure workflow is added.
-	if len(pipelineResources) == 0 && isManualReconcile(rr) {
-		return ctrl.Result{}, r.removeManualReconcileLabel(ctx, rr)
+	// Nothing else clears these labels when there are no pipelines. Left in place, they would trigger an
+	// unasked-for run once a pipeline is added, and the next Promise change would not update the request.
+	if len(pipelineResources) == 0 && (isManualReconcile(rr) || isRunFromStart(rr)) {
+		return ctrl.Result{}, r.removeRerunLabels(ctx, rr)
 	}
 
 	passiveRequeue, err := reconcileConfigure(jobOpts)
@@ -1719,9 +1720,10 @@ func (r *DynamicResourceRequestController) updateManualReconcileToTrue(ctx conte
 	return r.Client.Update(ctx, rr)
 }
 
-func (r *DynamicResourceRequestController) removeManualReconcileLabel(ctx context.Context, rr *unstructured.Unstructured) error {
+func (r *DynamicResourceRequestController) removeRerunLabels(ctx context.Context, rr *unstructured.Unstructured) error {
 	resourceLabels := rr.GetLabels()
 	delete(resourceLabels, resourceutil.ManualReconciliationLabel)
+	delete(resourceLabels, resourceutil.WorkflowRunFromStartLabel)
 	rr.SetLabels(resourceLabels)
 
 	return r.Client.Update(ctx, rr)
@@ -1792,6 +1794,10 @@ func findResourceBinding(
 
 func isManualReconcile(rr client.Object) bool {
 	return rr.GetLabels()[resourceutil.ManualReconciliationLabel] == "true"
+}
+
+func isRunFromStart(rr client.Object) bool {
+	return rr.GetLabels()[resourceutil.WorkflowRunFromStartLabel] == "true"
 }
 
 func notManualReconcile(rr client.Object) bool {

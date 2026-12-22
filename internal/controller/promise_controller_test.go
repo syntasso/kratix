@@ -2280,6 +2280,28 @@ var _ = Describe("PromiseController", func() {
 				})
 			})
 
+			When("the Promise has no resource pipelines", func() {
+				BeforeEach(func() {
+					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+					promise.Spec.Workflows.Resource.Configure = nil
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				})
+
+				It("marks its resources again on every change", func() {
+					requestReconciler := newResourceRequestReconciler(events.NewFakeRecorder(1024))
+
+					for range 2 {
+						updatePromiseSpec("v1.1.0")
+						Expect(redisRequestLabels(boundToLatest)).To(HaveKeyWithValue(resourceutil.WorkflowRunFromStartLabel, "true"))
+
+						markLatestRevision(promise)
+						_, err := t.reconcileUntilCompletion(requestReconciler, boundToLatest)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(redisRequestLabels(boundToLatest)).NotTo(HaveKey(resourceutil.WorkflowRunFromStartLabel))
+					}
+				})
+			})
+
 			When("Kratix is upgraded and the Promise has not recorded which generation its resources were reconciled for", func() {
 				BeforeEach(func() {
 					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
