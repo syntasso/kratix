@@ -31,7 +31,7 @@ type DryRun struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   DryRunSpec   `json:"spec,omitempty"`
+	Spec   DryRunSpec   `json:"spec"`
 	Status DryRunStatus `json:"status,omitempty"`
 }
 
@@ -43,8 +43,32 @@ type DryRunSpec struct {
 	// ResourceRequestRef identifies the live ResourceRequest to diff against.
 	// When the referenced object is not found, the diff treats the request as new (all files added).
 	ResourceRequestRef DryRunResourceRequestRef `json:"resourceRequestRef"`
-	// Resource is the spec to dry-run, in the shape expected by the Promise's resource API.
-	Resource runtime.RawExtension `json:"resource"`
+	// Resource is the proposed Resource Request, including its spec and optional metadata.
+	// +kubebuilder:validation:XValidation:rule="has(self.metadata) == has(oldSelf.metadata) && (!has(self.metadata) || self.metadata == oldSelf.metadata)",message="resource.metadata is immutable; create a new DryRun"
+	Resource DryRunResource `json:"resource"`
+}
+
+// DryRunResourceMetadata is a map so Kubernetes keeps unknown keys for CEL to reject.
+type DryRunResourceMetadata map[string]map[string]string
+
+func (m DryRunResourceMetadata) Labels() map[string]string {
+	return m["labels"]
+}
+
+func (m DryRunResourceMetadata) Annotations() map[string]string {
+	return m["annotations"]
+}
+
+// DryRunResource describes the request presented to the dry-run pipeline.
+type DryRunResource struct {
+	// Metadata accepts only labels and annotations. Proposed values override matching live values and cannot be changed after creation.
+	// +kubebuilder:validation:MaxProperties=2
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k in ['labels', 'annotations'])",message="only labels and annotations are allowed"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, type(self[k]) == map && self[k].all(key, type(self[k][key]) == string))",message="labels and annotations must be maps of strings"
+	// +optional
+	Metadata DryRunResourceMetadata `json:"metadata"`
+	// Spec is the complete proposed spec in the shape expected by the Promise's resource API.
+	Spec runtime.RawExtension `json:"spec"`
 }
 
 // DryRunPromiseRef names a Promise.

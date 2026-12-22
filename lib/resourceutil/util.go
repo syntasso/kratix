@@ -25,6 +25,7 @@ const (
 	PipelinesExecutedSuccessfully          = "PipelinesExecutedSuccessfully"
 	PipelinesInProgressReason              = "PipelinesInProgress"
 	WaitingForPipelineOutputReason         = "WaitingForPipelineOutput"
+	PauseReconciliationLabel               = "kratix.io/paused"
 	ManualReconciliationLabel              = "kratix.io/manual-reconciliation"
 	WorkflowRunFromStartLabel              = "internal.workflows.kratix.io/run-from-start"
 	ReconcileResourcesLabel                = "kratix.io/reconcile-resources"

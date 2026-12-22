@@ -107,7 +107,6 @@ const (
 	requirementStateNotInstalledAtSpecifiedVersion = "Requirement not installed at the specified version"
 	requirementStateNotAvailable                   = "Requirement not available"
 	requirementUnknownInstallationState            = "Requirement state unknown"
-	pauseReconciliationLabel                       = platformv1alpha1.KratixPrefix + "paused"
 )
 
 var (
@@ -181,8 +180,8 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return r.updatePromiseStatus(ctx, promise)
 	}
 
-	if v, ok := promise.Labels[pauseReconciliationLabel]; ok && v == "true" {
-		msg := fmt.Sprintf("'%s' label set to 'true' for promise; pausing reconciliation", pauseReconciliationLabel)
+	if v, ok := promise.Labels[resourceutil.PauseReconciliationLabel]; ok && v == "true" {
+		msg := fmt.Sprintf("'%s' label set to 'true' for promise; pausing reconciliation", resourceutil.PauseReconciliationLabel)
 		logging.Info(r.Log, msg)
 		return ctrl.Result{}, r.setPausedReconciliationStatusConditions(ctx, promise, msg)
 	}

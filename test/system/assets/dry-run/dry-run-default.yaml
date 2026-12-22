@@ -12,4 +12,12 @@ spec:
     name: not-created-yet
     namespace: dryrun-team
   resource:
-    value: v1
+    metadata:
+      labels:
+        team: data
+        kratix.io/dry-run: "false"
+        kratix.io/promise-name: other
+      annotations:
+        ci.example.com/commit: abc123
+    spec:
+      value: v1

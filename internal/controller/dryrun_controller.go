@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -42,6 +43,14 @@ const componentDryRunTimeout = 10 * time.Minute
 const dryRunWorksTimeout = 2 * time.Minute
 const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
 
+type componentMetadataChangedError struct {
+	request types.NamespacedName
+}
+
+func (e *componentMetadataChangedError) Error() string {
+	return fmt.Sprintf("metadata changed for component %s; create a new DryRun", e.request)
+}
+
 type DryRunReconciler struct {
 	Client    client.Client
 	APIReader client.Reader
@@ -59,6 +68,11 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	if !dryRun.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, logger, dryRun)
+	}
+
+	if len(dryRun.Spec.Resource.Spec.Raw) == 0 {
+		logger.Info("skipping legacy DryRun without spec.resource.spec")
+		return ctrl.Result{}, nil
 	}
 
 	if controllerutil.AddFinalizer(dryRun, dryRunFinalizer) {
@@ -104,6 +118,9 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if err := r.ensureDryRunRequest(ctx, dryRun, target); err != nil {
+		if apierrors.IsInvalid(err) {
+			return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, err.Error())
+		}
 		return ctrl.Result{}, fmt.Errorf("failed to create DryRun request: %w", err)
 	}
 
@@ -138,6 +155,10 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	namespace := namespaceOrSystem(dryRun.Namespace)
 
 	components, result, err := r.reconcileComponentDryRuns(ctx, logger, dryRun, target, namespace)
+	var changed *componentMetadataChangedError
+	if errors.As(err, &changed) {
+		return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, changed.Error())
+	}
 	if err != nil || !result.IsZero() {
 		return result, err
 	}
@@ -631,30 +652,30 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 		if rrObj.GetResourceVersion() != "" && !ownedByDryRun(rrObj, dryRun) {
 			return fmt.Errorf("request %s belongs to another dry run", target.request)
 		}
-		existing := rrObj.GetLabels()
-		if existing == nil {
-			existing = map[string]string{}
+		metadata := dryRun.Spec.Resource.Metadata
+		requestLabels := rrObj.GetLabels()
+		if requestLabels == nil {
+			requestLabels = make(map[string]string)
 		}
-		existing[v1alpha1.DryRunLabel] = "true"
-		for key, value := range dryRunOwnerLabels(dryRun) {
-			existing[key] = value
-		}
-		rrObj.SetLabels(existing)
+		maps.Copy(requestLabels, dryRunOwnerLabels(dryRun))
+		requestLabels[v1alpha1.DryRunLabel] = "true"
+		requestLabels[v1alpha1.PromiseNameLabel] = target.promise.Name
+		rrObj.SetLabels(resourceutil.MergeDryRunLabels(requestLabels, metadata.Labels()))
 
-		// Annotate with real resource coordinates so the reader can fetch it
-		// and give the pipeline correct metadata (name, namespace, labels, etc.).
+		annotations := rrObj.GetAnnotations()
+		if annotations == nil {
+			annotations = make(map[string]string)
+		}
+		delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
+		delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
 		if target.liveRequest.Name != "" {
-			annotations := rrObj.GetAnnotations()
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
 			annotations[v1alpha1.DryRunResourceNameAnnotation] = target.liveRequest.Name
 			annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = target.liveRequest.Namespace
-			rrObj.SetAnnotations(annotations)
 		}
+		rrObj.SetAnnotations(resourceutil.MergeDryRunAnnotations(annotations, metadata.Annotations()))
 
 		spec := map[string]interface{}{}
-		if err := json.Unmarshal(dryRun.Spec.Resource.Raw, &spec); err != nil {
+		if err := json.Unmarshal(dryRun.Spec.Resource.Spec.Raw, &spec); err != nil {
 			return fmt.Errorf("unmarshalling resource spec: %w", err)
 		}
 		rrObj.Object["spec"] = spec
@@ -788,9 +809,17 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 		if err != nil {
 			return result, fmt.Errorf("reading spec of component request %s: %w", req.GetName(), err)
 		}
+		if spec == nil {
+			spec = map[string]any{}
+		}
 		rawSpec, err := json.Marshal(spec)
 		if err != nil {
 			return result, fmt.Errorf("marshalling spec of component request %s: %w", req.GetName(), err)
+		}
+
+		metadata := v1alpha1.DryRunResourceMetadata{"labels": req.GetLabels()}
+		if annotations := req.GetAnnotations(); len(annotations) > 0 {
+			metadata["annotations"] = annotations
 		}
 
 		child := &v1alpha1.DryRun{
@@ -808,13 +837,19 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 			if err := controllerutil.SetControllerReference(dryRun, child, r.Scheme); err != nil {
 				return err
 			}
+			if child.ResourceVersion != "" && !reflect.DeepEqual(child.Spec.Resource.Metadata, metadata) {
+				return &componentMetadataChangedError{request: types.NamespacedName{Namespace: componentNamespace, Name: req.GetName()}}
+			}
 			child.Spec = v1alpha1.DryRunSpec{
 				PromiseRef: v1alpha1.DryRunPromiseRef{Name: componentPromise, Version: componentRevision.Spec.Version},
 				ResourceRequestRef: v1alpha1.DryRunResourceRequestRef{
 					Name:      req.GetName(),
 					Namespace: componentNamespace,
 				},
-				Resource: runtime.RawExtension{Raw: rawSpec},
+				Resource: v1alpha1.DryRunResource{
+					Spec:     runtime.RawExtension{Raw: rawSpec},
+					Metadata: metadata,
+				},
 			}
 			return nil
 		})

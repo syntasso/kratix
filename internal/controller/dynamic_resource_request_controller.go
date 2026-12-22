@@ -566,16 +566,16 @@ func (r *DynamicResourceRequestController) reconcileIfPaused(
 	rr *unstructured.Unstructured,
 	logger logr.Logger,
 ) (bool, error) {
-	if v, ok := promise.Labels[pauseReconciliationLabel]; ok && v == "true" {
+	if v, ok := promise.Labels[resourceutil.PauseReconciliationLabel]; ok && v == "true" {
 		msg := fmt.Sprintf("'%s' label set to 'true' for promise; pausing reconciliation for this resource request",
-			pauseReconciliationLabel)
+			resourceutil.PauseReconciliationLabel)
 		logging.Info(logger, msg)
 		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
 	}
 
-	if v, ok := rr.GetLabels()[pauseReconciliationLabel]; ok && v == "true" {
+	if v, ok := rr.GetLabels()[resourceutil.PauseReconciliationLabel]; ok && v == "true" {
 		msg := fmt.Sprintf("'%s' label set to 'true' for this resource request; pausing reconciliation",
-			pauseReconciliationLabel)
+			resourceutil.PauseReconciliationLabel)
 		logging.Info(logger, msg)
 		return true, r.setPausedReconciliationStatusConditions(ctx, rr, msg)
 	}
