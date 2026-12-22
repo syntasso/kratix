@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-var _ = Describe("DesiredForConfigure for a manifests step", func() {
+var _ = Describe("GenerateDesiredState to configure, for a manifests step", func() {
 	Describe("on a request", func() {
 		var promise *platformv1alpha1.Promise
 
@@ -24,7 +24,7 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 		})
 
 		It("writes the manifests as one Work named after the request and the step", func() {
-			work := workOf(desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
 
 			Expect(work.Name).To(Equal("my-db-dependencies"))
 			Expect(work.Namespace).To(Equal("default"))
@@ -48,16 +48,16 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 			v1.Spec.Resource.StepDefaults = &platformv1.StepDefaults{Pipeline: &platformv1.PipelineDefaults{Namespace: "shared"}}
 			promise = withSelectors(v1)
 
-			work := workOf(desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
 
 			Expect(work.Namespace).To(Equal("shared"))
 			Expect(work.Labels).To(HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "default"))
 		})
 
 		It("records the step as Succeeded with a hash and its Work", func() {
-			desired := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+			desiredState := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
-			Expect(desired.Steps).To(ConsistOf(SatisfyAll(
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", "dependencies"),
 				HaveField("Hash", MatchRegexp(`^[0-9a-f]{10}$`)),
 				HaveField("Pipeline", BeNil()),
@@ -67,11 +67,11 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 		})
 
 		It("keeps the Work's name, and changes the hash, when the manifests change", func() {
-			first := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+			first := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
 			changed := manifestsStep()
 			changed.Manifests = []runtime.RawExtension{{Raw: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"caches"}}`)}}
-			second := desiredFor(withSelectors(v1Promise(changed)), platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+			second := generateDesiredState(withSelectors(v1Promise(changed)), platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
 			Expect(workOf(second).Name).To(Equal(workOf(first).Name))
 			Expect(contentOf(workOf(second))).To(ContainSubstring("name: caches"))
@@ -79,31 +79,31 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 		})
 
 		It("changes the hash when the Promise's destination selectors change", func() {
-			first := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+			first := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
 			v1 := v1Promise(manifestsStep())
 			v1.Spec.DestinationSelectors = []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "prod"}}}
 			changedPromise := &platformv1alpha1.Promise{}
 			Expect(convertPromiseFromV1(v1, changedPromise)).To(Succeed())
-			second := desiredFor(changedPromise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
+			second := generateDesiredState(changedPromise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil))
 
 			Expect(second.Steps[0].Hash).NotTo(Equal(first.Steps[0].Hash))
 		})
 
 		It("keeps the step's last transition time while its Work is unchanged", func() {
 			rr := request("my-db", nil)
-			first := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, rr)
+			first := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, rr)
 			first.Steps[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
 			setStepStatus(rr, first.Steps)
 
-			second := desiredFor(promise, platformv1alpha1.WorkflowTypeResource, rr)
+			second := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, rr)
 
 			Expect(second.Steps[0].LastTransitionTime.Time).To(BeTemporally("==", first.Steps[0].LastTransitionTime.Time))
 		})
 
 		It("fits the Work's name in 63 characters for a long request name", func() {
 			name := strings.Repeat("a", 60)
-			work := workOf(desiredFor(promise, platformv1alpha1.WorkflowTypeResource, request(name, nil)))
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request(name, nil)))
 
 			Expect(len(work.Name)).To(BeNumerically("<=", 63))
 			Expect(work.Name).To(HavePrefix(name[:40]))
@@ -113,11 +113,11 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 			resourceSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
 
-			desired, err := steps.DesiredForDelete(resourceSteps, request("my-db", nil), steps.Observed{}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, request("my-db", nil), steps.Observed{}, platformv1alpha1.WorkflowActionDelete, time.Now())
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(BeEmpty())
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(BeEmpty())
 		})
 	})
 
@@ -127,7 +127,7 @@ var _ = Describe("DesiredForConfigure for a manifests step", func() {
 			v1.Spec.Promise.Steps = []platformv1.Step{manifestsStep()}
 			promise := withSelectors(v1)
 
-			work := workOf(desiredFor(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise)))
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise)))
 
 			Expect(work.Name).To(Equal("database-dependencies"))
 			Expect(work.Namespace).To(Equal(platformv1alpha1.SystemNamespace))
@@ -154,19 +154,19 @@ func withSelectors(v1 *platformv1.Promise) *platformv1alpha1.Promise {
 	return promise
 }
 
-func desiredFor(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured) steps.Desired {
+func generateDesiredState(promise *platformv1alpha1.Promise, workflowType platformv1alpha1.Type, obj *unstructured.Unstructured) steps.DesiredState {
 	GinkgoHelper()
 	workflowSteps, err := steps.BuildWorkflowSteps(promise, "", workflowType)
 	Expect(err).NotTo(HaveOccurred())
-	desired, err := steps.DesiredForConfigure(workflowSteps, obj, steps.Observed{}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(workflowSteps, obj, steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 	Expect(err).NotTo(HaveOccurred())
-	return desired
+	return desiredState
 }
 
-func workOf(desired steps.Desired) *platformv1alpha1.Work {
+func workOf(desiredState steps.DesiredState) *platformv1alpha1.Work {
 	GinkgoHelper()
-	Expect(desired.Objects).To(HaveLen(1))
-	work, ok := desired.Objects[0].(*platformv1alpha1.Work)
+	Expect(desiredState.Objects).To(HaveLen(1))
+	work, ok := desiredState.Objects[0].(*platformv1alpha1.Work)
 	Expect(ok).To(BeTrue(), "the object should be a Work")
 	return work
 }

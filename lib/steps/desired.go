@@ -20,56 +20,45 @@ type Observed struct {
 	Works []platformv1alpha1.Work
 }
 
-// Desired is what should exist. Objects are created if missing, in order.
-type Desired struct {
+// DesiredState is what should exist. Objects are created if missing, in order.
+type DesiredState struct {
 	Objects []client.Object
 	Steps   []platformv1alpha1.StepStatus
 }
 
-// DesiredForConfigure works out what should exist to run the configure pipeline of each step for obj, which
-// is the Promise itself or one of its requests. It depends only on its arguments. A step runs again only when obj's spec or generation, or the step,
-// changes; it waits until older Jobs of the step have finished, and leaves them in place. A step that
-// finished for the current input is not run again, even if its Job is gone. A manifests step is its Work,
-// which the caller writes in place, and has succeeded once that is written. A step waits as Pending
+// GenerateDesiredState works out the objects that should exist to run action's pipeline of each step for
+// obj, which is the Promise itself or one of its requests, and the status of each step. It never removes
+// anything, and depends only on its arguments. A step runs again only when obj's spec or generation, or
+// the step, changes; it waits until older Jobs of the step have finished, and leaves them in place. A step
+// that finished for the current input is not run again, even if its Job is gone. A manifests step is its
+// Work, which the caller writes in place, and has succeeded once that is written. A step waits as Pending
 // until every step it needs has succeeded, and its hash includes theirs, so it runs again after them.
-func DesiredForConfigure(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
-) (Desired, error) {
-	return desiredFor(workflowSteps, obj, observed, now, platformv1alpha1.WorkflowActionConfigure)
-}
-
-// DesiredForDelete does the same for the delete pipeline of each step that has one. It waits for any other
-// Job of the step, such as a configure Job still running, to finish first.
-func DesiredForDelete(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
-) (Desired, error) {
-	return desiredFor(workflowSteps, obj, observed, now, platformv1alpha1.WorkflowActionDelete)
-}
-
-func desiredFor(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed, now time.Time,
-	action platformv1alpha1.Action,
-) (Desired, error) {
+func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed,
+	action platformv1alpha1.Action, now time.Time,
+) (DesiredState, error) {
 	lastObservedStepStatuses, err := ReadStatus(obj)
 	if err != nil {
-		return Desired{}, err
+		return DesiredState{}, err
 	}
 	builder := desiredStateBuilder{
 		workflowSteps: workflowSteps, obj: obj, observed: observed, now: now, action: action,
 		lastObservedStepStatuses: lastObservedStepStatuses,
 	}
 
-	var desired Desired
+	var desiredState DesiredState
 	for _, step := range workflowSteps.StepsInTraversalOrder {
 		if stepHasNothingToRunFor(step, action) {
 			continue
 		}
-		// Each step comes after the steps it needs, so desired.Steps already holds them.
-		objects, stepStatus, err := builder.desiredForStep(step, desired.Steps)
+		// Each step comes after the steps it needs, so desiredState.Steps already holds them.
+		objects, stepStatus, err := builder.desiredForStep(step, desiredState.Steps)
 		if err != nil {
-			return Desired{}, err
+			return DesiredState{}, err
 		}
-		desired.Objects = append(desired.Objects, objects...)
-		desired.Steps = append(desired.Steps, stepStatus)
+		desiredState.Objects = append(desiredState.Objects, objects...)
+		desiredState.Steps = append(desiredState.Steps, stepStatus)
 	}
-	return desired, nil
+	return desiredState, nil
 }
 
 type desiredStateBuilder struct {

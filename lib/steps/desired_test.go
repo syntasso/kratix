@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var _ = Describe("DesiredForConfigure", func() {
+var _ = Describe("GenerateDesiredState to configure", func() {
 	var resourceSteps steps.WorkflowSteps
 
 	BeforeEach(func() {
@@ -25,10 +25,10 @@ var _ = Describe("DesiredForConfigure", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	desiredFor := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) []client.Object {
-		desired, err := steps.DesiredForConfigure(g, rr, steps.Observed{Jobs: jobs}, time.Now())
+	generateDesiredState := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) []client.Object {
+		desiredState, err := steps.GenerateDesiredState(g, rr, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 		Expect(err).NotTo(HaveOccurred())
-		return desired.Objects
+		return desiredState.Objects
 	}
 
 	jobOf := func(objects []client.Object) *batchv1.Job {
@@ -39,13 +39,13 @@ var _ = Describe("DesiredForConfigure", func() {
 	}
 
 	jobNameFor := func(g steps.WorkflowSteps, rr *unstructured.Unstructured) string {
-		return jobOf(desiredFor(g, rr)).Name
+		return jobOf(generateDesiredState(g, rr)).Name
 	}
 
 	Describe("when no Job of the step has been observed", func() {
 		It("creates the step's shared objects and then its Job", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			objects := desiredFor(resourceSteps, rr)
+			objects := generateDesiredState(resourceSteps, rr)
 
 			job := jobOf(objects)
 			Expect(job.Name).To(MatchRegexp(`^my-db-db-[0-9a-f]{10}$`))
@@ -82,7 +82,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		g, err := steps.BuildWorkflowSteps(storedPromise(step), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 
-		job := jobOf(desiredFor(g, request("my-db", map[string]any{"size": "small"})))
+		job := jobOf(generateDesiredState(g, request("my-db", map[string]any{"size": "small"})))
 
 		Expect(job.Labels).To(HaveKeyWithValue("cost-centre", "platform"))
 		Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue("owner", "team-db"))
@@ -100,10 +100,10 @@ var _ = Describe("DesiredForConfigure", func() {
 		func(observedSpec map[string]any, createsJob bool) {
 			var observed []batchv1.Job
 			if observedSpec != nil {
-				observed = append(observed, *jobOf(desiredFor(resourceSteps, request("my-db", observedSpec))))
+				observed = append(observed, *jobOf(generateDesiredState(resourceSteps, request("my-db", observedSpec))))
 			}
 
-			objects := desiredFor(resourceSteps, request("my-db", map[string]any{"size": "large"}), observed...)
+			objects := generateDesiredState(resourceSteps, request("my-db", map[string]any{"size": "large"}), observed...)
 
 			if !createsJob {
 				Expect(objects).To(BeEmpty())
@@ -124,49 +124,49 @@ var _ = Describe("DesiredForConfigure", func() {
 		var largeRequest *unstructured.Unstructured
 
 		BeforeEach(func() {
-			olderJob = jobOf(desiredFor(resourceSteps, request("my-db", map[string]any{"size": "small"})))
+			olderJob = jobOf(generateDesiredState(resourceSteps, request("my-db", map[string]any{"size": "small"})))
 			largeRequest = request("my-db", map[string]any{"size": "large"})
 		})
 
 		It("waits while the older Job is still running, and marks the step Pending", func() {
-			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(HaveLen(1))
-			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhasePending))
-			Expect(desired.Steps[0].Pipeline.Job).To(Equal(jobNameFor(resourceSteps, largeRequest)))
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(HaveLen(1))
+			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhasePending))
+			Expect(desiredState.Steps[0].Pipeline.Job).To(Equal(jobNameFor(resourceSteps, largeRequest)))
 		})
 
 		It("creates the new Job once the older Job has completed, and keeps the older Job", func() {
 			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
-			Expect(desired.Objects).NotTo(ContainElement(HaveField("ObjectMeta.Name", olderJob.Name)))
-			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+			Expect(jobOf(desiredState.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
+			Expect(desiredState.Objects).NotTo(ContainElement(HaveField("ObjectMeta.Name", olderJob.Name)))
+			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 
 		It("creates the new Job once the older Job has failed", func() {
 			olderJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
-			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+			Expect(jobOf(desiredState.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
+			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 
 		It("does not wait for a running Job of another step", func() {
 			olderJob.Labels[steps.StepLabel] = "cache"
 
-			desired, err := steps.DesiredForConfigure(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, largeRequest, steps.Observed{Jobs: []batchv1.Job{*olderJob}}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(jobOf(desired.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
-			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+			Expect(jobOf(desiredState.Objects).Name).To(Equal(jobNameFor(resourceSteps, largeRequest)))
+			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 	})
 
@@ -241,10 +241,10 @@ var _ = Describe("DesiredForConfigure", func() {
 			now = time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 		})
 
-		desiredAt := func(rr *unstructured.Unstructured, at time.Time, jobs ...batchv1.Job) steps.Desired {
-			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Jobs: jobs}, at)
+		generateDesiredStateAt := func(rr *unstructured.Unstructured, at time.Time, jobs ...batchv1.Job) steps.DesiredState {
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionConfigure, at)
 			Expect(err).NotTo(HaveOccurred())
-			return desired
+			return desiredState
 		}
 
 		withCondition := func(job *batchv1.Job, condition batchv1.JobConditionType, message string) batchv1.Job {
@@ -280,7 +280,7 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		DescribeTable("the step's entry",
 			func(c statusCase) {
-				first := desiredAt(request("my-db", spec), now.Add(-time.Hour))
+				first := generateDesiredStateAt(request("my-db", spec), now.Add(-time.Hour))
 				Expect(first.Steps).To(HaveLen(1))
 				name, hash := first.Steps[0].Pipeline.Job, first.Steps[0].Hash
 
@@ -293,15 +293,15 @@ var _ = Describe("DesiredForConfigure", func() {
 					jobs = append(jobs, *c.job(name))
 				}
 
-				desired := desiredAt(rr, now, jobs...)
+				desiredState := generateDesiredStateAt(rr, now, jobs...)
 
 				if c.wantObjects {
-					Expect(jobOf(desired.Objects).Name).To(Equal(name))
+					Expect(jobOf(desiredState.Objects).Name).To(Equal(name))
 				} else {
-					Expect(desired.Objects).To(BeEmpty())
+					Expect(desiredState.Objects).To(BeEmpty())
 				}
-				Expect(desired.Steps).To(HaveLen(1))
-				entry := desired.Steps[0]
+				Expect(desiredState.Steps).To(HaveLen(1))
+				entry := desiredState.Steps[0]
 				Expect(entry.ID).To(Equal("db"))
 				Expect(entry.Hash).To(Equal(hash))
 				Expect(entry.Pipeline.Job).To(Equal(name))
@@ -368,11 +368,11 @@ var _ = Describe("DesiredForConfigure", func() {
 				LastTransitionTime: metav1.NewTime(now.Add(-time.Hour)),
 			})
 
-			desired := desiredAt(rr, now)
+			desiredState := generateDesiredStateAt(rr, now)
 
-			Expect(jobOf(desired.Objects).Name).NotTo(Equal("my-db-db-0000000000"))
-			Expect(desired.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
-			Expect(desired.Steps[0].LastTransitionTime.Time).To(BeTemporally("==", now))
+			Expect(jobOf(desiredState.Objects).Name).NotTo(Equal("my-db-db-0000000000"))
+			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+			Expect(desiredState.Steps[0].LastTransitionTime.Time).To(BeTemporally("==", now))
 		})
 	})
 
@@ -385,26 +385,26 @@ var _ = Describe("DesiredForConfigure", func() {
 		}
 
 		It("is empty until the pipeline has written its Work", func() {
-			desired, err := steps.DesiredForConfigure(resourceSteps, request("my-db", nil), steps.Observed{}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, request("my-db", nil), steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(desired.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
+			Expect(desiredState.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
 		})
 
 		It("names the Work the step's pipeline wrote, next to its Job", func() {
 			rr := request("my-db", nil)
-			first, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{}, time.Now())
+			first, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			job := jobNamed(first.Steps[0].Pipeline.Job)
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 
-			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{
 				Jobs:  []batchv1.Job{*job},
 				Works: []platformv1alpha1.Work{pipelineWork("database-my-db-other-abcde", "other"), pipelineWork("database-my-db-db-12345", "db")},
-			}, time.Now())
+			}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(desired.Steps).To(ConsistOf(SatisfyAll(
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
 				HaveField("Pipeline.Job", job.Name),
 				HaveField("Pipeline.Work", "database-my-db-db-12345"),
@@ -413,17 +413,17 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		It("is filled in when the Work is observed after the step has already succeeded", func() {
 			rr := request("my-db", nil)
-			first, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{}, time.Now())
+			first, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			succeeded := first.Steps[0]
 			succeeded.Phase = platformv1alpha1.StepPhaseSucceeded
 			setStepStatus(rr, []platformv1alpha1.StepStatus{succeeded})
 
-			desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Works: []platformv1alpha1.Work{pipelineWork("database-my-db-db-12345", "db")}}, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Works: []platformv1alpha1.Work{pipelineWork("database-my-db-db-12345", "db")}}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(ConsistOf(HaveField("Pipeline.Work", "database-my-db-db-12345")))
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(ConsistOf(HaveField("Pipeline.Work", "database-my-db-db-12345")))
 		})
 	})
 
@@ -441,7 +441,7 @@ var _ = Describe("DesiredForConfigure", func() {
 		}
 
 		It("creates a Job for the Promise named after the Promise and the step", func() {
-			job := jobOf(desiredFor(stepsOfThePromise(), promiseObject(promise)))
+			job := jobOf(generateDesiredState(stepsOfThePromise(), promiseObject(promise)))
 
 			Expect(job.Name).To(MatchRegexp(`^database-db-[0-9a-f]{10}$`))
 			Expect(job.Namespace).To(Equal(promise.PromiseWorkflowNamespace()))
@@ -455,13 +455,13 @@ var _ = Describe("DesiredForConfigure", func() {
 
 		It("does not run the step again once it has finished for the Promise's spec", func() {
 			obj := promiseObject(promise)
-			first, err := steps.DesiredForConfigure(stepsOfThePromise(), obj, steps.Observed{}, time.Now())
+			first, err := steps.GenerateDesiredState(stepsOfThePromise(), obj, steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
 			promise.Status.Kratix.Steps = []platformv1alpha1.StepStatus{first.Steps[0]}
 			promise.Status.Kratix.Steps[0].Phase = platformv1alpha1.StepPhaseSucceeded
 
-			Expect(desiredFor(stepsOfThePromise(), promiseObject(promise))).To(BeEmpty())
+			Expect(generateDesiredState(stepsOfThePromise(), promiseObject(promise))).To(BeEmpty())
 		})
 	})
 
@@ -471,13 +471,13 @@ var _ = Describe("DesiredForConfigure", func() {
 		}}), "v1.2.0", platformv1alpha1.WorkflowTypeResource)
 		Expect(err).NotTo(HaveOccurred())
 
-		desired, err := steps.DesiredForConfigure(g, request("my-db", nil), steps.Observed{}, time.Now())
+		desiredState, err := steps.GenerateDesiredState(g, request("my-db", nil), steps.Observed{}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(desired.Objects).To(BeEmpty())
-		Expect(desired.Steps).To(BeEmpty())
+		Expect(desiredState.Objects).To(BeEmpty())
+		Expect(desiredState.Steps).To(BeEmpty())
 	})
 
-	Describe("DesiredForDelete", func() {
+	Describe("GenerateDesiredState to delete", func() {
 		var stepsWithDeletePipeline steps.WorkflowSteps
 
 		BeforeEach(func() {
@@ -490,57 +490,57 @@ var _ = Describe("DesiredForConfigure", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		desiredForDelete := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) steps.Desired {
-			desired, err := steps.DesiredForDelete(g, rr, steps.Observed{Jobs: jobs}, time.Now())
+		generateDesiredStateForDelete := func(g steps.WorkflowSteps, rr *unstructured.Unstructured, jobs ...batchv1.Job) steps.DesiredState {
+			desiredState, err := steps.GenerateDesiredState(g, rr, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionDelete, time.Now())
 			Expect(err).NotTo(HaveOccurred())
-			return desired
+			return desiredState
 		}
 
 		It("creates a Job that runs the step's delete pipeline", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			desired := desiredForDelete(stepsWithDeletePipeline, rr)
+			desiredState := generateDesiredStateForDelete(stepsWithDeletePipeline, rr)
 
-			job := jobOf(desired.Objects)
+			job := jobOf(desiredState.Objects)
 			Expect(job.Name).To(MatchRegexp(`^my-db-db-[0-9a-f]{10}$`))
 			Expect(job.Name).NotTo(Equal(jobNameFor(stepsWithDeletePipeline, rr)))
 			Expect(job.Labels).To(HaveKeyWithValue(steps.StepLabel, "db"))
 			Expect(job.Labels).To(HaveKeyWithValue(platformv1alpha1.WorkflowActionLabel, string(platformv1alpha1.WorkflowActionDelete)))
 			Expect(job.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Image", "acme/teardown:1.0")))
 			Expect(job.Spec.Template.Spec.InitContainers).NotTo(ContainElement(HaveField("Image", "acme/provision:1.0")))
-			Expect(desired.Steps).To(ConsistOf(SatisfyAll(
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("ID", "db"), HaveField("Pipeline.Job", job.Name), HaveField("Phase", platformv1alpha1.StepPhaseRunning),
 			)))
 		})
 
 		It("records no Work for a delete pipeline", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			desired, err := steps.DesiredForDelete(stepsWithDeletePipeline, rr, steps.Observed{Works: []platformv1alpha1.Work{{ObjectMeta: metav1.ObjectMeta{
+			desiredState, err := steps.GenerateDesiredState(stepsWithDeletePipeline, rr, steps.Observed{Works: []platformv1alpha1.Work{{ObjectMeta: metav1.ObjectMeta{
 				Name: "database-my-db-db-12345", Labels: map[string]string{platformv1alpha1.PipelineNameLabel: "db"},
-			}}}}, time.Now())
+			}}}}, platformv1alpha1.WorkflowActionDelete, time.Now())
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(desired.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
+			Expect(desiredState.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
 		})
 
 		It("does nothing for a step with no delete pipeline", func() {
-			desired := desiredForDelete(resourceSteps, request("my-db", map[string]any{"size": "small"}))
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(BeEmpty())
+			desiredState := generateDesiredStateForDelete(resourceSteps, request("my-db", map[string]any{"size": "small"}))
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(BeEmpty())
 		})
 
 		It("waits while the step's configure Job is still running", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			configureJob := jobOf(desiredFor(stepsWithDeletePipeline, rr))
+			configureJob := jobOf(generateDesiredState(stepsWithDeletePipeline, rr))
 
-			desired := desiredForDelete(stepsWithDeletePipeline, rr, *configureJob)
+			desiredState := generateDesiredStateForDelete(stepsWithDeletePipeline, rr, *configureJob)
 
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhasePending)))
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhasePending)))
 		})
 
 		It("does not run the delete pipeline again once it has succeeded, even if its Job is gone", func() {
 			rr := request("my-db", map[string]any{"size": "small"})
-			first := desiredForDelete(stepsWithDeletePipeline, rr)
+			first := generateDesiredStateForDelete(stepsWithDeletePipeline, rr)
 			succeeded := first.Steps[0]
 			succeeded.Phase = platformv1alpha1.StepPhaseSucceeded
 			raw, err := json.Marshal([]platformv1alpha1.StepStatus{succeeded})
@@ -549,10 +549,10 @@ var _ = Describe("DesiredForConfigure", func() {
 			Expect(json.Unmarshal(raw, &entries)).To(Succeed())
 			Expect(unstructured.SetNestedSlice(rr.Object, entries, "status", "kratix", "steps")).To(Succeed())
 
-			desired := desiredForDelete(stepsWithDeletePipeline, rr)
+			desiredState := generateDesiredStateForDelete(stepsWithDeletePipeline, rr)
 
-			Expect(desired.Objects).To(BeEmpty())
-			Expect(desired.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhaseSucceeded)))
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhaseSucceeded)))
 		})
 	})
 

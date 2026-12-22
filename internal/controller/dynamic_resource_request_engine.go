@@ -66,11 +66,11 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, err
 	}
 
-	desired, err := steps.DesiredForConfigure(resourceSteps, rr, steps.Observed{Jobs: jobs.Items, Works: works.Items}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Jobs: jobs.Items, Works: works.Items}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := apply.Objects(ctx, r.Client, desired.Objects); err != nil {
+	if err := apply.Objects(ctx, r.Client, desiredState.Objects); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := removeWorksOfRemovedManifestsSteps(ctx, r.Client, resourceSteps, works.Items); err != nil {
@@ -78,7 +78,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	}
 
 	written, err := apply.Status(ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
-		return setStepsStatus(logger, latest, desired)
+		return setStepsStatus(logger, latest, desiredState)
 	})
 	if err != nil {
 		if apierrors.IsConflict(err) {
@@ -90,7 +90,7 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 		return ctrl.Result{}, nil
 	}
 
-	if !allStepsSucceeded(desired.Steps) {
+	if !allStepsSucceeded(desiredState.Steps) {
 		return ctrl.Result{}, nil
 	}
 	return r.reconcileAfterConfigure(ctx, logger, opts, rr, promise, bindingVersion, promiseRevisionUsed)
@@ -98,22 +98,22 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 
 // setStepsStatus writes the steps, the ConfigureWorkflowCompleted condition and, when a Job is
 // started, the observed generation onto rr, and reports whether anything changed.
-func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, desired steps.Desired) (bool, error) {
-	changed, err := setStepEntries(rr, desired.Steps)
+func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, desiredState steps.DesiredState) (bool, error) {
+	changed, err := setStepEntries(rr, desiredState.Steps)
 	if err != nil {
 		return false, err
 	}
 
-	if startsJob(desired.Objects) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
+	if startsJob(desiredState.Objects) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
 		resourceutil.SetStatus(rr, logger, "observedGeneration", rr.GetGeneration())
 		changed = true
 	}
 
-	if setConfigureWorkflowCompleted(rr, desired.Steps) {
+	if setConfigureWorkflowCompleted(rr, desiredState.Steps) {
 		changed = true
 	}
 
-	if allStepsSucceeded(desired.Steps) && resourceutil.GetStatus(rr, "message") == "Pending" {
+	if allStepsSucceeded(desiredState.Steps) && resourceutil.GetStatus(rr, "message") == "Pending" {
 		resourceutil.SetStatus(rr, logger, "message", "Resource requested")
 		changed = true
 	}
@@ -279,26 +279,26 @@ func (r *DynamicResourceRequestController) runDeleteSteps(o opts, resourceSteps 
 		return nil, false, err
 	}
 
-	desired, err := steps.DesiredForDelete(resourceSteps, rr, steps.Observed{Jobs: jobs.Items}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(resourceSteps, rr, steps.Observed{Jobs: jobs.Items}, platformv1alpha1.WorkflowActionDelete, time.Now())
 	if err != nil {
 		return nil, false, err
 	}
-	if len(desired.Steps) == 0 {
+	if len(desiredState.Steps) == 0 {
 		return nil, false, nil
 	}
-	if err := apply.Objects(o.ctx, r.Client, desired.Objects); err != nil {
+	if err := apply.Objects(o.ctx, r.Client, desiredState.Objects); err != nil {
 		return nil, false, err
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, rr, func(latest *unstructured.Unstructured) (bool, error) {
-		changed, err := setStepEntries(latest, desired.Steps)
+		changed, err := setStepEntries(latest, desiredState.Steps)
 		if err != nil {
 			return false, err
 		}
-		condition := deleteWorkflowCompletedCondition(desired.Steps)
+		condition := deleteWorkflowCompletedCondition(desiredState.Steps)
 		return resourceutil.SetConditionWithTransitionTime(latest, &condition) || changed, nil
 	})
-	return desired.Steps, written, err
+	return desiredState.Steps, written, err
 }
 
 // A step's Works carry its id as their pipeline name. They stay until the step's delete pipeline has
