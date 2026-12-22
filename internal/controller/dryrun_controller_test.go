@@ -44,7 +44,9 @@ var _ = Describe("DryRun", func() {
 					ResourceRequestRef: v1alpha1.DryRunResourceRequestRef{
 						Name: "existing-request",
 					},
-					Resource: runtime.RawExtension{Raw: []byte(`{"size":"large"}`)},
+					Resource: v1alpha1.DryRunResource{
+						Spec: runtime.RawExtension{Raw: []byte(`{"size":"large"}`)},
+					},
 				},
 			}
 		})

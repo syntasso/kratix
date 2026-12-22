@@ -2,7 +2,9 @@ package lib
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
@@ -40,7 +42,16 @@ func (r *Reader) writeObjectToFile(ctx context.Context, client dynamic.Interface
 		return fmt.Errorf("failed to get object: %w", err)
 	}
 
-	obj = r.resolveObject(ctx, client, params, obj)
+	if os.Getenv(v1alpha1.KratixDryRunEnvVar) == "true" {
+		annotations := obj.GetAnnotations()
+		obj = r.resolveObject(ctx, client, params, obj, annotations)
+		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", v1alpha1.DryRunResourceMetadataAnnotation)
+		if proposal, ok := annotations[v1alpha1.DryRunResourceMetadataAnnotation]; ok {
+			if err := applyProposedMetadata(obj, proposal); err != nil {
+				return fmt.Errorf("decoding %s: %w", v1alpha1.DryRunResourceMetadataAnnotation, err)
+			}
+		}
+	}
 
 	objectFilePath := params.GetObjectPath()
 	if err := helpers.WriteToYaml(obj, objectFilePath); err != nil {
@@ -55,17 +66,40 @@ func (r *Reader) writeObjectToFile(ctx context.Context, client dynamic.Interface
 	return nil
 }
 
-// resolveObject returns the real resource when running inside a dry-run pipeline.
-// The ephemeral RR carries kratix.io/dry-run-resource-name and
-// kratix.io/dry-run-resource-namespace annotations; if present and the resource
-// exists, the pipeline sees the real object's metadata instead of the ephemeral
-// RR's generated name. Falls back to the ephemeral RR for new requests.
-func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, params *helpers.Parameters, ephemeral *unstructured.Unstructured) *unstructured.Unstructured {
-	if os.Getenv(v1alpha1.KratixDryRunEnvVar) != "true" {
-		return ephemeral
+func applyProposedMetadata(obj *unstructured.Unstructured, proposal string) error {
+	var metadata map[string]map[string]string
+	if err := json.Unmarshal([]byte(proposal), &metadata); err != nil {
+		return err
 	}
 
-	annotations := ephemeral.GetAnnotations()
+	labels := metadata["labels"]
+	delete(labels, v1alpha1.DryRunLabel)
+	delete(labels, v1alpha1.DryRunOwnerLabel)
+	delete(labels, v1alpha1.DryRunOwnerNamespaceLabel)
+	if len(labels) > 0 {
+		obj.SetLabels(overlay(obj.GetLabels(), labels))
+	}
+
+	annotations := metadata["annotations"]
+	delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
+	delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
+	delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)
+	if len(annotations) > 0 {
+		obj.SetAnnotations(overlay(obj.GetAnnotations(), annotations))
+	}
+	return nil
+}
+
+func overlay(current, proposed map[string]string) map[string]string {
+	if current == nil {
+		return proposed
+	}
+	maps.Copy(current, proposed)
+	return current
+}
+
+// resolveObject selects the dry-run request identity and base metadata.
+func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, params *helpers.Parameters, ephemeral *unstructured.Unstructured, annotations map[string]string) *unstructured.Unstructured {
 	realName := annotations[v1alpha1.DryRunResourceNameAnnotation]
 	if realName == "" {
 		return ephemeral
@@ -75,30 +109,19 @@ func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, pa
 	realObj, err := client.Resource(helpers.ObjectGVR(params)).Namespace(realNamespace).Get(ctx, realName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			// New request — the resource doesn't exist yet, but we still know what it
-			// will be called. Present the intended name/namespace rather than the
-			// ephemeral RR's generated one, so the pipeline produces the output it
-			// would produce for real. This matters for compound Promises, whose
-			// pipelines derive component request names from the parent's name: without
-			// it, a brand-new compound request emits children named after the
-			// ephemeral RR.
 			fmt.Fprintf(r.Out, "dry-run: real resource %s/%s not found; using intended name with proposed spec\n", realNamespace, realName)
-			renamed := ephemeral.DeepCopy()
-			renamed.SetName(realName)
+			ephemeral.SetName(realName)
 			if realNamespace != "" {
-				renamed.SetNamespace(realNamespace)
+				ephemeral.SetNamespace(realNamespace)
 			}
-			return renamed
+			return ephemeral
 		}
 		// Unexpected error: log and fall back rather than failing the pipeline.
 		fmt.Fprintf(r.Out, "dry-run: failed to fetch real resource %s/%s: %v; using ephemeral RR\n", realNamespace, realName, err)
 		return ephemeral
 	}
 
-	// Use real resource metadata so the pipeline sees the correct name/namespace/labels,
-	// but apply the proposed spec from the ephemeral RR so the diff reflects the change.
-	merged := realObj.DeepCopy()
-	merged.Object["spec"] = ephemeral.Object["spec"]
+	realObj.Object["spec"] = ephemeral.Object["spec"]
 	fmt.Fprintf(r.Out, "dry-run: using real resource %s/%s metadata with proposed spec\n", realNamespace, realName)
-	return merged
+	return realObj
 }

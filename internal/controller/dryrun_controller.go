@@ -61,6 +61,11 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.reconcileDelete(ctx, logger, dryRun)
 	}
 
+	if len(dryRun.Spec.Resource.Spec.Raw) == 0 {
+		logger.Info("skipping legacy DryRun without spec.resource.spec")
+		return ctrl.Result{}, nil
+	}
+
 	if controllerutil.AddFinalizer(dryRun, dryRunFinalizer) {
 		if err := r.Client.Update(ctx, dryRun); err != nil {
 			return ctrl.Result{}, err
@@ -641,20 +646,30 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 		}
 		rrObj.SetLabels(existing)
 
-		// Annotate with real resource coordinates so the reader can fetch it
-		// and give the pipeline correct metadata (name, namespace, labels, etc.).
+		annotations := rrObj.GetAnnotations()
+		if annotations == nil && (target.liveRequest.Name != "" || len(dryRun.Spec.Resource.Metadata) > 0) {
+			annotations = map[string]string{}
+		}
 		if target.liveRequest.Name != "" {
-			annotations := rrObj.GetAnnotations()
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
 			annotations[v1alpha1.DryRunResourceNameAnnotation] = target.liveRequest.Name
 			annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = target.liveRequest.Namespace
-			rrObj.SetAnnotations(annotations)
+		} else {
+			delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
+			delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
 		}
+		if len(dryRun.Spec.Resource.Metadata) > 0 {
+			metadata, err := json.Marshal(dryRun.Spec.Resource.Metadata)
+			if err != nil {
+				return fmt.Errorf("marshalling resource metadata: %w", err)
+			}
+			annotations[v1alpha1.DryRunResourceMetadataAnnotation] = string(metadata)
+		} else {
+			delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)
+		}
+		rrObj.SetAnnotations(annotations)
 
 		spec := map[string]interface{}{}
-		if err := json.Unmarshal(dryRun.Spec.Resource.Raw, &spec); err != nil {
+		if err := json.Unmarshal(dryRun.Spec.Resource.Spec.Raw, &spec); err != nil {
 			return fmt.Errorf("unmarshalling resource spec: %w", err)
 		}
 		rrObj.Object["spec"] = spec
@@ -788,9 +803,17 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 		if err != nil {
 			return result, fmt.Errorf("reading spec of component request %s: %w", req.GetName(), err)
 		}
+		if spec == nil {
+			spec = map[string]any{}
+		}
 		rawSpec, err := json.Marshal(spec)
 		if err != nil {
 			return result, fmt.Errorf("marshalling spec of component request %s: %w", req.GetName(), err)
+		}
+
+		metadata := map[string]map[string]string{"labels": req.GetLabels()}
+		if annotations := req.GetAnnotations(); len(annotations) > 0 {
+			metadata["annotations"] = annotations
 		}
 
 		child := &v1alpha1.DryRun{
@@ -814,7 +837,10 @@ func (r *DryRunReconciler) ensureComponentDryRuns(
 					Name:      req.GetName(),
 					Namespace: componentNamespace,
 				},
-				Resource: runtime.RawExtension{Raw: rawSpec},
+				Resource: v1alpha1.DryRunResource{
+					Spec:     runtime.RawExtension{Raw: rawSpec},
+					Metadata: metadata,
+				},
 			}
 			return nil
 		})

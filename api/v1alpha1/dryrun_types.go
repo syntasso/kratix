@@ -21,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+const DryRunResourceMetadataAnnotation = KratixPrefix + "dry-run-resource-metadata"
+
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:categories=kratix
@@ -31,7 +33,7 @@ type DryRun struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   DryRunSpec   `json:"spec,omitempty"`
+	Spec   DryRunSpec   `json:"spec"`
 	Status DryRunStatus `json:"status,omitempty"`
 }
 
@@ -43,8 +45,19 @@ type DryRunSpec struct {
 	// ResourceRequestRef identifies the live ResourceRequest to diff against.
 	// When the referenced object is not found, the diff treats the request as new (all files added).
 	ResourceRequestRef DryRunResourceRequestRef `json:"resourceRequestRef"`
-	// Resource is the spec to dry-run, in the shape expected by the Promise's resource API.
-	Resource runtime.RawExtension `json:"resource"`
+	// Resource is the proposed Resource Request, including its spec and optional metadata.
+	Resource DryRunResource `json:"resource"`
+}
+
+// DryRunResource describes the request presented to the dry-run pipeline.
+type DryRunResource struct {
+	// Metadata accepts only labels and annotations. Proposed values override matching live values.
+	// +kubebuilder:validation:MaxProperties=2
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k in ['labels', 'annotations'])",message="only labels and annotations are allowed"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, type(self[k]) == map && self[k].all(key, type(self[k][key]) == string))",message="labels and annotations must be maps of strings"
+	Metadata map[string]map[string]string `json:"metadata,omitempty"`
+	// Spec is the complete proposed spec in the shape expected by the Promise's resource API.
+	Spec runtime.RawExtension `json:"spec"`
 }
 
 // DryRunPromiseRef names a Promise.
