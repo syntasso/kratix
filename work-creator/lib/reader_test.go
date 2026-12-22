@@ -100,6 +100,8 @@ var _ = Describe("Reader", func() {
 			GinkgoT().Setenv("KRATIX_DRY_RUN", "true")
 			request = newUnstructured("ns-foo", "name-foo")
 			request.SetLabels(map[string]string{
+				"team":                              "blue",
+				"kratix.io/project":                 "catalogue",
 				"kratix.io/promise-name":            "redis",
 				"kratix.io/dry-run":                 "true",
 				"kratix.io/dry-run-owner":           "preview",
@@ -108,13 +110,8 @@ var _ = Describe("Reader", func() {
 			request.SetAnnotations(map[string]string{
 				"kratix.io/dry-run-resource-name":      "service",
 				"kratix.io/dry-run-resource-namespace": "production",
-				"kratix.io/dry-run-resource-metadata": `{
-					"labels": {"team":"blue","kratix.io/project":"catalogue","kratix.io/dry-run":"false",
-						"kratix.io/promise-name":"postgres",
-						"kratix.io/dry-run-owner":"other","kratix.io/dry-run-owner-namespace":"elsewhere"},
-					"annotations": {"commit":"new","pr":"123","kratix.io/dry-run-resource-name":"other",
-						"kratix.io/dry-run-resource-namespace":"elsewhere","kratix.io/dry-run-resource-metadata":"hidden"}
-				}`,
+				"commit":                               "new",
+				"pr":                                   "123",
 			})
 		})
 
@@ -128,7 +125,7 @@ var _ = Describe("Reader", func() {
 			return &object
 		}
 
-		It("falls back to the temporary request on lookup failure without exposing transport", func() {
+		It("falls back to the temporary request on lookup failure", func() {
 			client := fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
 			client.PrependReactor("get", "thekinds", func(action testing.Action) (bool, runtime.Object, error) {
 				if action.GetNamespace() == "production" {
@@ -159,14 +156,10 @@ var _ = Describe("Reader", func() {
 			Expect(input.GetAnnotations()).To(Equal(request.GetAnnotations()))
 		})
 
-		It("reports malformed proposed metadata", func() {
-			request.SetAnnotations(map[string]string{"kratix.io/dry-run-resource-metadata": "{"})
-			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request)
-
-			Expect(subject.Run(ctx)).To(MatchError(ContainSubstring("kratix.io/dry-run-resource-metadata")))
-		})
-
 		It("overlays proposed keys on live metadata without transferring dry-run controls", func() {
+			annotations := request.GetAnnotations()
+			annotations["kratix.io/trace-parent"] = "temporary"
+			request.SetAnnotations(annotations)
 			live := newUnstructured("production", "service")
 			live.SetUID("live-uid")
 			live.SetLabels(map[string]string{"team": "red", "env": "prod", "kratix.io/promise-name": "redis"})
@@ -188,28 +181,24 @@ var _ = Describe("Reader", func() {
 			}))
 		})
 
-		DescribeTable("leaves absent live metadata absent", func(proposal string) {
+		It("leaves absent live metadata absent for a spec-only proposal", func() {
+			request.SetLabels(map[string]string{"kratix.io/dry-run": "true", "kratix.io/promise-name": "redis"})
 			annotations := request.GetAnnotations()
-			if proposal == "" {
-				delete(annotations, "kratix.io/dry-run-resource-metadata")
-			} else {
-				annotations["kratix.io/dry-run-resource-metadata"] = proposal
-			}
+			delete(annotations, "commit")
+			delete(annotations, "pr")
 			request.SetAnnotations(annotations)
 			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, newUnstructured("production", "service"))
 			input := readInput()
 			Expect(input.GetName()).To(Equal("service"))
 			Expect(input.Object["metadata"]).NotTo(HaveKey("labels"))
 			Expect(input.Object["metadata"]).NotTo(HaveKey("annotations"))
-		},
-			Entry("spec only", ""),
-			Entry("only reserved keys", `{"labels":{"kratix.io/dry-run":"false"},"annotations":{"kratix.io/dry-run-resource-name":"other"}}`),
-		)
+		})
 
 		It("adds annotations to an unannotated live request without adding labels", func() {
 			live := newUnstructured("production", "service")
+			request.SetLabels(nil)
 			annotations := request.GetAnnotations()
-			annotations["kratix.io/dry-run-resource-metadata"] = `{"annotations":{"pr":"123"}}`
+			delete(annotations, "commit")
 			request.SetAnnotations(annotations)
 			fakeClient = fake.NewSimpleDynamicClient(runtime.NewScheme(), request, live)
 

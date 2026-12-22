@@ -2,12 +2,11 @@ package lib
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 
 	"github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/work-creator/lib/helpers"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,14 +42,7 @@ func (r *Reader) writeObjectToFile(ctx context.Context, client dynamic.Interface
 	}
 
 	if os.Getenv(v1alpha1.KratixDryRunEnvVar) == "true" {
-		annotations := obj.GetAnnotations()
-		obj = r.resolveObject(ctx, client, params, obj, annotations)
-		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations", v1alpha1.DryRunResourceMetadataAnnotation)
-		if proposal, ok := annotations[v1alpha1.DryRunResourceMetadataAnnotation]; ok {
-			if err := applyProposedMetadata(obj, proposal); err != nil {
-				return fmt.Errorf("decoding %s: %w", v1alpha1.DryRunResourceMetadataAnnotation, err)
-			}
-		}
+		obj = r.resolveObject(ctx, client, params, obj)
 	}
 
 	objectFilePath := params.GetObjectPath()
@@ -66,41 +58,9 @@ func (r *Reader) writeObjectToFile(ctx context.Context, client dynamic.Interface
 	return nil
 }
 
-func applyProposedMetadata(obj *unstructured.Unstructured, proposal string) error {
-	var metadata v1alpha1.DryRunResourceMetadata
-	if err := json.Unmarshal([]byte(proposal), &metadata); err != nil {
-		return err
-	}
-
-	labels := metadata.Labels()
-	delete(labels, v1alpha1.PromiseNameLabel)
-	delete(labels, v1alpha1.DryRunLabel)
-	delete(labels, v1alpha1.DryRunOwnerLabel)
-	delete(labels, v1alpha1.DryRunOwnerNamespaceLabel)
-	if len(labels) > 0 {
-		obj.SetLabels(overlay(obj.GetLabels(), labels))
-	}
-
-	annotations := metadata.Annotations()
-	delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
-	delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
-	delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)
-	if len(annotations) > 0 {
-		obj.SetAnnotations(overlay(obj.GetAnnotations(), annotations))
-	}
-	return nil
-}
-
-func overlay(current, proposed map[string]string) map[string]string {
-	if current == nil {
-		return proposed
-	}
-	maps.Copy(current, proposed)
-	return current
-}
-
-// resolveObject selects the dry-run request identity and base metadata.
-func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, params *helpers.Parameters, ephemeral *unstructured.Unstructured, annotations map[string]string) *unstructured.Unstructured {
+// resolveObject selects the dry-run request identity and overlays the proposed request.
+func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, params *helpers.Parameters, ephemeral *unstructured.Unstructured) *unstructured.Unstructured {
+	annotations := ephemeral.GetAnnotations()
 	realName := annotations[v1alpha1.DryRunResourceNameAnnotation]
 	if realName == "" {
 		return ephemeral
@@ -122,6 +82,8 @@ func (r *Reader) resolveObject(ctx context.Context, client dynamic.Interface, pa
 		return ephemeral
 	}
 
+	realObj.SetLabels(resourceutil.MergeDryRunLabels(realObj.GetLabels(), ephemeral.GetLabels()))
+	realObj.SetAnnotations(resourceutil.MergeDryRunAnnotations(realObj.GetAnnotations(), annotations))
 	realObj.Object["spec"] = ephemeral.Object["spec"]
 	fmt.Fprintf(r.Out, "dry-run: using real resource %s/%s metadata with proposed spec\n", realNamespace, realName)
 	return realObj

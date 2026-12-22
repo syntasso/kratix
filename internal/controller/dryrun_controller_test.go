@@ -395,25 +395,20 @@ metadata:
 				)))
 			})
 
-			It("fails the preview when encoded metadata exceeds the request annotation limit", func() {
-				dryRun.Spec.Resource.Metadata = v1alpha1.DryRunResourceMetadata{"annotations": {"example.com/value": strings.Repeat("<", 50000)}}
+			It("stores annotations without JSON escaping their values", func() {
+				value := strings.Repeat("<", 50000)
+				dryRun.Spec.Resource.Metadata = v1alpha1.DryRunResourceMetadata{"annotations": {"example.com/value": value}}
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
-				for range 3 {
-					reconcileOnce(dryRun)
-				}
-				Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(dryRun), dryRun)).To(Succeed())
-				Expect(dryRun.Status.Conditions).To(ContainElement(SatisfyAll(
-					HaveField("Type", "Completed"), HaveField("Status", metav1.ConditionFalse),
-					HaveField("Message", ContainSubstring("256 KiB")),
-				)))
+				name := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
+				rr := reconcileUntilRequestExists(dryRun, name, dryRun.Namespace)
+				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("example.com/value", value))
 			})
 
-			It("removes stale metadata and lookup annotations without losing unrelated annotations", func() {
+			It("removes stale lookup annotations without losing unrelated annotations", func() {
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
 				rr := reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
 				annotations := rr.GetAnnotations()
-				annotations["kratix.io/dry-run-resource-metadata"] = `{"labels":{"team":"stale"}}`
 				Expect(annotations).To(HaveKeyWithValue("kratix.io/dry-run-resource-name", "existing-request"))
 				annotations["preserve"] = "yes"
 				rr.SetAnnotations(annotations)
@@ -428,29 +423,39 @@ metadata:
 				Expect(rr.GetAnnotations()).To(Equal(map[string]string{"preserve": "yes"}))
 			})
 
-			It("keeps proposed metadata separate from request ownership and live lookup", func() {
-				const metadata = `{
-					"labels":{"team":"payments","kratix.io/dry-run":"false","kratix.io/dry-run-owner":"other","kratix.io/dry-run-owner-namespace":"other"},
-					"annotations":{"commit":"abc","kratix.io/dry-run-resource-name":"wrong","kratix.io/dry-run-resource-namespace":"wrong"}
-				}`
-				dryRun.Labels = map[string]string{"team": "outer"}
-				dryRun.Annotations = map[string]string{"commit": "outer"}
+			It("stores native request metadata without overriding Kratix controls", func() {
+				dryRun.Labels = map[string]string{"outer": "ignored"}
+				dryRun.Annotations = map[string]string{"outer": "ignored"}
 				dryRun.Spec.ResourceRequestRef.Namespace = "team-a"
-				Expect(json.Unmarshal([]byte(`{"spec":{"size":"small"},"metadata":`+metadata+`}`), &dryRun.Spec.Resource)).To(Succeed())
+				dryRun.Spec.Resource.Metadata = v1alpha1.DryRunResourceMetadata{
+					"labels": {
+						"team": "payments", "kratix.io/dry-run": "false", "kratix.io/promise-name": "other",
+						"kratix.io/dry-run-owner": "other", "kratix.io/dry-run-owner-namespace": "other",
+						"kratix.io/paused": "true", "kratix.io/manual-reconciliation": "true",
+						"kratix.io/workflow-suspended": "true", "internal.workflows.kratix.io/run-from-start": "true",
+					},
+					"annotations": {
+						"commit": "abc", "kratix.io/dry-run-resource-name": "wrong",
+						"kratix.io/dry-run-resource-namespace": "wrong", "kratix.io/trace-parent": "wrong",
+					},
+				}
 				Expect(fakeK8sClient.Create(ctx, dryRun)).To(Succeed())
 
 				requestName := objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
 				rr := reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
-				Expect(rr.Object["spec"]).To(Equal(map[string]any{"size": "small"}))
+				Expect(rr.Object["spec"]).To(Equal(map[string]any{"size": "large"}))
 				Expect(rr.GetLabels()).To(Equal(map[string]string{
+					"team":                              "payments",
+					"kratix.io/promise-name":            promise.Name,
 					"kratix.io/dry-run":                 "true",
 					"kratix.io/dry-run-owner":           "preview",
 					"kratix.io/dry-run-owner-namespace": "default",
 				}))
-				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-name", "existing-request"))
-				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-namespace", "team-a"))
-				Expect(rr.GetAnnotations()).NotTo(HaveKey("commit"))
-				Expect(rr.GetAnnotations()).To(HaveKeyWithValue("kratix.io/dry-run-resource-metadata", MatchJSON(metadata)))
+				Expect(rr.GetAnnotations()).To(Equal(map[string]string{
+					"commit":                               "abc",
+					"kratix.io/dry-run-resource-name":      "existing-request",
+					"kratix.io/dry-run-resource-namespace": "team-a",
+				}))
 			})
 
 			for _, field := range resourcePipelineNamespaceFields {

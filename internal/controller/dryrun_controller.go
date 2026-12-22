@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -21,7 +22,6 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -42,8 +42,6 @@ const dryRunComponentsSucceededCondition = "ComponentsSucceeded"
 const componentDryRunTimeout = 10 * time.Minute
 const dryRunWorksTimeout = 2 * time.Minute
 const dryRunFinalizer = v1alpha1.KratixPrefix + "dry-run-cleanup"
-
-var errDryRunMetadataTooLarge = errors.New("encoded spec.resource.metadata and temporary request annotations exceed the Kubernetes limit of 256 KiB")
 
 type componentMetadataChangedError struct {
 	request types.NamespacedName
@@ -120,7 +118,7 @@ func (r *DryRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if err := r.ensureDryRunRequest(ctx, dryRun, target); err != nil {
-		if errors.Is(err, errDryRunMetadataTooLarge) {
+		if apierrors.IsInvalid(err) {
 			return ctrl.Result{}, r.markDryRunFailed(ctx, dryRun, err.Error())
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to create DryRun request: %w", err)
@@ -654,19 +652,27 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 		if rrObj.GetResourceVersion() != "" && !ownedByDryRun(rrObj, dryRun) {
 			return fmt.Errorf("request %s belongs to another dry run", target.request)
 		}
-		existing := rrObj.GetLabels()
-		if existing == nil {
-			existing = map[string]string{}
+		metadata := dryRun.Spec.Resource.Metadata
+		requestLabels := rrObj.GetLabels()
+		if requestLabels == nil {
+			requestLabels = make(map[string]string)
 		}
-		existing[v1alpha1.DryRunLabel] = "true"
-		for key, value := range dryRunOwnerLabels(dryRun) {
-			existing[key] = value
-		}
-		rrObj.SetLabels(existing)
+		maps.Copy(requestLabels, dryRunOwnerLabels(dryRun))
+		requestLabels[v1alpha1.DryRunLabel] = "true"
+		requestLabels[v1alpha1.PromiseNameLabel] = target.promise.Name
+		rrObj.SetLabels(resourceutil.MergeDryRunLabels(requestLabels, metadata.Labels()))
 
-		if err := setDryRunRequestAnnotations(rrObj, target.liveRequest, dryRun.Spec.Resource.Metadata); err != nil {
-			return err
+		annotations := rrObj.GetAnnotations()
+		if annotations == nil {
+			annotations = make(map[string]string)
 		}
+		delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
+		delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
+		if target.liveRequest.Name != "" {
+			annotations[v1alpha1.DryRunResourceNameAnnotation] = target.liveRequest.Name
+			annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = target.liveRequest.Namespace
+		}
+		rrObj.SetAnnotations(resourceutil.MergeDryRunAnnotations(annotations, metadata.Annotations()))
 
 		spec := map[string]interface{}{}
 		if err := json.Unmarshal(dryRun.Spec.Resource.Spec.Raw, &spec); err != nil {
@@ -676,31 +682,6 @@ func (r *DryRunReconciler) ensureDryRunRequest(
 		return nil
 	})
 	return err
-}
-
-func setDryRunRequestAnnotations(request *unstructured.Unstructured, live types.NamespacedName, metadata v1alpha1.DryRunResourceMetadata) error {
-	annotations := request.GetAnnotations()
-	if annotations == nil {
-		annotations = make(map[string]string)
-	}
-
-	delete(annotations, v1alpha1.DryRunResourceNameAnnotation)
-	delete(annotations, v1alpha1.DryRunResourceNamespaceAnnotation)
-	delete(annotations, v1alpha1.DryRunResourceMetadataAnnotation)
-
-	if live.Name != "" {
-		annotations[v1alpha1.DryRunResourceNameAnnotation] = live.Name
-		annotations[v1alpha1.DryRunResourceNamespaceAnnotation] = live.Namespace
-	}
-	if len(metadata) > 0 {
-		encoded, _ := json.Marshal(metadata)
-		annotations[v1alpha1.DryRunResourceMetadataAnnotation] = string(encoded)
-	}
-	if len(metadata) > 0 && validation.ValidateAnnotationsSize(annotations) != nil {
-		return errDryRunMetadataTooLarge
-	}
-	request.SetAnnotations(annotations)
-	return nil
 }
 
 // componentRequests returns the component resource requests found in the compound

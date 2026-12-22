@@ -21,8 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-const DryRunResourceMetadataAnnotation = KratixPrefix + "dry-run-resource-metadata"
-
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:categories=kratix

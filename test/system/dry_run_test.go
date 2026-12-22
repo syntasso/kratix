@@ -191,6 +191,12 @@ var _ = Describe("DryRun", Ordered, ContinueOnFailure, func() {
 		var requestName string
 		By("creating the throwaway request and running its pipelines in the DryRun's namespace", func() {
 			requestName = dryRunRequest(defaultPlural, dryRunName, teamNs)
+			request := &unstructured.Unstructured{}
+			kubeutils.ParseOutput(platform.Kubectl("get", defaultPlural, requestName, "-n", teamNs, "-o=json"), request)
+			Expect(request.GetLabels()).To(HaveKeyWithValue("team", "data"))
+			Expect(request.GetLabels()).To(HaveKeyWithValue("kratix.io/dry-run", "true"))
+			Expect(request.GetLabels()).To(HaveKeyWithValue("kratix.io/promise-name", "drydefault"))
+			Expect(request.GetAnnotations()).To(HaveKeyWithValue("ci.example.com/commit", "abc123"))
 			expectJobsOnlyIn(teamNs, defaultPromise, requestName)
 		})
 
