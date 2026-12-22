@@ -12,15 +12,16 @@ import (
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
-func (d stepDecider) decideManifestsStep(step GraphStep, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
+func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
 ) ([]client.Object, platformv1alpha1.StepStatus, error) {
-	work, err := newManifestsWork(d.graph, step, d.obj)
+	work, err := newManifestsWork(b.resourceOrPromiseSteps, step, b.obj)
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
@@ -29,7 +30,7 @@ func (d stepDecider) decideManifestsStep(step GraphStep, statusesOfEarlierSteps 
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
 
-	lastObservedStepStatus := findStepStatusWithHash(d.lastObservedStepStatuses, step.ID, hash)
+	lastObservedStepStatus := findStepStatusWithHash(b.lastObservedStepStatuses, step.ID, hash)
 	stepStatus := platformv1alpha1.StepStatus{
 		ID: step.ID, Hash: hash, Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
 	}
@@ -38,16 +39,16 @@ func (d stepDecider) decideManifestsStep(step GraphStep, statusesOfEarlierSteps 
 	if len(neededStepsNotYetSucceeded) > 0 {
 		stepStatus.Phase = platformv1alpha1.StepPhasePending
 		stepStatus.Message = waitingForMessage(neededStepsNotYetSucceeded)
-		stepStatus.LastTransitionTime = d.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
+		stepStatus.LastTransitionTime = b.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
 		return nil, stepStatus, nil
 	}
 
 	stepStatus.Phase = platformv1alpha1.StepPhaseSucceeded
-	stepStatus.LastTransitionTime = d.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
+	stepStatus.LastTransitionTime = b.lastTransitionTime(lastObservedStepStatus, stepStatus.Phase)
 	return []client.Object{work}, stepStatus, nil
 }
 
-func newManifestsWork(graph Graph, step GraphStep, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
+func newManifestsWork(resourceOrPromiseSteps ResourceOrPromiseSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
 	var manifests platformv1alpha1.Dependencies
 	for _, manifest := range step.Manifests {
 		var object map[string]any
@@ -66,7 +67,7 @@ func newManifestsWork(graph Graph, step GraphStep, obj *unstructured.Unstructure
 		return nil, err
 	}
 
-	promise := graph.Promise
+	promise := resourceOrPromiseSteps.Promise
 	group := platformv1alpha1.WorkloadGroup{
 		ID:        hash.ComputeHash(platformv1alpha1.DefaultWorkloadGroupDirectory),
 		Directory: platformv1alpha1.DefaultWorkloadGroupDirectory,
@@ -86,7 +87,7 @@ func newManifestsWork(graph Graph, step GraphStep, obj *unstructured.Unstructure
 			WorkloadGroups: []platformv1alpha1.WorkloadGroup{group},
 		},
 	}
-	if graph.WorkflowType == platformv1alpha1.WorkflowTypePromise {
+	if resourceOrPromiseSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
 		work.Namespace = platformv1alpha1.SystemNamespace
 		work.Labels = resourceutil.GetWorkLabels(promise.GetName(), "", "", step.ID, platformv1alpha1.WorkTypePromise)
 	} else {

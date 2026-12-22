@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -15,7 +16,7 @@ const (
 	maxNameLength = 63
 )
 
-func inputHash(obj *unstructured.Unstructured, step GraphStep, action platformv1alpha1.Action,
+func inputHash(obj *unstructured.Unstructured, step platformv1.Step, action platformv1alpha1.Action,
 	hashesOfNeededSteps map[string]string,
 ) (string, error) {
 	input := map[string]any{

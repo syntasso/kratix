@@ -9,6 +9,14 @@ import (
 // self, promise and each name things in CEL expressions; global is kept for later use.
 var reservedStepIDs = []string{"self", "promise", "each", "global"}
 
+func (s *Step) IsPipeline() bool {
+	return s.Pipeline != nil
+}
+
+func (s *Step) IsManifests() bool {
+	return len(s.Manifests) > 0
+}
+
 // ValidateSteps refuses steps whose needs can't be followed.
 func ValidateSteps(steps []Step) error {
 	ids := map[string]bool{}
