@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -15,15 +16,42 @@ const (
 	maxNameLength = 63
 )
 
-func inputHash(obj *unstructured.Unstructured, step Step, action platformv1alpha1.Action) (string, error) {
-	data, err := json.Marshal(map[string]any{
+func inputHash(obj *unstructured.Unstructured, step platformv1.Step, action platformv1alpha1.Action,
+	hashesOfNeededSteps map[string]string,
+) (string, error) {
+	input := map[string]any{
 		"name":       obj.GetName(),
 		"namespace":  obj.GetNamespace(),
 		"spec":       obj.Object["spec"],
 		"generation": obj.GetGeneration(),
 		"step":       step,
 		"action":     action,
-	})
+	}
+	if len(hashesOfNeededSteps) > 0 {
+		input["hashesOfNeededSteps"] = hashesOfNeededSteps
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:hashLength], nil
+}
+
+// manifestsStepHash covers everything its Work is built from, so it changes whenever the Work does.
+func manifestsStepHash(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured,
+	hashesOfNeededSteps map[string]string,
+) (string, error) {
+	input := map[string]any{
+		"name":                 obj.GetName(),
+		"namespace":            obj.GetNamespace(),
+		"step":                 step,
+		"destinationSelectors": workflowSteps.Promise.Spec.DestinationSelectors,
+	}
+	if len(hashesOfNeededSteps) > 0 {
+		input["hashesOfNeededSteps"] = hashesOfNeededSteps
+	}
+	data, err := json.Marshal(input)
 	if err != nil {
 		return "", err
 	}

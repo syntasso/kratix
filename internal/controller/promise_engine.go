@@ -16,7 +16,7 @@ import (
 )
 
 func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
-	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -32,24 +32,24 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 		return false, err
 	}
 
-	decision, err := steps.Decide(graph, usPromise, steps.Seen{Jobs: jobs, Works: works.Items}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(promiseSteps, usPromise, steps.Observed{Jobs: jobs, Works: works.Items}, platformv1alpha1.WorkflowActionConfigure, time.Now())
 	if err != nil {
 		return false, err
 	}
-	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
+	if err := apply.Objects(o.ctx, r.Client, desiredState.Objects); err != nil {
 		return false, err
 	}
-	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, graph, works.Items); err != nil {
+	if err := removeWorksOfRemovedManifestsSteps(o.ctx, r.Client, promiseSteps, works.Items); err != nil {
 		return false, err
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
-		return setPromiseStepsStatus(latest, decision), nil
+		return setPromiseStepsStatus(latest, desiredState), nil
 	})
 	if err != nil || written {
 		return true, err
 	}
-	return !allStepsSucceeded(decision.Steps), nil
+	return !allStepsSucceeded(desiredState.Steps), nil
 }
 
 func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Promise) ([]batchv1.Job, error) {
@@ -69,24 +69,24 @@ func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Pro
 
 // setPromiseStepsStatus also records the generation a starting Job runs for, so a step that fails on
 // the Promise's first run shows as Stalled for that generation.
-func setPromiseStepsStatus(promise *platformv1alpha1.Promise, decision steps.Decision) bool {
+func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desiredState steps.DesiredState) bool {
 	changed := false
-	if !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, decision.Steps) {
-		promise.Status.Kratix.Steps = decision.Steps
+	if !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, desiredState.Steps) {
+		promise.Status.Kratix.Steps = desiredState.Steps
 		changed = true
 	}
-	if startsJob(decision.Objects) && promise.Status.ObservedGeneration != promise.GetGeneration() {
+	if startsJob(desiredState.Objects) && promise.Status.ObservedGeneration != promise.GetGeneration() {
 		promise.Status.ObservedGeneration = promise.GetGeneration()
 		changed = true
 	}
-	if len(decision.Steps) > 0 && updateConditionOnPromise(promise, configureWorkflowCompletedCondition(decision.Steps)) {
+	if updateConditionOnPromise(promise, configureWorkflowCompletedCondition(desiredState.Steps)) {
 		changed = true
 	}
 	return changed
 }
 
 func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
-	graph, err := steps.Build(promise, "", platformv1alpha1.WorkflowTypePromise)
+	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -100,33 +100,33 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 	if err != nil {
 		return false, err
 	}
-	decision, err := steps.DecideDelete(graph, usPromise, steps.Seen{Jobs: jobs}, time.Now())
+	desiredState, err := steps.GenerateDesiredState(promiseSteps, usPromise, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionDelete, time.Now())
 	if err != nil {
 		return false, err
 	}
-	if len(decision.Steps) == 0 {
+	if len(desiredState.Steps) == 0 {
 		return true, nil
 	}
-	if err := apply.Objects(o.ctx, r.Client, decision.Objects); err != nil {
+	if err := apply.Objects(o.ctx, r.Client, desiredState.Objects); err != nil {
 		return false, err
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
-		changed := !equality.Semantic.DeepEqual(latest.Status.Kratix.Steps, decision.Steps)
-		latest.Status.Kratix.Steps = decision.Steps
-		return updateConditionOnPromise(latest, deleteWorkflowCompletedCondition(decision.Steps)) || changed, nil
+		changed := !equality.Semantic.DeepEqual(latest.Status.Kratix.Steps, desiredState.Steps)
+		latest.Status.Kratix.Steps = desiredState.Steps
+		return updateConditionOnPromise(latest, deleteWorkflowCompletedCondition(desiredState.Steps)) || changed, nil
 	})
 	if err != nil || written {
 		return false, err
 	}
-	return allStepsSucceeded(decision.Steps), nil
+	return allStepsSucceeded(desiredState.Steps), nil
 }
 
 // removeWorksOfRemovedManifestsSteps deletes the Works of manifests
-// steps that are no longer in graph.
-func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, graph steps.Graph, works []platformv1alpha1.Work) error {
+// steps that are no longer in workflowSteps.
+func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, workflowSteps steps.WorkflowSteps, works []platformv1alpha1.Work) error {
 	manifestsSteps := map[string]bool{}
-	for _, step := range graph.Steps {
+	for _, step := range workflowSteps.StepsInTraversalOrder {
 		if step.Pipeline == nil {
 			manifestsSteps[step.ID] = true
 		}

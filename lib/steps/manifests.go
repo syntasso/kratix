@@ -1,46 +1,58 @@
 package steps
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/hash"
 	"github.com/syntasso/kratix/lib/resourceutil"
 )
 
-func manifestsStepWork(graph Graph, step Step, obj *unstructured.Unstructured,
-	lastObservedStepStatuses []platformv1alpha1.StepStatus, now time.Time,
-) (*platformv1alpha1.Work, platformv1alpha1.StepStatus, error) {
-	work, err := newManifestsWork(graph, step, obj)
+func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
+) ([]client.Object, platformv1alpha1.StepStatus, error) {
+	hash, err := manifestsStepHash(b.workflowSteps, step, b.obj, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
+	lastObservedStepStatus := findStepStatusWithHash(b.lastObservedStepStatuses, step.ID, hash)
 
-	workHash, err := specHash(work.Spec)
-	if err != nil {
-		return nil, platformv1alpha1.StepStatus{}, err
+	state := checkWhetherManifestsStepCanStart(step, statusesOfEarlierSteps)
+	var objects []client.Object
+	if state.readyToStart {
+		work, err := buildManifestsWork(b.workflowSteps, step, b.obj)
+		if err != nil {
+			return nil, platformv1alpha1.StepStatus{}, err
+		}
+		objects = []client.Object{work}
 	}
-	stepStatus := platformv1alpha1.StepStatus{
-		ID: step.ID, Hash: workHash, Phase: platformv1alpha1.StepPhaseSucceeded, LastTransitionTime: metav1.NewTime(now),
-		Manifests: &platformv1alpha1.StepOutputs{Work: work.Name},
-	}
-	if last := findStepStatusWithHash(lastObservedStepStatuses, step.ID, workHash); last != nil && last.Phase == stepStatus.Phase {
-		stepStatus.LastTransitionTime = last.LastTransitionTime
-	}
-	return work, stepStatus, nil
+	return objects, platformv1alpha1.StepStatus{
+		ID:                 step.ID,
+		Hash:               hash,
+		Phase:              state.phase,
+		Message:            state.message,
+		LastTransitionTime: b.lastTransitionTime(lastObservedStepStatus, state.phase),
+		Manifests:          &platformv1alpha1.StepOutputs{Work: manifestsWorkName(b.obj.GetName(), step.ID)},
+	}, nil
 }
 
-func newManifestsWork(graph Graph, step Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
+// A manifests step has succeeded as soon as its Work is written.
+func checkWhetherManifestsStepCanStart(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus) stepState {
+	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
+	if len(neededStepsNotYetSucceeded) > 0 {
+		return stepState{phase: platformv1alpha1.StepPhasePending, message: waitingForMessage(neededStepsNotYetSucceeded)}
+	}
+	return stepState{phase: platformv1alpha1.StepPhaseSucceeded, readyToStart: true}
+}
+
+func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
 	var manifests platformv1alpha1.Dependencies
 	for _, manifest := range step.Manifests {
 		var object map[string]any
@@ -59,7 +71,7 @@ func newManifestsWork(graph Graph, step Step, obj *unstructured.Unstructured) (*
 		return nil, err
 	}
 
-	promise := graph.Promise
+	promise := workflowSteps.Promise
 	group := platformv1alpha1.WorkloadGroup{
 		ID:        hash.ComputeHash(platformv1alpha1.DefaultWorkloadGroupDirectory),
 		Directory: platformv1alpha1.DefaultWorkloadGroupDirectory,
@@ -79,7 +91,7 @@ func newManifestsWork(graph Graph, step Step, obj *unstructured.Unstructured) (*
 			WorkloadGroups: []platformv1alpha1.WorkloadGroup{group},
 		},
 	}
-	if graph.WorkflowType == platformv1alpha1.WorkflowTypePromise {
+	if workflowSteps.WorkflowType == platformv1alpha1.WorkflowTypePromise {
 		work.Namespace = platformv1alpha1.SystemNamespace
 		work.Labels = resourceutil.GetWorkLabels(promise.GetName(), "", "", step.ID, platformv1alpha1.WorkTypePromise)
 	} else {
@@ -104,13 +116,4 @@ func manifestsWorkName(objName, stepID string) string {
 	}
 	suffix := hash.ComputeHash(name)[:hashLength]
 	return strings.TrimRight(name[:maxNameLength-hashLength-1], "-.") + "-" + suffix
-}
-
-func specHash(spec platformv1alpha1.WorkSpec) (string, error) {
-	data, err := json.Marshal(spec)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])[:hashLength], nil
 }

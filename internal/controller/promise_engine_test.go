@@ -178,6 +178,17 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeFalse())
 			Expect(stepJobs()).To(HaveLen(1))
 		})
+
+		It("marks the configure workflow as completed once every step is removed", func() {
+			finishJob(batchv1.JobFailed)
+			reconcile()
+
+			writePromiseAsV1()
+			reconcile()
+
+			Expect(promise.Status.Kratix.Steps).To(BeEmpty())
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)).To(BeTrue())
+		})
 	})
 
 	When("the Promise's destination selectors change after its step has run", func() {
