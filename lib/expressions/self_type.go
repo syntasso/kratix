@@ -3,6 +3,7 @@ package expressions
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/google/cel-go/cel"
@@ -20,7 +21,12 @@ const (
 	unknownSize   = -1
 	// CEL doesn't export this name.
 	optionalTypeName = "optional_type"
+	// CEL takes about four times as long to type-check an expression for each of these chained in it, and
+	// has no limit of its own: 12 take over 20 seconds.
+	maxOptionalMapCalls = 6
 )
+
+var optionalMapCalls = regexp.MustCompile(`\bopt(Flat)?Map\b`)
 
 // SelfType is what expressions can read: the spec, status and metadata of the object they are for, as self.
 type SelfType struct {
@@ -67,6 +73,10 @@ func (t *SelfType) Check(manifest map[string]any) error {
 }
 
 func (t *SelfType) compile(expression string, partOfText bool) (*cel.Ast, error) {
+	if calls := len(optionalMapCalls.FindAllString(expression, -1)); calls > maxOptionalMapCalls {
+		return nil, inExpression(expression, fmt.Errorf("uses optMap() and optFlatMap() %d times, more than the limit of %d",
+			calls, maxOptionalMapCalls))
+	}
 	ast, issues := t.env.Compile(expression)
 	if issues.Err() != nil {
 		var messages []string
