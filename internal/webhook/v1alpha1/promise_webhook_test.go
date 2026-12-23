@@ -755,7 +755,7 @@ resource:
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		It("accepts more than one step with a delete pipeline", func() {
+		It("accepts multiple steps with valid delete pipelines", func() {
 			promise := v1WrittenPromiseWithSpec(resourceSteps(pipelineStepWithDelete("network"), pipelineStepWithDelete("db")))
 
 			_, err := validator.ValidateCreate(ctx, promise)
