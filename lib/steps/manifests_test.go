@@ -109,15 +109,19 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 			Expect(work.Name).To(HavePrefix(name[:40]))
 		})
 
-		It("does nothing when the request is deleted", func() {
+		It("removes its Work when the request is deleted", func() {
 			resourceSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
 			Expect(err).NotTo(HaveOccurred())
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
 
-			desiredState, err := steps.GenerateDesiredState(resourceSteps, request("my-db", nil), steps.Observed{}, platformv1alpha1.WorkflowActionDelete, time.Now())
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, request("my-db", nil), steps.Observed{Works: []platformv1alpha1.Work{*work}}, platformv1alpha1.WorkflowActionDelete, time.Now())
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(desiredState.Objects).To(BeEmpty())
-			Expect(desiredState.Steps).To(BeEmpty())
+			Expect(desiredState.WorksToRemove).To(ConsistOf(HaveField("Name", work.Name)))
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("ID", "dependencies"), HaveField("Phase", platformv1alpha1.StepPhaseRunning),
+			)))
 		})
 	})
 

@@ -1,0 +1,115 @@
+package system_test
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/syntasso/kratix/test/kubeutils"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	deleteOrderAssetsPath  = "assets/delete-order"
+	deleteOrderPromiseName = "v1-delete-order"
+	deleteOrderRequestKind = "deleteorders"
+	deleteOrderRequestName = "delete-order-req"
+)
+
+func deleteOrderDeleteJobNameOfStep(stepID string) string {
+	GinkgoHelper()
+	return strings.TrimSpace(platform.Kubectl("get", "jobs", "--namespace=default",
+		"--selector=kratix.io/promise-name="+deleteOrderPromiseName+
+			",kratix.io/resource-name="+deleteOrderRequestName+
+			",kratix.io/step="+stepID+
+			",kratix.io/workflow-action=delete",
+		"-o=jsonpath={.items[*].metadata.name}"))
+}
+
+func deleteOrderJobTime(jobName, field string) time.Time {
+	GinkgoHelper()
+	value := platform.Kubectl("get", "job", jobName, "--namespace=default", "-o=jsonpath={"+field+"}")
+	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+	Expect(err).NotTo(HaveOccurred())
+	return parsed
+}
+
+func deleteOrderRequestExists() bool {
+	GinkgoHelper()
+	output := platform.Kubectl("get", deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default",
+		"--ignore-not-found", "-o=name")
+	return strings.TrimSpace(output) != ""
+}
+
+type deleteOrderRequestStatus struct {
+	Status struct {
+		Conditions []metav1.Condition `json:"conditions"`
+		Kratix     struct {
+			Steps []struct {
+				ID      string `json:"id"`
+				Phase   string `json:"phase"`
+				Message string `json:"message"`
+			} `json:"steps"`
+		} `json:"kratix"`
+	} `json:"status"`
+}
+
+func deleteOrderRequest(g Gomega) deleteOrderRequestStatus {
+	output := platform.KubectlG(g, "get", deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default", "-o=json")
+	var request deleteOrderRequestStatus
+	g.Expect(json.Unmarshal([]byte(output), &request)).To(Succeed())
+	return request
+}
+
+var _ = Describe("A request for a v1 Promise whose steps need each other", Serial, Ordered, func() {
+	BeforeAll(func() {
+		SetDefaultEventuallyTimeout(3 * time.Minute)
+		SetDefaultEventuallyPollingInterval(2 * time.Second)
+		kubeutils.SetTimeoutAndInterval(3*time.Minute, 2*time.Second)
+
+		setPromiseV1Served(true)
+		DeferCleanup(func() {
+			platform.EventuallyKubectlDelete(deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default")
+			platform.EventuallyKubectlDelete("promise", deleteOrderPromiseName)
+			setPromiseV1Served(false)
+		})
+
+		// The API server can take a moment to serve v1 after the CRD changes.
+		platform.EventuallyKubectl("apply", "-f", filepath.Join(deleteOrderAssetsPath, "promise.yaml"))
+		Eventually(func() string {
+			return platform.Kubectl("get", "promises.v1alpha1.platform.kratix.io", deleteOrderPromiseName,
+				"-o=jsonpath={.status.status}")
+		}).Should(Equal("Available"))
+
+		platform.EventuallyKubectl("apply", "-f", filepath.Join(deleteOrderAssetsPath, "request.yaml"))
+		Eventually(func(g Gomega) {
+			g.Expect(meta.FindStatusCondition(deleteOrderRequest(g).Status.Conditions, "Ready")).
+				To(HaveField("Status", metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
+	It("deletes db before the network it needs, then removes the request", func() {
+		platform.Kubectl("delete", deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default", "--wait=false")
+
+		Eventually(func() string { return deleteOrderDeleteJobNameOfStep("db") }).ShouldNot(BeEmpty())
+		Expect(deleteOrderDeleteJobNameOfStep("network")).To(BeEmpty())
+		Eventually(func(g Gomega) {
+			g.Expect(deleteOrderRequest(g).Status.Kratix.Steps).To(ContainElement(SatisfyAll(
+				HaveField("ID", "network"),
+				HaveField("Phase", "Pending"),
+				HaveField("Message", "waiting for db"),
+			)))
+		}).Should(Succeed())
+
+		Eventually(func() string { return deleteOrderDeleteJobNameOfStep("network") }).ShouldNot(BeEmpty())
+		dbFinishedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("db"), ".status.completionTime")
+		networkCreatedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("network"), ".metadata.creationTimestamp")
+		Expect(networkCreatedAt).NotTo(BeTemporally("<", dbFinishedAt))
+
+		Eventually(deleteOrderRequestExists).Should(BeFalse())
+	})
+})

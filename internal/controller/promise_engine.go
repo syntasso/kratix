@@ -7,7 +7,9 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/lib/apply"
@@ -88,30 +90,65 @@ func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desiredState steps
 	return changed
 }
 
-func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (bool, error) {
+// deleteV1PromiseSteps deletes the Promise's requests before its steps, as the requests may still use
+// what the steps made.
+func (r *PromiseReconciler) deleteV1PromiseSteps(o opts, promise *platformv1alpha1.Promise) (ctrl.Result, error) {
+	if controllerutil.ContainsFinalizer(promise, resourceRequestCleanupFinalizer) {
+		if err := r.deleteResourceRequests(o, promise); err != nil {
+			return ctrl.Result{}, err
+		}
+		return fastRequeue, nil
+	}
+
+	stepsGone, worksBeingRemoved, err := r.runPromiseDeleteSteps(o, promise)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if worksBeingRemoved {
+		return fastRequeue, nil
+	}
+	if !stepsGone {
+		return ctrl.Result{}, nil
+	}
+	controllerutil.RemoveFinalizer(promise, runDeleteWorkflowsFinalizer)
+	return ctrl.Result{}, r.Client.Update(o.ctx, promise)
+}
+
+func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alpha1.Promise) (stepsGone bool, worksBeingRemoved bool, err error) {
 	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	jobs, err := promiseStepJobs(o, r.APIReader, promise)
 	if err != nil {
-		return false, err
+		return false, false, err
+	}
+
+	workLabels := client.MatchingLabels(resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise))
+	works := &platformv1alpha1.WorkList{}
+	if err := r.APIReader.List(o.ctx, works, client.InNamespace(platformv1alpha1.SystemNamespace), workLabels); err != nil {
+		return false, false, err
 	}
 
 	usPromise, err := promise.ToUnstructured()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	desiredState, err := steps.GenerateDesiredState(promiseSteps, usPromise, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionDelete, time.Now())
+	desiredState, err := steps.GenerateDesiredState(promiseSteps, usPromise, steps.Observed{Jobs: jobs, Works: works.Items}, platformv1alpha1.WorkflowActionDelete, time.Now())
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if len(desiredState.Steps) == 0 {
-		return true, nil
+		return true, false, nil
 	}
 	if err := apply.Objects(o.ctx, r.Client, desiredState.Objects); err != nil {
-		return false, err
+		return false, false, err
+	}
+	for i := range desiredState.WorksToRemove {
+		if err := r.Client.Delete(o.ctx, &desiredState.WorksToRemove[i]); client.IgnoreNotFound(err) != nil {
+			return false, false, err
+		}
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
@@ -120,9 +157,9 @@ func (r *PromiseReconciler) runPromiseDeleteSteps(o opts, promise *platformv1alp
 		return updateConditionOnPromise(latest, deleteWorkflowCompletedCondition(desiredState.Steps)) || changed, nil
 	})
 	if err != nil || written {
-		return false, err
+		return false, false, err
 	}
-	return allStepsSucceeded(desiredState.Steps), nil
+	return allStepsSucceeded(desiredState.Steps), len(desiredState.WorksToRemove) > 0, nil
 }
 
 // removeWorksOfRemovedManifestsSteps deletes the Works of manifests

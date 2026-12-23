@@ -368,7 +368,8 @@ func addMissingFinalizersToResource(resource client.Object, finalizers []string)
 }
 
 func shouldRemoveDeleteWorkflowsFinalizer(promise *platformv1alpha1.Promise) bool {
-	return !promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) &&
+	return !isWrittenAsV1(promise) &&
+		!promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) &&
 		controllerutil.ContainsFinalizer(promise, runDeleteWorkflowsFinalizer)
 }
 
@@ -1761,17 +1762,12 @@ func (r *PromiseReconciler) deletePromise(o opts, promise *platformv1alpha1.Prom
 	}
 
 	if controllerutil.ContainsFinalizer(promise, runDeleteWorkflowsFinalizer) {
-		if result, err := r.waitForResourceConfigureJobs(o, promise); result != nil || err != nil {
-			return *result, err
+		if isWrittenAsV1(promise) {
+			return r.deleteV1PromiseSteps(o, promise)
 		}
 
-		if isWrittenAsV1(promise) {
-			finished, err := r.runPromiseDeleteSteps(o, promise)
-			if err != nil || !finished {
-				return ctrl.Result{}, err
-			}
-			controllerutil.RemoveFinalizer(promise, runDeleteWorkflowsFinalizer)
-			return ctrl.Result{}, r.Client.Update(o.ctx, promise)
+		if result, err := r.waitForResourceConfigureJobs(o, promise); result != nil || err != nil {
+			return *result, err
 		}
 
 		if handled, result, err := r.handleSuspendedDeleteWorkflow(o, promise); handled {
@@ -2258,7 +2254,7 @@ func (r *PromiseReconciler) promiseFinalizers(promise *platformv1alpha1.Promise)
 		desired[crdCleanupFinalizer] = struct{}{}
 	}
 
-	if promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) {
+	if isWrittenAsV1(promise) || promise.HasPipeline(platformv1alpha1.WorkflowTypePromise, platformv1alpha1.WorkflowActionDelete) {
 		desired[runDeleteWorkflowsFinalizer] = struct{}{}
 	}
 

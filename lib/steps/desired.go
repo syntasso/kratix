@@ -20,19 +20,21 @@ type Observed struct {
 	Works []platformv1alpha1.Work
 }
 
-// DesiredState is what should exist. Objects are created if missing, in order.
+// DesiredState is what should exist. Objects are created if missing, in order. WorksToRemove are the
+// Works that should no longer exist, and is only set on delete.
 type DesiredState struct {
-	Objects []client.Object
-	Steps   []platformv1alpha1.StepStatus
+	Objects       []client.Object
+	WorksToRemove []platformv1alpha1.Work
+	Steps         []platformv1alpha1.StepStatus
 }
 
 // GenerateDesiredState works out the objects that should exist to run action's pipeline of each step for
-// obj, which is the Promise itself or one of its requests, and the status of each step. It never removes
-// anything, and depends only on its arguments. A step runs again only when obj's spec or generation, or
-// the step, changes; it waits until older Jobs of the step have finished, and leaves them in place. A step
-// that finished for the current input is not run again, even if its Job is gone. A manifests step is its
-// Work, which the caller writes in place, and has succeeded once that is written. A step waits as Pending
-// until every step it needs has succeeded, and its hash includes theirs, so it runs again after them.
+// obj, which is the Promise itself or one of its requests, and the status of each step. It depends only on
+// its arguments. A step runs again only when obj's spec or generation, or the step, changes; it waits until
+// older Jobs of the step have finished, and leaves them in place. A step that finished for the current input
+// is not run again, even if its Job is gone. A manifests step is its Work, which the caller writes in place,
+// and has succeeded once that is written. A step waits as Pending until every step it needs has succeeded,
+// and its hash includes theirs, so it runs again after them. On delete, see desiredStateForDelete.
 func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed,
 	action platformv1alpha1.Action, now time.Time,
 ) (DesiredState, error) {
@@ -45,9 +47,13 @@ func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstruc
 		lastObservedStepStatuses: lastObservedStepStatuses,
 	}
 
+	if action == platformv1alpha1.WorkflowActionDelete {
+		return builder.desiredStateForDelete()
+	}
+
 	var desiredState DesiredState
 	for _, step := range workflowSteps.StepsInTraversalOrder {
-		if stepHasNothingToRunFor(step, action) {
+		if step.IsPipeline() && step.Pipeline.Configure == nil {
 			continue
 		}
 		// Each step comes after the steps it needs, so desiredState.Steps already holds them.
@@ -68,14 +74,6 @@ type desiredStateBuilder struct {
 	now                      time.Time
 	action                   platformv1alpha1.Action
 	lastObservedStepStatuses []platformv1alpha1.StepStatus
-}
-
-// On delete, a manifests step's Work is removed along with the rest of the request's or Promise's Works.
-func stepHasNothingToRunFor(step platformv1.Step, action platformv1alpha1.Action) bool {
-	if action == platformv1alpha1.WorkflowActionDelete {
-		return step.IsManifests() || step.Pipeline.Delete == nil
-	}
-	return step.IsPipeline() && step.Pipeline.Configure == nil
 }
 
 func (b desiredStateBuilder) desiredForStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
@@ -125,9 +123,10 @@ func (b desiredStateBuilder) desiredForPipelineStep(step platformv1.Step, status
 }
 
 type stepState struct {
-	phase        platformv1alpha1.StepPhase
-	message      string
-	readyToStart bool
+	phase              platformv1alpha1.StepPhase
+	message            string
+	readyToStart       bool
+	readyToRemoveWorks bool
 }
 
 func (b desiredStateBuilder) checkWhetherPipelineStepCanStart(step platformv1.Step, jobName string,

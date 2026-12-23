@@ -44,6 +44,12 @@ func stepWithDeletePipeline(id string) platformv1.Step {
 	return step
 }
 
+func stepWithDeletePipelineNeeding(id string, needs ...string) platformv1.Step {
+	step := stepWithDeletePipeline(id)
+	step.Needs = needs
+	return step
+}
+
 func v1Promise(steps ...platformv1.Step) *platformv1.Promise {
 	return &platformv1.Promise{
 		ObjectMeta: metav1.ObjectMeta{Name: "database"},

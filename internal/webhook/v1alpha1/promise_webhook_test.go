@@ -746,13 +746,17 @@ resource:
 			Entry("a pipeline with neither configure nor delete",
 				resourceSteps(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
 				`spec.resource.steps: step "db" has a pipeline with neither configure nor delete`),
-			Entry("more than one step with a delete pipeline",
-				resourceSteps(pipelineStepWithDelete("db"), pipelineStepWithDelete("cache")),
-				`spec.resource.steps: at most one step can have a delete pipeline`),
 		)
 
 		It("accepts steps with valid needs", func() {
 			promise := v1WrittenPromiseWithSpec(resourceSteps(pipelineStep("network"), manifestsStep("db", "network")))
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("accepts more than one step with a delete pipeline", func() {
+			promise := v1WrittenPromiseWithSpec(resourceSteps(pipelineStepWithDelete("network"), pipelineStepWithDelete("db")))
 
 			_, err := validator.ValidateCreate(ctx, promise)
 			Expect(err).NotTo(HaveOccurred())
