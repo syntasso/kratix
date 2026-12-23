@@ -20,3 +20,5 @@ jobs:
     with:
       sha: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
       message: ${{ github.event.pull_request.title || github.event.merge_group.head_commit.message }}
+      # PRs run a smaller set. Every test runs after the merge, from trigger-ci.yaml.
+      all_tests: ${{ github.event_name == 'merge_group' }}
