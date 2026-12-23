@@ -322,10 +322,31 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
 		})
 
+		It("waits for the step's running configure Job before deleting the request", func() {
+			reconcile()
+			createRequestWork()
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+			Expect(requestWorks()).To(HaveLen(1))
+			Expect(stepStatuses()).To(ConsistOf(SatisfyAll(
+				HaveKeyWithValue("id", stepID),
+				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhasePending)),
+			)))
+
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+		})
+
 		When("the request is deleted", func() {
 			BeforeEach(func() {
 				reconcile()
 				Expect(stepJobs()).To(HaveLen(1))
+				finishJob(batchv1.JobComplete, "")
+				reconcile()
 				createRequestWork()
 				Expect(bindingsOfRequest()).To(HaveLen(1))
 				Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
@@ -397,6 +418,14 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 
 		It("leaves the other request's Job when the request is deleted", func() {
 			reconcile()
+			for _, job := range stepJobs() {
+				if job.Labels[platformv1alpha1.ResourceNamespaceLabel] != resReq.GetNamespace() {
+					continue
+				}
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+			}
+			reconcile()
 			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
 			reconcile()
 
@@ -455,7 +484,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			))
 		})
 
-		It("removes the Works of a pipeline that is not waiting on a delete step while the delete pipeline runs", func() {
+		It("keeps the Work of a step no longer in the Promise until every step has gone, then removes it", func() {
 			Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
 				Name:      "work-of-a-removed-step",
 				Namespace: resReq.GetNamespace(),
@@ -468,8 +497,13 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			}})).To(Succeed())
 			reconcile()
 
-			Expect(requestWorks()).To(ConsistOf(HaveField("Name", "example-work")))
-			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+			Expect(requestWorks()).To(ConsistOf(HaveField("Name", "example-work"), HaveField("Name", "work-of-a-removed-step")))
+
+			finishDeleteJob(batchv1.JobComplete)
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
+			Expect(requestWorks()).To(BeEmpty())
 		})
 
 		It("removes everything and then the request once the delete pipeline has finished", func() {
@@ -586,6 +620,8 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 
 		It("removes the step's Work when the request is deleted", func() {
+			finishJob(batchv1.JobComplete, "")
+			reconcile()
 			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
 			reconcile()
 
@@ -715,6 +751,89 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 
 				Expect(requestWorks()).To(ConsistOf(HaveField("Name", "work-of-network"), HaveField("Name", "dry-run-summary")))
 			})
+		})
+	})
+
+	When("the Promise's steps with delete pipelines need each other, and the request is deleted", func() {
+		stepWithDeletePipeline := func(id string, needs ...string) platformv1.Step {
+			return platformv1.Step{ID: id, Needs: needs, Pipeline: &platformv1.PipelineStep{
+				Configure: &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}}},
+				Delete:    &platformv1alpha1.PipelineSpec{Containers: []platformv1alpha1.Container{{Name: "main", Image: deleteImage}}},
+			}}
+		}
+
+		finishJobOfStep := func(stepID string, action platformv1alpha1.Action) {
+			GinkgoHelper()
+			for _, job := range stepJobs() {
+				if job.Labels[steps.StepLabel] != stepID || job.Labels[platformv1alpha1.WorkflowActionLabel] != string(action) {
+					continue
+				}
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+				return
+			}
+			Fail("no " + string(action) + " Job for step " + stepID)
+		}
+
+		deleteJobsOfSteps := func() []string {
+			GinkgoHelper()
+			var stepIDs []string
+			for _, job := range stepJobs() {
+				if job.Labels[platformv1alpha1.WorkflowActionLabel] == string(platformv1alpha1.WorkflowActionDelete) {
+					stepIDs = append(stepIDs, job.Labels[steps.StepLabel])
+				}
+			}
+			return stepIDs
+		}
+
+		BeforeEach(func() {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			v1Promise := &platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec: platformv1.PromiseSpec{
+					API:      promise.Spec.API,
+					Resource: platformv1.StepsSpec{Steps: []platformv1.Step{stepWithDeletePipeline("network"), stepWithDeletePipeline("db", "network")}},
+				},
+			}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			reconcile()
+			finishJobOfStep("network", platformv1alpha1.WorkflowActionConfigure)
+			reconcile()
+			finishJobOfStep("db", platformv1alpha1.WorkflowActionConfigure)
+			reconcile()
+
+			Expect(fakeK8sClient.Delete(ctx, latestRequest())).To(Succeed())
+			reconcile()
+		})
+
+		It("runs db step's delete pipeline first, and keeps network waiting for it", func() {
+			Expect(deleteJobsOfSteps()).To(ConsistOf("db"))
+			Expect(stepStatuses()).To(HaveExactElements(
+				SatisfyAll(HaveKeyWithValue("id", "db"), HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseRunning))),
+				SatisfyAll(
+					HaveKeyWithValue("id", "network"),
+					HaveKeyWithValue("phase", string(platformv1alpha1.StepPhasePending)),
+					HaveKeyWithValue("message", "waiting for db"),
+				),
+			))
+		})
+
+		It("runs network step's delete pipeline once db's has finished, then removes the request", func() {
+			finishJobOfStep("db", platformv1alpha1.WorkflowActionDelete)
+			reconcile()
+
+			Expect(deleteJobsOfSteps()).To(ConsistOf("db", "network"))
+			Expect(latestRequest().GetFinalizers()).To(ConsistOf("kratix.io/steps-cleanup"))
+
+			finishJobOfStep("network", platformv1alpha1.WorkflowActionDelete)
+			reconcile()
+
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(resReq), resReq)).To(MatchError(ContainSubstring("not found")))
 		})
 	})
 

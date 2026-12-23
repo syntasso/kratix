@@ -522,10 +522,12 @@ var _ = Describe("GenerateDesiredState to configure", func() {
 			Expect(desiredState.Steps).To(ConsistOf(HaveField("Pipeline.Work", BeEmpty())))
 		})
 
-		It("does nothing for a step with no delete pipeline", func() {
+		It("counts a step with no delete pipeline and no Works as gone", func() {
 			desiredState := generateDesiredStateForDelete(resourceSteps, request("my-db", map[string]any{"size": "small"}))
 			Expect(desiredState.Objects).To(BeEmpty())
-			Expect(desiredState.Steps).To(BeEmpty())
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("ID", "db"), HaveField("Phase", platformv1alpha1.StepPhaseSucceeded), HaveField("Pipeline", BeNil()),
+			)))
 		})
 
 		It("waits while the step's configure Job is still running", func() {
