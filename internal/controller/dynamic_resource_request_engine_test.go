@@ -568,11 +568,11 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 		})
 
-		It("writes the manifests as one Work named after the request and the step", func() {
+		It("writes the manifests as one Work named after the Promise, the request and the step", func() {
 			works := requestWorks()
 			Expect(works).To(HaveLen(1))
 			work := works[0]
-			Expect(work.Name).To(Equal(resReq.GetName() + "-" + manifestsStepID))
+			Expect(work.Name).To(MatchRegexp(`^%s-%s-%s-[0-9a-f]{10}$`, promise.GetName(), resReq.GetName(), manifestsStepID))
 			Expect(work.Namespace).To(Equal(resReq.GetNamespace()))
 			Expect(work.Labels).To(SatisfyAll(
 				HaveKeyWithValue(platformv1alpha1.PromiseNameLabel, promise.GetName()),
@@ -597,18 +597,19 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 				HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseSucceeded)),
 				HaveKeyWithValue("hash", Not(BeEmpty())),
 				Not(HaveKey("pipeline")),
-				HaveKeyWithValue("manifests", HaveKeyWithValue("work", resReq.GetName()+"-"+manifestsStepID)),
+				HaveKeyWithValue("manifests", HaveKeyWithValue("work", requestWorks()[0].Name)),
 			)))
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
 		})
 
 		It("updates the same Work when the manifests change", func() {
+			workNameBefore := requestWorks()[0].Name
 			configMapName = "redis-config-v2"
 			writeManifestsStepAsV1(true)
 			reconcile()
 
 			works := requestWorks()
-			Expect(works).To(ConsistOf(HaveField("Name", resReq.GetName()+"-"+manifestsStepID)))
+			Expect(works).To(ConsistOf(HaveField("Name", workNameBefore)))
 			Expect(inCompressedContents(works[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-config-v2"))).To(BeTrue())
 		})
 

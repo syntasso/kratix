@@ -20,7 +20,6 @@ const (
 	manifestsStepRequestKind = "manifestssteps"
 	manifestsStepRequestName = "manifests-step-req"
 	manifestsStepStepID      = "config"
-	manifestsStepWorkName    = manifestsStepRequestName + "-" + manifestsStepStepID
 )
 
 var _ = Describe("A request for a v1 Promise with a manifests step", Serial, func() {
@@ -47,10 +46,12 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 
 	It("writes the manifests step as a Work, updates it in place, and removes it when the step or the request goes", func() {
 		By("writing the manifests step as one Work, scheduled to a Destination")
-		Eventually(manifestsStepWorkNames).Should(Equal(manifestsStepWorkName))
+		Eventually(manifestsStepWorkNames).Should(MatchRegexp(`^%s-%s-%s-[0-9a-f]{10}$`,
+			manifestsStepPromiseName, manifestsStepRequestName, manifestsStepStepID))
+		workName := manifestsStepWorkNames()
 		Eventually(func() string {
 			return platform.Kubectl("get", "workplacements", "--namespace=default",
-				"--selector=kratix.io/work="+manifestsStepWorkName, "-o=jsonpath={.items[*].metadata.name}")
+				"--selector=kratix.io/work="+workName, "-o=jsonpath={.items[*].metadata.name}")
 		}).ShouldNot(BeEmpty())
 		Eventually(manifestsStepWorkContent).Should(ContainSubstring("blue"))
 
@@ -61,7 +62,7 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 				HaveField("ID", manifestsStepStepID),
 				HaveField("Phase", "Succeeded"),
 				HaveField("Pipeline", BeNil()),
-				HaveField("Manifests.Work", manifestsStepWorkName),
+				HaveField("Manifests.Work", workName),
 			)))
 			g.Expect(meta.FindStatusCondition(request.Status.Conditions, "Ready")).
 				To(HaveField("Status", metav1.ConditionTrue))
@@ -73,7 +74,7 @@ var _ = Describe("A request for a v1 Promise with a manifests step", Serial, fun
 		Eventually(manifestsStepWorkContent).Should(ContainSubstring("green"))
 		Expect(manifestsStepWorkContent(Default)).NotTo(ContainSubstring("blue"))
 		Expect(manifestsStepWorkUID()).To(Equal(uidBefore))
-		Expect(strings.Fields(manifestsStepWorkNames())).To(ConsistOf(manifestsStepWorkName))
+		Expect(strings.Fields(manifestsStepWorkNames())).To(ConsistOf(workName))
 
 		By("removing the manifests step's Work when a second Promise change removes the step")
 		applyV1Promise(filepath.Join(manifestsStepAssetsPath, "promise-without-manifests-step.yaml"))
@@ -107,7 +108,7 @@ func manifestsStepRequestWorkNames() string {
 }
 
 func manifestsStepWorkContent(g Gomega) string {
-	output := platform.KubectlG(g, "get", "work", manifestsStepWorkName, "--namespace=default",
+	output := platform.KubectlG(g, "get", "work", manifestsStepWorkNames(), "--namespace=default",
 		"-o=jsonpath={.spec.workloadGroups[*].workloads[*].content}")
 	content, err := compression.DecompressContent([]byte(output))
 	g.Expect(err).NotTo(HaveOccurred())
@@ -116,7 +117,7 @@ func manifestsStepWorkContent(g Gomega) string {
 
 func manifestsStepWorkUID() string {
 	GinkgoHelper()
-	return platform.Kubectl("get", "work", manifestsStepWorkName, "--namespace=default",
+	return platform.Kubectl("get", "work", manifestsStepWorkNames(), "--namespace=default",
 		"-o=jsonpath={.metadata.uid}")
 }
 

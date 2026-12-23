@@ -39,7 +39,7 @@ func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statu
 		Phase:              state.phase,
 		Message:            state.message,
 		LastTransitionTime: b.lastTransitionTime(lastObservedStepStatus, state.phase),
-		Manifests:          &platformv1alpha1.StepOutputs{Work: manifestsWorkName(b.obj.GetName(), step.ID)},
+		Manifests:          &platformv1alpha1.StepOutputs{Work: manifestsWorkName(b.workflowSteps, step, b.obj)},
 	}, nil
 }
 
@@ -85,7 +85,7 @@ func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *
 	}
 
 	work := &platformv1alpha1.Work{
-		ObjectMeta: metav1.ObjectMeta{Name: manifestsWorkName(obj.GetName(), step.ID)},
+		ObjectMeta: metav1.ObjectMeta{Name: manifestsWorkName(workflowSteps, step, obj)},
 		Spec: platformv1alpha1.WorkSpec{
 			PromiseName:    promise.GetName(),
 			WorkloadGroups: []platformv1alpha1.WorkloadGroup{group},
@@ -108,12 +108,23 @@ func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *
 }
 
 // manifestsWorkName is fixed for a step, so a change to its manifests updates the one Work rather
-// than adding a second Work that writes the same objects to a Destination.
-func manifestsWorkName(objName, stepID string) string {
-	name := objName + "-" + stepID
-	if len(name) <= maxNameLength {
-		return name
+// than adding a second Work that writes the same objects to a Destination. The readable part can be
+// the same for two steps, so the hash is what tells them apart.
+func manifestsWorkName(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) string {
+	nameParts := []string{workflowSteps.Promise.GetName()}
+	if workflowSteps.WorkflowType == platformv1alpha1.WorkflowTypeResource {
+		nameParts = append(nameParts, obj.GetName())
+		if workflowSteps.Promise.ResourceWorkflowNamespaceSetFor(false) {
+			nameParts = append(nameParts, obj.GetNamespace())
+		}
 	}
-	suffix := hash.ComputeHash(name)[:hashLength]
-	return strings.TrimRight(name[:maxNameLength-hashLength-1], "-.") + "-" + suffix
+	nameParts = append(nameParts, step.ID)
+
+	// No part can contain a "/", so different parts never join to the same text.
+	suffix := hash.ComputeHash(string(workflowSteps.WorkflowType) + "/" + strings.Join(nameParts, "/"))[:hashLength]
+	prefix := strings.Join(nameParts, "-")
+	if limit := maxNameLength - hashLength - 1; len(prefix) > limit {
+		prefix = strings.TrimRight(prefix[:limit], "-.")
+	}
+	return prefix + "-" + suffix
 }

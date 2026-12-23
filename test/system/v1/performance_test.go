@@ -62,9 +62,9 @@ var _ = Describe("Manifests rollout", Serial, Label("perf"), func() {
 			g.Expect(works.Items).To(HaveLen(n))
 			for i := range works.Items {
 				work := &works.Items[i]
-				g.Expect(pending).To(HaveKey(work.Name))
+				g.Expect(pending).To(HaveKey(work.Spec.ResourceName))
 				g.Expect(workColour(work)).To(Equal("blue"))
-				pending[work.Name] = work.UID
+				pending[work.Spec.ResourceName] = work.UID
 			}
 		}, 10*time.Minute, time.Second).Should(Succeed())
 
@@ -129,7 +129,7 @@ func createRequests(ctx context.Context, c client.Client, promise *v1.Promise, n
 		request.SetName(fmt.Sprintf("request-%05d", i))
 		request.Object["spec"] = map[string]any{"colour": "blue"}
 		Expect(c.Create(ctx, request)).To(Succeed())
-		pending[request.GetName()+"-config"] = ""
+		pending[request.GetName()] = ""
 	}
 	return pending
 }
@@ -161,11 +161,11 @@ func observeRollout(ctx context.Context, stream watch.Interface, pending map[str
 			}
 			work := event.Object.(*v1alpha1.Work)
 			Expect(event.Type).NotTo(Equal(watch.Deleted), "deleted %s", work.Name)
-			if uid, waiting := pending[work.Name]; waiting {
+			if uid, waiting := pending[work.Spec.ResourceName]; waiting {
 				Expect(work.UID).To(Equal(uid))
 				if workColour(work) == "green" {
 					times = append(times, time.Since(start))
-					delete(pending, work.Name)
+					delete(pending, work.Spec.ResourceName)
 				}
 			}
 		}
