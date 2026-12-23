@@ -18,6 +18,8 @@ const (
 	// MaybeAssignTypeName only renames object types with this name.
 	unnamedObject = "object"
 	unknownSize   = -1
+	// CEL doesn't export this name.
+	optionalTypeName = "optional_type"
 )
 
 // SelfType is what expressions can read: the spec, status and metadata of the object they are for, as self.
@@ -69,12 +71,27 @@ func (t *SelfType) compile(expression string, partOfText bool) (*cel.Ast, error)
 		}
 		return nil, inExpression(expression, errors.New(strings.Join(messages, "; ")))
 	}
+	if ast.OutputType().TypeName() == optionalTypeName {
+		return nil, inExpression(expression, errors.New("an optional needs a fallback; add .orValue(...)"))
+	}
+	check := checkCanBeValue
 	if partOfText {
-		if err := checkCanBePartOfText(ast.OutputType()); err != nil {
-			return nil, inExpression(expression, err)
-		}
+		check = checkCanBePartOfText
+	}
+	if err := check(ast.OutputType()); err != nil {
+		return nil, inExpression(expression, err)
 	}
 	return ast, nil
+}
+
+func checkCanBeValue(outputType *cel.Type) error {
+	switch outputType.Kind() {
+	case cel.DynKind, cel.AnyKind, cel.NullTypeKind, cel.BoolKind, cel.IntKind, cel.DoubleKind, cel.StringKind,
+		cel.ListKind, cel.MapKind, cel.StructKind:
+		return nil
+	default:
+		return fmt.Errorf("a manifest can't hold a %s; convert it, for example with string()", outputType.TypeName())
+	}
 }
 
 func checkCanBePartOfText(outputType *cel.Type) error {
@@ -135,8 +152,12 @@ func declarationFor(schema *apiextensionsv1.JSONSchemaProps) *apiservercel.DeclT
 			return apiservercel.NewListType(declarationFor(schema.Items.Schema), unknownSize)
 		}
 	case "object":
-		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Schema != nil {
-			return apiservercel.NewMapType(apiservercel.StringType, declarationFor(schema.AdditionalProperties.Schema), unknownSize)
+		if additional := schema.AdditionalProperties; additional != nil && (additional.Allows || additional.Schema != nil) {
+			valueType := apiservercel.DynType
+			if additional.Schema != nil {
+				valueType = declarationFor(additional.Schema)
+			}
+			return apiservercel.NewMapType(apiservercel.StringType, valueType, unknownSize)
 		}
 		fields := map[string]*apiservercel.DeclType{}
 		for name, field := range schema.Properties {
