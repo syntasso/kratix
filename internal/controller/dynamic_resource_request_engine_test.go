@@ -823,7 +823,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			))
 		})
 
-		It("runs network's delete pipeline once db's has finished, then removes the request", func() {
+		It("runs network step's delete pipeline once db's has finished, then removes the request", func() {
 			finishJobOfStep("db", platformv1alpha1.WorkflowActionDelete)
 			reconcile()
 
