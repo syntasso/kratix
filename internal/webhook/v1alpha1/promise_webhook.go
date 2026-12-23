@@ -28,6 +28,7 @@ import (
 	"github.com/syntasso/kratix/api/conversion"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/steps"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -83,7 +84,16 @@ func (v PromiseCustomValidator) ValidateCreate(ctx context.Context, promise *pla
 		return nil, err
 	}
 
-	return validatePromise(promise, true)
+	warnings, err = validatePromise(promise, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateV1Expressions(promise); err != nil {
+		return nil, err
+	}
+
+	return warnings, nil
 }
 
 // ValidateUpdate validates the reconciliation-interval annotation only when its value changes,
@@ -114,6 +124,14 @@ func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 
 	if err = validateCRDChanges(promise, oldPromise); err != nil {
 		return nil, err
+	}
+
+	// Controllers also update stored Promises, for example to remove finalizers on delete, which a bad
+	// expression must not block.
+	if oldPromise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation] != promise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation] {
+		if err := validateV1Expressions(promise); err != nil {
+			return nil, err
+		}
 	}
 
 	return warnings, nil
@@ -197,6 +215,22 @@ func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
 	}
 
 	return refuseRBACPermissions(p)
+}
+
+// validateV1Expressions checks the expressions in the manifests for requests. Without an API there are no
+// requests, so nothing evaluates them.
+func validateV1Expressions(p *platformv1alpha1.Promise) error {
+	if _, ok := p.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; !ok || p.DoesNotContainAPI() {
+		return nil
+	}
+	v1Spec, err := conversion.V1SpecFromAnnotation(p)
+	if err != nil {
+		return err
+	}
+	if err := steps.CheckRequestManifests(p, v1Spec.Resource.Steps); err != nil {
+		return fmt.Errorf("spec.resource.steps: %w", err)
+	}
+	return nil
 }
 
 // refuseRBACPermissions reads the v1alpha1 pipelines, which match the v1 steps once the spec

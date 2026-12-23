@@ -66,6 +66,29 @@ func (b desiredStateBuilder) renderManifests(step platformv1.Step, statusesOfEar
 	return rendered, stepState{phase: platformv1alpha1.StepPhaseSucceeded, readyToStart: true}, nil
 }
 
+// CheckRequestManifests type-checks the expressions in a Promise's manifests steps for its requests, without
+// evaluating any.
+func CheckRequestManifests(promise *platformv1alpha1.Promise, requestSteps []platformv1.Step) error {
+	selfType, err := buildRequestSelfType(promise)
+	if err != nil {
+		return err
+	}
+	var problems []error
+	for _, step := range requestSteps {
+		for i, manifest := range step.Manifests {
+			var object map[string]any
+			err := utiljson.Unmarshal(manifest.Raw, &object)
+			if err == nil {
+				err = selfType.Check(object)
+			}
+			if err != nil {
+				problems = append(problems, fmt.Errorf("step %q: manifests[%d]: %w", step.ID, i, err))
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
 // unescapeOnly is for a Promise's own manifests, whose expressions aren't evaluated yet.
 func unescapeOnly(manifest map[string]any) (map[string]any, error) {
 	unescaped, _ := expressions.UnescapeLiterals(manifest).(map[string]any)
