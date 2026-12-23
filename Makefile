@@ -255,9 +255,11 @@ ifeq ($(shell uname -sm),Darwin arm64)
 endif
 
 .PHONY: test
+# Four matches CI's runners. Some suites start an API server per process, so -p is heavy on a laptop.
+test: GINKGO_PROCS = --procs=4
 test: manifests generate fmt vet envtest ## Run unit tests.
 	go test -tags=perf -run '^$$' ./test/system/v1
-	KUBEBUILDER_ASSETS="$$($(ENVTEST) use -p path $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN))" go run ${GINKGO} ${GINKGO_FLAGS} -r --coverprofile cover.out --skip-package=system,core,git
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use -p path $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN))" go run ${GINKGO} ${GINKGO_FLAGS} ${GINKGO_PROCS} -r --coverprofile cover.out --skip-package=system,core,git
 
 PLATFORM_CLUSTER_NAME ?= platform
 core-test: quick-start run-core-test
