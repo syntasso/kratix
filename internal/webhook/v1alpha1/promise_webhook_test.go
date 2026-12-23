@@ -787,6 +787,14 @@ resource:
 				}}))
 				_, err := validator.ValidateCreate(ctx, promise)
 				Expect(err).To(MatchError(expectedErr))
+
+				v1Promise, err := conversion.PromiseAsV1(promise)
+				Expect(err).NotTo(HaveOccurred())
+				v1Promise.Spec.API = nil
+				withoutAPI := &platformv1alpha1.Promise{TypeMeta: promise.TypeMeta}
+				Expect(convertPromiseFromV1(v1Promise, withoutAPI)).To(Succeed())
+				_, err = validator.ValidateCreate(ctx, withoutAPI)
+				Expect(err).To(MatchError(expectedErr))
 			},
 			Entry("a field v1 Promises don't have", "${self.spec.workflows}",
 				`spec.promise.steps: step "crds": manifests[0]: data.a: expression "self.spec.workflows": undefined field 'workflows'`),

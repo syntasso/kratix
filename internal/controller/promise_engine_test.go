@@ -19,6 +19,7 @@ import (
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 	"github.com/syntasso/kratix/lib/workflow"
@@ -321,6 +322,41 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 
 			Expect(promise.Status.Kratix.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhaseSucceeded)))
 			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeTrue())
+		})
+
+		It("reads whether the Promise is Available as it was stored, and settles", func() {
+			writeStepReading("${self.status.?status.orValue('none')} ${self.status.?conditions.orValue([]).filter(c, c.type == 'Available').map(c, c.status).join('')}")
+			reconcile()
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+
+			works := &platformv1alpha1.WorkList{}
+			Expect(fakeK8sClient.List(ctx, works, client.MatchingLabels{steps.StepLabel: "config"})).To(Succeed())
+			Expect(works.Items).To(HaveLen(1))
+			content, err := compression.DecompressContent([]byte(works.Items[0].Spec.WorkloadGroups[0].Workloads[0].Content))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(content)).To(ContainSubstring("a: Available True"))
+		})
+
+		It("settles when a step reads when the Promise became Available", func() {
+			writeStepReading("${self.status.?conditions.orValue([]).filter(c, c.type == 'Available').map(c, c.lastTransitionTime).join('')}")
+			reconcile()
+			settledAt := promise.GetResourceVersion()
+			time.Sleep(1100 * time.Millisecond) // these times are to the second
+			reconcile()
+
+			Expect(promise.GetResourceVersion()).To(Equal(settledAt))
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+		})
+
+		It("is Unavailable while a changed step waits", func() {
+			writeStepReading("a")
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+
+			writeStepReading("${self.status.host}")
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusUnavailable))
 		})
 
 		It("is Stalled, naming the problem, when an expression can't be evaluated", func() {
