@@ -93,6 +93,9 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	if !allStepsSucceeded(desiredState.Steps) {
 		return ctrl.Result{}, nil
 	}
+	if err := removeWorksOfRemovedPipelineSteps(ctx, r.Client, resourceSteps, works.Items); err != nil {
+		return ctrl.Result{}, err
+	}
 	return r.reconcileAfterConfigure(ctx, logger, opts, rr, promise, bindingVersion, promiseRevisionUsed)
 }
 
