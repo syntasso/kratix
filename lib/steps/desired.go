@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -32,9 +33,10 @@ type DesiredState struct {
 // obj, which is the Promise itself or one of its requests, and the status of each step. It depends only on
 // its arguments. A step runs again only when obj's spec or generation, or the step, changes; it waits until
 // older Jobs of the step have finished, and leaves them in place. A step that finished for the current input
-// is not run again, even if its Job is gone. A manifests step is its Work, which the caller writes in place,
-// and has succeeded once that is written. A step waits as Pending until every step it needs has succeeded,
-// and its hash includes theirs, so it runs again after them. On delete, see desiredStateForDelete.
+// is not run again, even if its Job is gone, unless it has run for another input since.
+// A manifests step is its Work, which the caller writes in place, and has succeeded once that is written.
+// A step waits as Pending until every step it needs has succeeded, and its hash includes theirs, so it runs
+// again after them. On delete, see desiredStateForDelete.
 func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed,
 	action platformv1alpha1.Action, now time.Time,
 ) (DesiredState, error) {
@@ -90,7 +92,7 @@ func (b desiredStateBuilder) desiredForPipelineStep(step platformv1.Step, status
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
-	name := jobName(b.obj.GetName(), step.ID, hash)
+	name, job := findJobForInput(b.observed, b.obj.GetName(), step.ID, hash)
 
 	outputs := &platformv1alpha1.StepOutputs{Job: name}
 	if b.action == platformv1alpha1.WorkflowActionConfigure {
@@ -100,11 +102,14 @@ func (b desiredStateBuilder) desiredForPipelineStep(step platformv1.Step, status
 	lastObservedStepStatus := findStepStatusWithHash(b.lastObservedStepStatuses, step.ID, hash)
 	if lastObservedStepStatus != nil && hasFinished(*lastObservedStepStatus) {
 		stepStatus := *lastObservedStepStatus
+		if stepStatus.Pipeline != nil {
+			outputs.Job = stepStatus.Pipeline.Job
+		}
 		stepStatus.Pipeline = outputs
 		return nil, stepStatus, nil
 	}
 
-	state := b.checkWhetherPipelineStepCanStart(step, name, statusesOfEarlierSteps)
+	state := b.checkWhetherPipelineStepCanStart(step, job, statusesOfEarlierSteps)
 	var objects []client.Object
 	if state.readyToStart {
 		objects, err = b.buildJobWithItsObjects(step, name)
@@ -129,18 +134,18 @@ type stepState struct {
 	readyToRemoveWorks bool
 }
 
-func (b desiredStateBuilder) checkWhetherPipelineStepCanStart(step platformv1.Step, jobName string,
+func (b desiredStateBuilder) checkWhetherPipelineStepCanStart(step platformv1.Step, job *batchv1.Job,
 	statusesOfEarlierSteps []platformv1alpha1.StepStatus,
 ) stepState {
 	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
 	if len(neededStepsNotYetSucceeded) > 0 {
 		return stepState{phase: platformv1alpha1.StepPhasePending, message: waitingForMessage(neededStepsNotYetSucceeded)}
 	}
-	if job := findJobNamed(b.observed, jobName); job != nil {
+	if job != nil {
 		phase, message := jobPhase(*job)
 		return stepState{phase: phase, message: message}
 	}
-	if otherJobOfStepIsRunning(b.observed, step.ID, jobName) {
+	if otherJobOfStepIsRunning(b.observed, step.ID, "") {
 		return stepState{phase: platformv1alpha1.StepPhasePending}
 	}
 	return stepState{phase: platformv1alpha1.StepPhaseRunning, readyToStart: true}
@@ -205,6 +210,38 @@ func findStepStatusWithHash(stepStatuses []platformv1alpha1.StepStatus, stepID, 
 		}
 	}
 	return nil
+}
+
+// findJobForInput returns the name of the Job that runs the step for hash, and the Job if it exists. A Job
+// only counts while it is the step's newest: once the step has run for another input, going back to this one
+// needs a new Job, as what the pipeline wrote is no longer from this input. The new Job's name ends in a number.
+func findJobForInput(observed Observed, objName, stepID, hash string) (string, *batchv1.Job) {
+	var newestForInput, newestForOtherInput *batchv1.Job
+	for i := range observed.Jobs {
+		job := &observed.Jobs[i]
+		if strings.Contains(job.Name, "-"+hash) {
+			newestForInput = newerJob(newestForInput, job)
+		} else if job.Labels[StepLabel] == stepID {
+			newestForOtherInput = newerJob(newestForOtherInput, job)
+		}
+	}
+	if newestForInput != nil && newerJob(newestForInput, newestForOtherInput) == newestForInput {
+		return newestForInput.Name, newestForInput
+	}
+
+	name := jobName(objName, stepID, hash)
+	for run := 2; findJobNamed(observed, name) != nil; run++ {
+		name = jobName(objName, stepID, fmt.Sprintf("%s-%d", hash, run))
+	}
+	return name, nil
+}
+
+// newerJob returns a when both were created in the same second.
+func newerJob(a, b *batchv1.Job) *batchv1.Job {
+	if a == nil || (b != nil && b.CreationTimestamp.After(a.CreationTimestamp.Time)) {
+		return b
+	}
+	return a
 }
 
 func findJobNamed(observed Observed, name string) *batchv1.Job {

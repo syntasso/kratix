@@ -159,6 +159,91 @@ var _ = Describe("GenerateDesiredState to configure", func() {
 			Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
 		})
 
+		Describe("and the input goes back to what the older Job ran", func() {
+			var newerJob *batchv1.Job
+			var smallRequest *unstructured.Unstructured
+			start := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+			complete := func(job *batchv1.Job) {
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			}
+			generate := func(jobs ...batchv1.Job) steps.DesiredState {
+				desiredState, err := steps.GenerateDesiredState(resourceSteps, smallRequest, steps.Observed{Jobs: jobs}, platformv1alpha1.WorkflowActionConfigure, start)
+				Expect(err).NotTo(HaveOccurred())
+				return desiredState
+			}
+
+			BeforeEach(func() {
+				smallRequest = request("my-db", map[string]any{"size": "small"})
+				newerJob = jobOf(generateDesiredState(resourceSteps, largeRequest))
+				olderJob.CreationTimestamp = metav1.NewTime(start)
+				newerJob.CreationTimestamp = metav1.NewTime(start.Add(time.Minute))
+				complete(olderJob)
+				complete(newerJob)
+			})
+
+			It("runs the step again as a new Job", func() {
+				desiredState := generate(*olderJob, *newerJob)
+
+				Expect(jobOf(desiredState.Objects).Name).To(Equal(olderJob.Name + "-2"))
+				Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+				Expect(desiredState.Steps[0].Pipeline.Job).To(Equal(olderJob.Name + "-2"))
+			})
+
+			It("waits while the newer Job is still running", func() {
+				newerJob.Status.Conditions = nil
+
+				desiredState := generate(*olderJob, *newerJob)
+
+				Expect(desiredState.Objects).To(BeEmpty())
+				Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhasePending))
+			})
+
+			It("follows the new Job until it finishes, even once the older Jobs are gone", func() {
+				rerun := jobOf(generate(*olderJob, *newerJob).Objects)
+				rerun.CreationTimestamp = metav1.NewTime(start.Add(2 * time.Minute))
+
+				for _, jobs := range [][]batchv1.Job{{*olderJob, *newerJob, *rerun}, {*rerun}} {
+					desiredState := generate(jobs...)
+					Expect(desiredState.Objects).To(BeEmpty())
+					Expect(desiredState.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseRunning))
+					Expect(desiredState.Steps[0].Pipeline.Job).To(Equal(rerun.Name))
+				}
+
+				complete(rerun)
+				succeeded := generate(*olderJob, *newerJob, *rerun)
+				Expect(succeeded.Objects).To(BeEmpty())
+				Expect(succeeded.Steps[0].Phase).To(Equal(platformv1alpha1.StepPhaseSucceeded))
+
+				setStepStatus(smallRequest, succeeded.Steps)
+				Expect(generate().Steps[0].Pipeline.Job).To(Equal(rerun.Name))
+			})
+
+			It("runs a third time under another name", func() {
+				rerun := jobOf(generate(*olderJob, *newerJob).Objects)
+				rerun.CreationTimestamp = metav1.NewTime(start.Add(2 * time.Minute))
+				complete(rerun)
+				newerJob.CreationTimestamp = metav1.NewTime(start.Add(3 * time.Minute))
+
+				Expect(jobOf(generate(*olderJob, *newerJob, *rerun).Objects).Name).To(Equal(olderJob.Name + "-3"))
+			})
+
+			It("keeps the new Job's name within 63 characters", func() {
+				longName := "a-very-long-request-name-that-goes-on-and-on-and-on-and-on"
+				smallRequest = request(longName, map[string]any{"size": "small"})
+				older := jobOf(generateDesiredState(resourceSteps, smallRequest))
+				newer := jobOf(generateDesiredState(resourceSteps, request(longName, map[string]any{"size": "large"})))
+				newer.CreationTimestamp = metav1.NewTime(start.Add(time.Minute))
+				older.CreationTimestamp = metav1.NewTime(start)
+				complete(older)
+				complete(newer)
+
+				Expect(jobOf(generate(*older, *newer).Objects).Name).To(SatisfyAll(
+					MatchRegexp(`-[0-9a-f]{10}-2$`), HaveLen(63), Not(Equal(older.Name)),
+				))
+			})
+		})
+
 		It("does not wait for a running Job of another step", func() {
 			olderJob.Labels[steps.StepLabel] = "cache"
 

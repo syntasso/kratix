@@ -38,6 +38,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		reconciler              *controller.DynamicResourceRequestController
 		resReq                  *unstructured.Unstructured
 		workflowReconcileCalled bool
+		configureImage          string
 	)
 
 	writePromiseAsV1 := func(deletePipeline *platformv1alpha1.PipelineSpec) {
@@ -51,7 +52,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 					ID: stepID,
 					Pipeline: &platformv1.PipelineStep{
 						Configure: &platformv1alpha1.PipelineSpec{
-							Containers: []platformv1alpha1.Container{{Name: "main", Image: stepImage}},
+							Containers: []platformv1alpha1.Container{{Name: "main", Image: configureImage}},
 						},
 						Delete: deletePipeline,
 					},
@@ -159,6 +160,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		l = ctrl.Log.WithName("controllers").WithName("dynamic")
 
 		workflowReconcileCalled = false
+		configureImage = stepImage
 		controller.SetReconcileConfigureWorkflow(func(workflow.Opts) (bool, error) {
 			workflowReconcileCalled = true
 			return false, nil
@@ -203,6 +205,52 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 
 			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("runs the step again when the Promise's pipeline goes back to an earlier version", func() {
+			changeStepImage := func(image string) {
+				GinkgoHelper()
+				configureImage = image
+				writePromiseAsV1(nil)
+			}
+			// The fake client doesn't set creation times, which say which Job is the newest.
+			createdAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+			reconciler.Client = interceptor.NewClient(fakeK8sClient.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					createdAt = createdAt.Add(time.Minute)
+					obj.SetCreationTimestamp(metav1.NewTime(createdAt))
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			finishNewJob := func() {
+				GinkgoHelper()
+				for _, job := range stepJobs() {
+					if len(job.Status.Conditions) == 0 {
+						job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+						Expect(fakeK8sClient.Status().Update(ctx, &job)).To(Succeed())
+					}
+				}
+			}
+
+			reconcile()
+			finishNewJob()
+			reconcile()
+			changeStepImage("ghcr.io/syntasso/make-redis:v2")
+			reconcile()
+			finishNewJob()
+			reconcile()
+			Expect(stepJobs()).To(HaveLen(2))
+
+			changeStepImage(stepImage)
+			reconcile()
+
+			Expect(stepJobs()).To(HaveLen(3))
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", "Running")))
+
+			finishNewJob()
+			reconcile()
+			Expect(stepJobs()).To(HaveLen(3))
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("phase", "Succeeded")))
 		})
 
 		It("records the step as Running while its Job runs", func() {
