@@ -86,7 +86,10 @@ func CheckRequestManifests(promise *platformv1alpha1.Promise, requestSteps []pla
 			}
 		}
 	}
-	return errors.Join(problems...)
+	if len(problems) == 0 {
+		return nil
+	}
+	return errors.New(shorten(errors.Join(problems...).Error()))
 }
 
 // unescapeOnly is for a Promise's own manifests, whose expressions aren't evaluated yet.

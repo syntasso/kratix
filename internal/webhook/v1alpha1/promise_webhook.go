@@ -128,7 +128,7 @@ func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 
 	// Controllers also update stored Promises, for example to remove finalizers on delete, which a bad
 	// expression must not block.
-	if oldPromise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation] != promise.GetAnnotations()[platformv1alpha1.V1SpecAnnotation] {
+	if v1SpecChanged(oldPromise, promise) {
 		if err := validateV1Expressions(promise); err != nil {
 			return nil, err
 		}
@@ -215,6 +215,18 @@ func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
 	}
 
 	return refuseRBACPermissions(p)
+}
+
+// v1SpecChanged compares the specs rather than the annotations, as another version of Kratix may compress the
+// same spec differently.
+func v1SpecChanged(oldPromise, promise *platformv1alpha1.Promise) bool {
+	oldSpec, oldErr := conversion.V1SpecFromAnnotation(oldPromise)
+	newSpec, newErr := conversion.V1SpecFromAnnotation(promise)
+	if oldErr != nil || newErr != nil {
+		return true
+	}
+	same, err := sameJSON(oldSpec, newSpec)
+	return err != nil || !same
 }
 
 // validateV1Expressions checks the expressions in the manifests for requests. Without an API there are no
