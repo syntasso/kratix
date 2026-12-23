@@ -260,9 +260,9 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		// A failed Promise configure workflow settles here (ReconcileConfigure returns a
 		// passive requeue) and never reaches the success guard later in Reconcile, so
 		// schedule the periodic reconcile here to retry the run on the interval.
-		if r.ReconcileAfterFailure && workflowCompletedWithFailure(
-			resourceutil.GetCondition(usPromise, resourceutil.ConfigureWorkflowCompletedCondition)) {
-			return r.nextReconciliation(ctx, promise, logger), nil
+		completedCond := resourceutil.GetCondition(usPromise, resourceutil.ConfigureWorkflowCompletedCondition)
+		if r.ReconcileAfterFailure && workflowCompletedWithFailure(completedCond) {
+			return r.nextReconciliation(ctx, promise, completedCond, logger), nil
 		}
 		return ctrl.Result{}, nil
 	}
@@ -335,7 +335,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if completedCond != nil {
 			r.EventRecorder.Eventf(promise, nil, v1.EventTypeNormal, "ConfigureWorkflowCompleted", "ConfigureWorkflowCompleted", "All workflows completed")
 		}
-		return r.nextReconciliation(ctx, promise, logger), nil
+		return r.nextReconciliation(ctx, promise, completedCond, logger), nil
 	}
 
 	return ctrl.Result{}, nil
@@ -747,10 +747,16 @@ func (r *PromiseReconciler) reconcileResources(ctx context.Context, logger logr.
 	return r.updatePromiseStatus(ctx, promise)
 }
 
-func (r *PromiseReconciler) nextReconciliation(ctx context.Context, promise *platformv1alpha1.Promise, logger logr.Logger) ctrl.Result {
+func (r *PromiseReconciler) nextReconciliation(
+	ctx context.Context,
+	promise *platformv1alpha1.Promise,
+	completedCond *metav1.Condition,
+	logger logr.Logger,
+) ctrl.Result {
 	interval, source := r.resolveReconciliationInterval(ctx, promise, logger)
-	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source)
-	return ctrl.Result{RequeueAfter: interval}
+	requeueAfter := untilNextRun(promise, platformv1alpha1.WorkflowTypePromise, completedCond, interval)
+	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source, "requeueAfter", requeueAfter)
+	return ctrl.Result{RequeueAfter: requeueAfter}
 }
 
 // resolveReconciliationInterval returns a Promise's next reconciliation interval and its source.

@@ -308,7 +308,7 @@ func (r *DynamicResourceRequestController) Reconcile(ctx context.Context, req ct
 		// requeue) and never reaches reconcileAfterConfigure, so schedule the periodic
 		// reconcile here to retry the run on the interval.
 		if r.ReconcileAfterFailure && workflowCompletedWithFailure(resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)) {
-			return r.nextReconciliation(logger, promiseRevisionUsed), nil
+			return r.nextReconciliation(logger, promise, rr, promiseRevisionUsed), nil
 		}
 		return ctrl.Result{}, nil
 	}
@@ -396,7 +396,7 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 		if versionUpdated {
 			return ctrl.Result{}, r.Client.Status().Update(ctx, rr)
 		}
-		return r.nextReconciliation(logger, promiseRevisionUsed), nil
+		return r.nextReconciliation(logger, promise, rr, promiseRevisionUsed), nil
 	}
 
 	statusUpdated, err := r.ensureResourceStatus(ctx, logger, rr, promise, bindingVersion, promiseRevisionUsed)
@@ -427,7 +427,7 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 			}
 			return ctrl.Result{}, nil
 		}
-		return r.nextReconciliation(logger, promiseRevisionUsed), nil
+		return r.nextReconciliation(logger, promise, rr, promiseRevisionUsed), nil
 	}
 
 	if r.updatePromiseVersionStatus(logger, rr, bindingVersion, promiseRevisionUsed) {
@@ -1684,10 +1684,17 @@ func workflowInProgress(workflowCompletedCondition *metav1.Condition) bool {
 			workflowCompletedCondition.Reason == resourceutil.WaitingForPipelineOutputReason)
 }
 
-func (r *DynamicResourceRequestController) nextReconciliation(logger logr.Logger, promiseRevisionUsed *platformv1alpha1.PromiseRevision) ctrl.Result {
+func (r *DynamicResourceRequestController) nextReconciliation(
+	logger logr.Logger,
+	promise *platformv1alpha1.Promise,
+	rr *unstructured.Unstructured,
+	promiseRevisionUsed *platformv1alpha1.PromiseRevision,
+) ctrl.Result {
 	interval, source := promiseRevisionUsed.ReconciliationInterval(r.ReconciliationInterval)
-	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source)
-	return ctrl.Result{RequeueAfter: interval}
+	completedCond := resourceutil.GetCondition(rr, resourceutil.ConfigureWorkflowCompletedCondition)
+	requeueAfter := untilNextRun(promise, platformv1alpha1.WorkflowTypeResource, completedCond, interval)
+	logging.Info(logger, "scheduling next reconciliation", "reconciliationInterval", interval, "source", source, "requeueAfter", requeueAfter)
+	return ctrl.Result{RequeueAfter: requeueAfter}
 }
 
 func (r *DynamicResourceRequestController) restartOnReconciliationInterval(
