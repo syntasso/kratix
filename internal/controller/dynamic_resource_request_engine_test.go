@@ -811,7 +811,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			reconcile()
 		})
 
-		It("runs db's delete pipeline first, and keeps network waiting for it", func() {
+		It("runs db step's delete pipeline first, and keeps network waiting for it", func() {
 			Expect(deleteJobsOfSteps()).To(ConsistOf("db"))
 			Expect(stepStatuses()).To(HaveExactElements(
 				SatisfyAll(HaveKeyWithValue("id", "db"), HaveKeyWithValue("phase", string(platformv1alpha1.StepPhaseRunning))),
