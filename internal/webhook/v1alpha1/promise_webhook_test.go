@@ -780,6 +780,30 @@ resource:
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		DescribeTable("refuses expressions in the Promise's own manifests that can't work, naming the problem",
+			func(expression, expectedErr string) {
+				promise := v1WrittenPromiseWithSpec(promiseSteps(platformv1.Step{ID: "crds", Manifests: []runtime.RawExtension{
+					{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"data":{"a":"` + expression + `"}}`)},
+				}}))
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(expectedErr))
+			},
+			Entry("a field v1 Promises don't have", "${self.spec.workflows}",
+				`spec.promise.steps: step "crds": manifests[0]: data.a: expression "self.spec.workflows": undefined field 'workflows'`),
+			Entry("the namespace, as Promises don't have one", "${self.metadata.namespace}",
+				`spec.promise.steps: step "crds": manifests[0]: data.a: expression "self.metadata.namespace": undefined field 'namespace'`),
+		)
+
+		It("accepts expressions in the Promise's own manifests that read the Promise", func() {
+			promise := v1WrittenPromiseWithSpec(promiseSteps(platformv1.Step{ID: "crds", Manifests: []runtime.RawExtension{
+				{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${self.metadata.name}"},` +
+					`"data":{"group":"${self.spec.api.spec.group}","version":"${self.status.version}"}}`)},
+			}}))
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("checks every manifest of a step", func() {
 			spec := specWithManifestData(`{}`)
 			spec.Resource.Steps[0].Manifests = append(spec.Resource.Steps[0].Manifests, runtime.RawExtension{Raw: []byte(`{"data":"${self.spec.sise}"}`)})

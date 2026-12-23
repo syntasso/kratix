@@ -213,15 +213,6 @@ func allStepsSucceeded(stepStatuses []platformv1alpha1.StepStatus) bool {
 	return true
 }
 
-func startsJob(objects []client.Object) bool {
-	for _, obj := range objects {
-		if _, ok := obj.(*batchv1.Job); ok {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1alpha1.Promise, promiseVersion string,
 	rr *unstructured.Unstructured,
 ) (ctrl.Result, error) {

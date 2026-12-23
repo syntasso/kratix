@@ -383,15 +383,49 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 			Expect(contentOf(work)).To(ContainSubstring("name: databases"))
 		})
 
-		It("only reads $${ as a literal ${", func() {
-			step := platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
-				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"scripts"},"data":{"a":"$${HOME}","b":"${HOME}"}}`),
-			}}}
-			promise := storedPromiseWithPromiseSteps(step)
+		Describe("with expressions", func() {
+			generateForPromise := func(data string, change func(*platformv1alpha1.Promise)) steps.DesiredState {
+				GinkgoHelper()
+				v1 := v1Promise()
+				v1.Labels = map[string]string{"team": "data"}
+				v1.Spec.Promise.Steps = []platformv1.Step{{ID: "config", Manifests: []runtime.RawExtension{{
+					Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config"},"data":` + data + `}`),
+				}}}}
+				promise := withSelectors(v1)
+				if change != nil {
+					change(promise)
+				}
+				return generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise))
+			}
 
-			content := contentOf(workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise))))
+			It("fills the manifests from the Promise, as it was written", func() {
+				content := contentOf(workOf(generateForPromise(`{"name":"${self.metadata.name}","team":"${self.metadata.labels.team}",`+
+					`"env":"${self.spec.destinationSelectors[0].matchLabels.env}","group":"${self.spec.api.spec.group}",`+
+					`"step":"${self.spec.promise.steps[0].id}","home":"$${HOME}"}`, nil)))
 
-			Expect(content).To(SatisfyAll(ContainSubstring("a: ${HOME}"), ContainSubstring("b: ${HOME}")))
+				Expect(content).To(SatisfyAll(
+					ContainSubstring("name: database"), ContainSubstring("team: data"), ContainSubstring("env: dev"),
+					ContainSubstring("group: acme.org"), ContainSubstring("step: config"), ContainSubstring("home: ${HOME}"),
+				))
+			})
+
+			It("waits for a status field that isn't set, then fills it", func() {
+				const data = `{"version":"${self.status.version}"}`
+
+				Expect(generateForPromise(data, nil).Steps).To(ConsistOf(SatisfyAll(
+					HaveField("Phase", platformv1alpha1.StepPhasePending), HaveField("Message", "waiting for self.status.version"),
+				)))
+
+				filled := generateForPromise(data, func(promise *platformv1alpha1.Promise) { promise.Status.Version = "v1.2.0" })
+				Expect(contentOf(workOf(filled))).To(ContainSubstring("version: v1.2.0"))
+			})
+
+			It("fails when it can't be evaluated", func() {
+				Expect(generateForPromise(`{"a":"${self.metadata.labels.nope}"}`, nil).Steps).To(ConsistOf(SatisfyAll(
+					HaveField("Phase", platformv1alpha1.StepPhaseFailed),
+					HaveField("Message", `manifests[0]: data.a: expression "self.metadata.labels.nope": no such key: nope`),
+				)))
+			})
 		})
 	})
 })

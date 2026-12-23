@@ -72,15 +72,15 @@ func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Pro
 	return jobs.Items, nil
 }
 
-// setPromiseStepsStatus also records the generation a starting Job runs for, so a step that fails on
-// the Promise's first run shows as Stalled for that generation.
+// setPromiseStepsStatus also records the generation until every step has succeeded, so a step that waits or
+// fails on the Promise's first run shows as such for that generation.
 func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desiredState steps.DesiredState) bool {
 	changed := false
 	if !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, desiredState.Steps) {
 		promise.Status.Kratix.Steps = desiredState.Steps
 		changed = true
 	}
-	if startsJob(desiredState.Objects) && promise.Status.ObservedGeneration != promise.GetGeneration() {
+	if !allStepsSucceeded(desiredState.Steps) && promise.Status.ObservedGeneration != promise.GetGeneration() {
 		promise.Status.ObservedGeneration = promise.GetGeneration()
 		changed = true
 	}

@@ -114,6 +114,16 @@ var _ = Describe("Promise conversion", func() {
 			Expect(readBack.Spec.Resource.Steps).To(Equal([]platformv1.Step{written.Spec.Resource.Steps[1], written.Spec.Resource.Steps[0]}))
 		})
 
+		It("is given back as written by PromiseAsV1, without the annotation", func() {
+			written := readExample[platformv1.Promise]("promise-v1.yaml")
+			stored, err := toV1alpha1(written)
+			Expect(err).NotTo(HaveOccurred())
+
+			v1Promise, err := conversion.PromiseAsV1(stored)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(v1Promise).To(Equal(written))
+		})
+
 		It("gives back its v1 spec from V1SpecFromAnnotation", func() {
 			stored, err := toV1alpha1(written)
 			Expect(err).NotTo(HaveOccurred())

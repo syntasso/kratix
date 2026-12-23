@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
@@ -36,6 +37,15 @@ func NewPromiseConverter() func(*runtime.Scheme) (webhookconversion.Converter, e
 			},
 		),
 	)
+}
+
+// PromiseAsV1 returns the Promise in its v1 form, as the API server gives it to clients that read v1.
+func PromiseAsV1(promise *platformv1alpha1.Promise) (*platformv1.Promise, error) {
+	v1Promise := &platformv1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1.SchemeGroupVersion.String(), Kind: "Promise"}}
+	if err := promiseToV1(promise, v1Promise); err != nil {
+		return nil, err
+	}
+	return v1Promise, nil
 }
 
 func promiseToV1(src *platformv1alpha1.Promise, dst *platformv1.Promise) error {
