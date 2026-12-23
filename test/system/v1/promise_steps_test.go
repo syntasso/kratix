@@ -99,13 +99,14 @@ var _ = Describe("A v1 Promise's own steps", Serial, Ordered, func() {
 	})
 
 	It("writes the Promise's manifests step as one Work, scheduled to a Destination", func() {
-		workName := promiseStepsName + "-" + promiseManifestsStepID
+		var workName string
 		Eventually(func() string {
-			return platform.Kubectl("get", "works", "--namespace="+platformNamespace,
+			workName = platform.Kubectl("get", "works", "--namespace="+platformNamespace,
 				"--selector=kratix.io/promise-name="+promiseStepsName+
 					",kratix.io/work-type=promise,kratix.io/pipeline-name="+promiseManifestsStepID,
 				"-o=jsonpath={.items[*].metadata.name}")
-		}).Should(Equal(workName))
+			return workName
+		}).Should(MatchRegexp(`^%s-%s-[0-9a-f]{10}$`, promiseStepsName, promiseManifestsStepID))
 
 		Eventually(func() string {
 			return platform.Kubectl("get", "workplacements", "--namespace="+platformNamespace,

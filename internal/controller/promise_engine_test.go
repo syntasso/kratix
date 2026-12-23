@@ -298,7 +298,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 	})
 
 	When("the Promise has a manifests step", func() {
-		const dependenciesWorkName = "redis-dependencies"
+		const dependenciesWorkNamePattern = `^redis-dependencies-[0-9a-f]{10}$`
 
 		writeManifestsStepAsV1 := func(namespaceName string, promiseSteps ...platformv1.Step) {
 			GinkgoHelper()
@@ -333,7 +333,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			works := promiseWorks()
 			Expect(works).To(HaveLen(1))
 			work := works[0]
-			Expect(work.Name).To(Equal(dependenciesWorkName))
+			Expect(work.Name).To(MatchRegexp(dependenciesWorkNamePattern))
 			Expect(work.Namespace).To(Equal(platformv1alpha1.SystemNamespace))
 			Expect(work.Labels).To(SatisfyAll(
 				HaveKeyWithValue(platformv1alpha1.WorkTypeLabel, platformv1alpha1.WorkTypePromise),
@@ -357,7 +357,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 				HaveField("ID", "dependencies"),
 				HaveField("Hash", Not(BeEmpty())),
 				HaveField("Pipeline", BeNil()),
-				HaveField("Manifests.Work", promise.GetName()+"-dependencies"),
+				HaveField("Manifests.Work", promiseWorks()[0].Name),
 				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
 			)))
 			Expect(stepJobs()).To(ConsistOf(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, stepID))))
@@ -380,7 +380,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			reconcile()
 
 			works := promiseWorks()
-			Expect(works).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+			Expect(works).To(ConsistOf(HaveField("Name", MatchRegexp(dependenciesWorkNamePattern))))
 			Expect(inCompressedContents(works[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte("redis-operator-v2"))).To(BeTrue())
 			Expect(promise.Status.Kratix.Steps).To(ConsistOf(SatisfyAll(
 				HaveField("Hash", Not(Equal(firstHash))),
@@ -412,7 +412,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			writeManifestsStepAsV1("redis-operator", setupStep())
 			reconcile()
 
-			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", MatchRegexp(dependenciesWorkNamePattern))))
 		})
 
 		It("deletes its Work when the Promise is deleted", func() {
@@ -442,7 +442,7 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			reconcileDeleting()
 
 			Expect(jobsFor(platformv1alpha1.WorkflowActionDelete)).To(HaveLen(1))
-			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", MatchRegexp(dependenciesWorkNamePattern))))
 			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 			Expect(promise.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
 				HaveField("ID", "dependencies"),

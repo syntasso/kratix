@@ -1,6 +1,7 @@
 package steps_test
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -8,11 +9,14 @@ import (
 	. "github.com/onsi/gomega"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/apply"
 	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/steps"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("GenerateDesiredState to configure, for a manifests step", func() {
@@ -23,10 +27,10 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 			promise = withSelectors(v1Promise(manifestsStep()))
 		})
 
-		It("writes the manifests as one Work named after the request and the step", func() {
+		It("writes the manifests as one Work named after the Promise, the request and the step", func() {
 			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
 
-			Expect(work.Name).To(Equal("my-db-dependencies"))
+			Expect(work.Name).To(MatchRegexp(`^database-my-db-dependencies-[0-9a-f]{10}$`))
 			Expect(work.Namespace).To(Equal("default"))
 			Expect(work.Labels).To(Equal(map[string]string{
 				platformv1alpha1.PromiseNameLabel:  "database",
@@ -50,6 +54,7 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 
 			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", nil)))
 
+			Expect(work.Name).To(MatchRegexp(`^database-my-db-default-dependencies-[0-9a-f]{10}$`))
 			Expect(work.Namespace).To(Equal("shared"))
 			Expect(work.Labels).To(HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "default"))
 		})
@@ -61,7 +66,7 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 				HaveField("ID", "dependencies"),
 				HaveField("Hash", MatchRegexp(`^[0-9a-f]{10}$`)),
 				HaveField("Pipeline", BeNil()),
-				HaveField("Manifests.Work", "my-db-dependencies"),
+				HaveField("Manifests.Work", workOf(desiredState).Name),
 				HaveField("Phase", platformv1alpha1.StepPhaseSucceeded),
 			)))
 		})
@@ -106,7 +111,7 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request(name, nil)))
 
 			Expect(len(work.Name)).To(BeNumerically("<=", 63))
-			Expect(work.Name).To(HavePrefix(name[:40]))
+			Expect(work.Name).To(HavePrefix("database-" + name[:40]))
 		})
 
 		It("removes its Work when the request is deleted", func() {
@@ -125,6 +130,81 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 		})
 	})
 
+	Describe("when names could clash", func() {
+		It("keeps a Work each for requests with the same name to two Promises", func() {
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promiseNamed("database", ""), platformv1alpha1.WorkflowTypeResource, request("example", nil))),
+				workOf(generateDesiredState(promiseNamed("cache", ""), platformv1alpha1.WorkflowTypeResource, request("example", nil))),
+			)
+
+			Expect(works).To(ConsistOf(HaveField("Spec.PromiseName", "database"), HaveField("Spec.PromiseName", "cache")))
+		})
+
+		It("keeps a Work each for requests with the same name in two namespaces when request pipelines share a namespace", func() {
+			promise := promiseNamed("database", "shared")
+			requestInOtherNamespace := request("example", nil)
+			requestInOtherNamespace.SetNamespace("other")
+
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("example", nil))),
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, requestInOtherNamespace)),
+			)
+
+			Expect(works).To(ConsistOf(
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "default")),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.ResourceNamespaceLabel, "other")),
+			))
+		})
+
+		It("keeps a Work each when the Promise and request names join to the same text", func() {
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promiseNamed("a-b", ""), platformv1alpha1.WorkflowTypeResource, request("c", nil))),
+				workOf(generateDesiredState(promiseNamed("a", ""), platformv1alpha1.WorkflowTypeResource, request("b-c", nil))),
+			)
+
+			Expect(works).To(ConsistOf(HaveField("Spec.PromiseName", "a-b"), HaveField("Spec.PromiseName", "a")))
+		})
+
+		It("keeps a Work each when the request name and step id join to the same text", func() {
+			longIDStep, shortIDStep := manifestsStep(), manifestsStep()
+			longIDStep.ID, shortIDStep.ID = "b-c", "c"
+			promiseWithLongID, promiseWithShortID := storedPromise(longIDStep), storedPromise(shortIDStep)
+
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promiseWithLongID, platformv1alpha1.WorkflowTypeResource, request("a", nil))),
+				workOf(generateDesiredState(promiseWithShortID, platformv1alpha1.WorkflowTypeResource, request("a-b", nil))),
+			)
+
+			Expect(works).To(ConsistOf(HaveField("Spec.ResourceName", "a"), HaveField("Spec.ResourceName", "a-b")))
+		})
+
+		It("keeps a Work each for a Promise and a request with the same name", func() {
+			promise := promiseNamed("database", platformv1alpha1.SystemNamespace)
+
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise))),
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("database", nil))),
+			)
+
+			Expect(works).To(ConsistOf(
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.WorkTypeLabel, platformv1alpha1.WorkTypePromise)),
+				HaveField("Labels", HaveKeyWithValue(platformv1alpha1.WorkTypeLabel, platformv1alpha1.WorkTypeResource)),
+			))
+		})
+
+		It("keeps a Work each for long names that differ only at the end", func() {
+			promise := promiseNamed("database", "")
+			longName := strings.Repeat("a", 60)
+
+			works := worksAfterApplying(
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request(longName+"-1", nil))),
+				workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request(longName+"-2", nil))),
+			)
+
+			Expect(works).To(ConsistOf(HaveField("Spec.ResourceName", longName+"-1"), HaveField("Spec.ResourceName", longName+"-2")))
+		})
+	})
+
 	Describe("on the Promise", func() {
 		It("writes the manifests as one Work named after the Promise and the step", func() {
 			v1 := v1Promise()
@@ -133,7 +213,7 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 
 			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise)))
 
-			Expect(work.Name).To(Equal("database-dependencies"))
+			Expect(work.Name).To(MatchRegexp(`^database-dependencies-[0-9a-f]{10}$`))
 			Expect(work.Namespace).To(Equal(platformv1alpha1.SystemNamespace))
 			Expect(work.Labels).To(Equal(map[string]string{
 				platformv1alpha1.PromiseNameLabel:  "database",
@@ -182,4 +262,30 @@ func contentOf(work *platformv1alpha1.Work) string {
 	content, err := compression.DecompressContent([]byte(work.Spec.WorkloadGroups[0].Workloads[0].Content))
 	Expect(err).NotTo(HaveOccurred())
 	return string(content)
+}
+
+// promiseNamed has a manifests step on both sides. Request pipelines run in the request's own namespace
+// when requestPipelineNamespace is empty.
+func promiseNamed(name, requestPipelineNamespace string) *platformv1alpha1.Promise {
+	GinkgoHelper()
+	v1 := v1Promise(manifestsStep())
+	v1.Name = name
+	v1.Spec.Promise.Steps = []platformv1.Step{manifestsStep()}
+	if requestPipelineNamespace != "" {
+		v1.Spec.Resource.StepDefaults = &platformv1.StepDefaults{Pipeline: &platformv1.PipelineDefaults{Namespace: requestPipelineNamespace}}
+	}
+	return withSelectors(v1)
+}
+
+func worksAfterApplying(works ...*platformv1alpha1.Work) []platformv1alpha1.Work {
+	GinkgoHelper()
+	scheme := runtime.NewScheme()
+	Expect(platformv1alpha1.AddToScheme(scheme)).To(Succeed())
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	for _, work := range works {
+		Expect(apply.Objects(context.Background(), c, []client.Object{work})).To(Succeed())
+	}
+	stored := &platformv1alpha1.WorkList{}
+	Expect(c.List(context.Background(), stored)).To(Succeed())
+	return stored.Items
 }
