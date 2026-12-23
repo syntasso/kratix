@@ -1,0 +1,13 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: database
+spec:
+  dependencies:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: scripts
+      data:
+        run.sh: echo ${var:=default} $HOME
+        ${key}: $${already-escaped}

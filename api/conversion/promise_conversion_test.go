@@ -73,6 +73,18 @@ var _ = Describe("Promise conversion", func() {
 		Entry("in written order when steps need each other in a loop, so the webhook can refuse it", "needs-loop"),
 	)
 
+	It("escapes ${ in v1alpha1 dependencies, as v1 would read it as an expression, and gives it back", func() {
+		original := readExample[platformv1alpha1.Promise]("literals-v1alpha1.yaml")
+
+		v1Promise, err := toV1(original)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(v1Promise).To(Equal(readExample[platformv1.Promise]("literals-v1.yaml")))
+
+		stored, err := toV1alpha1(v1Promise)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stored.Spec).To(Equal(original.Spec))
+	})
+
 	It("refuses a v1 version rule v1alpha1 can't hold", func() {
 		_, err := toV1alpha1(readExample[platformv1.Promise]("version-range-v1.yaml"))
 		Expect(err).To(MatchError(ContainSubstring("requiredPromises[0] (postgres)")))

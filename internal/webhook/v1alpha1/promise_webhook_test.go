@@ -812,6 +812,22 @@ resource:
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		It("accepts a v1alpha1 Promise with a literal ${ in its dependencies once it is written as v1", func() {
+			v1alpha1Promise := newPromise()
+			v1alpha1Promise.Spec.Dependencies = platformv1alpha1.Dependencies{{Unstructured: unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "scripts"},
+				"data": map[string]any{"run.sh": "echo ${var:=default}"},
+			}}}}
+			v1Promise, err := conversion.PromiseAsV1(v1alpha1Promise)
+			Expect(err).NotTo(HaveOccurred())
+			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+
+			_, err = validator.ValidateUpdate(ctx, v1alpha1Promise, promise)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(promise.Spec.Dependencies).To(Equal(v1alpha1Promise.Spec.Dependencies))
+		})
+
 		It("checks every manifest of a step", func() {
 			spec := specWithManifestData(`{}`)
 			spec.Resource.Steps[0].Manifests = append(spec.Resource.Steps[0].Manifests, runtime.RawExtension{Raw: []byte(`{"data":"${self.spec.sise}"}`)})
