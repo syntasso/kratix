@@ -1,7 +1,6 @@
 package v1
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,9 +32,6 @@ func ValidateSteps(steps []Step) error {
 			return err
 		}
 	}
-	if countStepsWithDeletePipeline(steps) > 1 {
-		return errors.New("at most one step can have a delete pipeline")
-	}
 	for _, step := range steps {
 		for _, needed := range step.Needs {
 			if !ids[needed] {
@@ -63,16 +59,6 @@ func validateStepHasAPipelineOrManifests(step Step) error {
 	default:
 		return fmt.Errorf("step %q has neither a pipeline nor manifests", step.ID)
 	}
-}
-
-func countStepsWithDeletePipeline(steps []Step) int {
-	stepsWithDeletePipeline := 0
-	for _, step := range steps {
-		if step.IsPipeline() && step.Pipeline.Delete != nil {
-			stepsWithDeletePipeline++
-		}
-	}
-	return stepsWithDeletePipeline
 }
 
 func findLoopInNeeds(steps []Step) []string {

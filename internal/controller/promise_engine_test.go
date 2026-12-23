@@ -98,7 +98,15 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 
 	reconcileDeleting := func() {
 		GinkgoHelper()
+		t.reconcileCount = 0
 		_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{errorBudget: 5})
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	reconcileWhileItsRequestsAreDeleted := func() {
+		GinkgoHelper()
+		t.reconcileCount = 0
+		_, err := t.reconcileUntilCompletion(reconciler, promise, &opts{requeueExpected: true})
 		Expect(err).NotTo(HaveOccurred())
 	}
 
@@ -418,6 +426,36 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(MatchError(ContainSubstring("not found")))
 			Expect(promiseWorks()).To(BeEmpty())
 		})
+
+		It("keeps its Work until the delete step that needs it has finished, when the Promise is deleted", func() {
+			step := setupStep()
+			step.Needs = []string{"dependencies"}
+			step.Pipeline.Delete = &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "main", Image: deleteImage}},
+			}
+			writeManifestsStepAsV1("redis-operator", step)
+			reconcile()
+			finishJob(batchv1.JobComplete)
+			reconcile()
+
+			Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+			reconcileDeleting()
+
+			Expect(jobsFor(platformv1alpha1.WorkflowActionDelete)).To(HaveLen(1))
+			Expect(promiseWorks()).To(ConsistOf(HaveField("Name", dependenciesWorkName)))
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+			Expect(promise.Status.Kratix.Steps).To(ContainElement(SatisfyAll(
+				HaveField("ID", "dependencies"),
+				HaveField("Phase", platformv1alpha1.StepPhasePending),
+				HaveField("Message", "waiting for "+stepID),
+			)))
+
+			finishJobFor(platformv1alpha1.WorkflowActionDelete, batchv1.JobComplete)
+			reconcileDeleting()
+
+			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(MatchError(ContainSubstring("not found")))
+			Expect(promiseWorks()).To(BeEmpty())
+		})
 	})
 
 	When("a Promise with a delete step is deleted", func() {
@@ -468,6 +506,40 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 			Expect(apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.DeleteWorkflowCompletedCondition)).To(
 				HaveField("Reason", resourceutil.DeleteWorkflowCompletedFailedReason))
+		})
+	})
+
+	When("a Promise with a delete step and a request is deleted", func() {
+		var request *unstructured.Unstructured
+
+		BeforeEach(func() {
+			step := setupStep()
+			step.Pipeline.Delete = &platformv1alpha1.PipelineSpec{
+				Containers: []platformv1alpha1.Container{{Name: "main", Image: deleteImage}},
+			}
+			writePromiseAsV1(step)
+			reconcile()
+			finishJob(batchv1.JobComplete)
+			reconcile()
+
+			request = createRequestOf("own", promise.GetName())
+			request.SetFinalizers([]string{"kratix.io/steps-cleanup"})
+			Expect(fakeK8sClient.Update(ctx, request)).To(Succeed())
+
+			Expect(fakeK8sClient.Delete(ctx, promise)).To(Succeed())
+			reconcileWhileItsRequestsAreDeleted()
+		})
+
+		It("waits for the request to go before running its delete step", func() {
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
+			Expect(request.GetDeletionTimestamp()).NotTo(BeNil())
+			Expect(jobsFor(platformv1alpha1.WorkflowActionDelete)).To(BeEmpty())
+
+			request.SetFinalizers(nil)
+			Expect(fakeK8sClient.Update(ctx, request)).To(Succeed())
+			reconcileDeleting()
+
+			Expect(jobsFor(platformv1alpha1.WorkflowActionDelete)).To(HaveLen(1))
 		})
 	})
 

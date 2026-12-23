@@ -1,0 +1,7 @@
+apiVersion: test.kratix.io/v1alpha1
+kind: DeleteOrder
+metadata:
+  name: delete-order-req
+  namespace: default
+spec:
+  size: small
