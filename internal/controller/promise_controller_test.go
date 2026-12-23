@@ -859,7 +859,7 @@ var _ = Describe("PromiseController", func() {
 						markPromiseWorkflowAsCompleted(fakeK8sClient, promise)
 						result, err = t.reconcileUntilCompletion(reconciler, promise)
 						Expect(err).NotTo(HaveOccurred())
-						Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+						Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 
 						Eventually(eventRecorder.Events).Should(Receive(ContainSubstring(
 							"Normal Available Promise is available",
@@ -1304,7 +1304,7 @@ var _ = Describe("PromiseController", func() {
 					})
 
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 				})
 
 				It("sets the finalizers on the Promise", func() {
@@ -2047,7 +2047,7 @@ var _ = Describe("PromiseController", func() {
 					Expect(fakeK8sClient.Get(ctx, types.NamespacedName{Name: promise.GetName()}, promise)).To(Succeed())
 
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 				})
 			})
 		})
@@ -2083,13 +2083,27 @@ var _ = Describe("PromiseController", func() {
 					reconciler.ReconcileAfterFailure = true
 				})
 
-				It("re-runs the promise.configure workflow and schedules the next reconciliation", func() {
+				It("re-runs the overdue promise.configure workflow and still requeues", func() {
 					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: promise.GetName(), Namespace: promise.GetNamespace()}})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(Equal(ctrl.Result{RequeueAfter: 15 * time.Second}))
 
 					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 					Expect(promise.Labels[resourceutil.ManualReconciliationLabel]).To(Equal("true"))
+				})
+
+				It("schedules the next reconciliation from the failure the workflow has just recorded", func() {
+					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+					promise.Labels[resourceutil.ManualReconciliationLabel] = "true"
+					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+					controller.SetReconcileConfigureWorkflow(func(w workflow.Opts) (bool, error) {
+						resourceutil.MarkConfigureWorkflowAsFailed(l, w.ParentObject(), "first-pipeline")
+						return true, nil
+					})
+
+					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: promiseName})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(requeueInAbout(10 * time.Hour))
 				})
 			})
 
@@ -2731,6 +2745,14 @@ var _ = Describe("PromiseController", func() {
 				Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
 				Expect(promise.Labels[resourceutil.ManualReconciliationLabel]).NotTo(Equal("true"))
 			})
+
+			It("requeues for the time left of the interval, not a full interval from now", func() {
+				Eventually(func(g Gomega) {
+					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: promiseName})
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(result).To(requeueInAbout(56 * time.Minute))
+				}).Should(Succeed())
+			})
 		})
 	})
 
@@ -2771,6 +2793,22 @@ var _ = Describe("PromiseController", func() {
 				BeforeEach(func() {
 					promise.Spec.Workflows.Promise.Configure = nil
 					Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+				})
+
+				It("keeps requeuing on the interval when a run from before the workflow was removed is overdue", func() {
+					Expect(fakeK8sClient.Get(ctx, promiseName, promise)).To(Succeed())
+					apimeta.SetStatusCondition(&promise.Status.Conditions, metav1.Condition{
+						Type:               resourceutil.ConfigureWorkflowCompletedCondition,
+						Status:             metav1.ConditionTrue,
+						Reason:             resourceutil.PipelinesExecutedSuccessfully,
+						LastTransitionTime: metav1.NewTime(time.Now().Add(-reconciler.ReconciliationInterval - time.Hour)),
+					})
+					Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
+
+					result, err := t.reconcileUntilCompletion(reconciler, promise, &opts{
+						funcs: []func(client.Object) error{autoMarkCRDAsEstablished}})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
 				})
 
 				When("manual reconciliation label is added", func() {
