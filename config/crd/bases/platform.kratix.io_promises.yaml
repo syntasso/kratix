@@ -108,8 +108,11 @@ spec:
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         manifests:
-                          description: Objects sent to Destinations without running
-                            a container
+                          description: |-
+                            Objects sent to Destinations without running a container. Values can hold CEL expressions, such as
+                            ${self.spec.size}, where self is the request, or the Promise under spec.promise. An expression that is
+                            the whole value keeps its type: use ${string(self.spec.size)} where text is needed. Write $${ for a
+                            literal ${. Avoid reading a status value that changes on every run, as the steps may never stop running.
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
@@ -541,8 +544,11 @@ spec:
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         manifests:
-                          description: Objects sent to Destinations without running
-                            a container
+                          description: |-
+                            Objects sent to Destinations without running a container. Values can hold CEL expressions, such as
+                            ${self.spec.size}, where self is the request, or the Promise under spec.promise. An expression that is
+                            the whole value keeps its type: use ${string(self.spec.size)} where text is needed. Write $${ for a
+                            literal ${. Avoid reading a status value that changes on every run, as the steps may never stop running.
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
