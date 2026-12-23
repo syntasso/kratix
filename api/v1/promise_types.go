@@ -116,9 +116,10 @@ type Step struct {
 	Pipeline *PipelineStep `json:"pipeline,omitempty"`
 
 	// Objects sent to Destinations without running a container. Values can hold CEL expressions, such as
-	// ${self.spec.size}, where self is the request, or the Promise under spec.promise. An expression that is
-	// the whole value keeps its type: use ${string(self.spec.size)} where text is needed. Write $${ for a
-	// literal ${. Avoid reading a status value that changes on every run, as the steps may never stop running.
+	// ${self.spec.size}, where self is the request, or the Promise under spec.promise. They can read spec,
+	// status, and the name, namespace, labels and annotations in metadata. An expression that is the whole
+	// value keeps its type: use ${string(self.spec.size)} where text is needed. Write $${ for a literal ${.
+	// Avoid reading a status value that changes on every run, as the steps may never stop running.
 	Manifests []runtime.RawExtension `json:"manifests,omitempty"`
 }
 
