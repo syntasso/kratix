@@ -668,6 +668,54 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(latestRequest().Object).NotTo(HaveKeyWithValue("status", HaveKeyWithValue("kratix", HaveKey("steps"))))
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(HaveField("Status", metav1.ConditionTrue))
 		})
+
+		When("a pipeline step that wrote a Work is removed from the Promise", func() {
+			createWork := func(name string, extraLabels map[string]string) {
+				GinkgoHelper()
+				workLabels := map[string]string{
+					platformv1alpha1.PromiseNameLabel:  promise.GetName(),
+					platformv1alpha1.ResourceNameLabel: resReq.GetName(),
+					platformv1alpha1.WorkTypeLabel:     platformv1alpha1.WorkTypeResource,
+				}
+				for key, value := range extraLabels {
+					workLabels[key] = value
+				}
+				Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: resReq.GetNamespace(),
+					Labels:    workLabels,
+				}})).To(Succeed())
+			}
+
+			BeforeEach(func() {
+				createWork("work-of-network", map[string]string{platformv1alpha1.PipelineNameLabel: "network"})
+				createWork("work-of-db", map[string]string{platformv1alpha1.PipelineNameLabel: "db"})
+				writeStepsAsV1(pipelineStep("network"))
+				reconcile()
+			})
+
+			It("keeps the removed step's Work while a step still runs", func() {
+				Expect(requestWorks()).To(ConsistOf(HaveField("Name", "work-of-network"), HaveField("Name", "work-of-db")))
+			})
+
+			It("removes the removed step's Work once every step has succeeded", func() {
+				finishJob(batchv1.JobComplete, "")
+				reconcile()
+
+				Expect(requestWorks()).To(ConsistOf(HaveField("Name", "work-of-network")))
+			})
+
+			It("keeps the dry-run summary Work once every step has succeeded", func() {
+				createWork("dry-run-summary", map[string]string{
+					platformv1alpha1.DryRunLabel:        "true",
+					platformv1alpha1.DryRunSummaryLabel: "true",
+				})
+				finishJob(batchv1.JobComplete, "")
+				reconcile()
+
+				Expect(requestWorks()).To(ConsistOf(HaveField("Name", "work-of-network"), HaveField("Name", "dry-run-summary")))
+			})
+		})
 	})
 
 	When("a request has the workflow finalizers and its Promise is re-applied as v1", func() {

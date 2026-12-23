@@ -189,6 +189,43 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(promise.Status.Kratix.Steps).To(BeEmpty())
 			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)).To(BeTrue())
 		})
+
+		When("a pipeline step that wrote a Work is no longer in the Promise", func() {
+			createWorkOfStep := func(stepID string) {
+				GinkgoHelper()
+				workLabels := resourceutil.GetWorkLabels(promise.GetName(), "", "", "", platformv1alpha1.WorkTypePromise)
+				workLabels[platformv1alpha1.PipelineNameLabel] = stepID
+				Expect(fakeK8sClient.Create(ctx, &platformv1alpha1.Work{ObjectMeta: metav1.ObjectMeta{
+					Name:      "work-of-" + stepID,
+					Namespace: platformv1alpha1.SystemNamespace,
+					Labels:    workLabels,
+				}})).To(Succeed())
+			}
+
+			promiseWorks := func() []platformv1alpha1.Work {
+				GinkgoHelper()
+				works := &platformv1alpha1.WorkList{}
+				Expect(fakeK8sClient.List(ctx, works, client.MatchingLabels{platformv1alpha1.PromiseNameLabel: promise.GetName()})).To(Succeed())
+				return works.Items
+			}
+
+			BeforeEach(func() {
+				createWorkOfStep(stepID)
+				createWorkOfStep("removed-step")
+				reconcile()
+			})
+
+			It("keeps the removed step's Work while a step still runs", func() {
+				Expect(promiseWorks()).To(ConsistOf(HaveField("Name", "work-of-"+stepID), HaveField("Name", "work-of-removed-step")))
+			})
+
+			It("removes the removed step's Work once every step has succeeded", func() {
+				finishJob(batchv1.JobComplete)
+				reconcile()
+
+				Expect(promiseWorks()).To(ConsistOf(HaveField("Name", "work-of-"+stepID)))
+			})
+		})
 	})
 
 	When("the Promise's destination selectors change after its step has run", func() {

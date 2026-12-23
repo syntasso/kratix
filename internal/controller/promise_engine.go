@@ -49,7 +49,10 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 	if err != nil || written {
 		return true, err
 	}
-	return !allStepsSucceeded(desiredState.Steps), nil
+	if !allStepsSucceeded(desiredState.Steps) {
+		return true, nil
+	}
+	return false, removeWorksOfRemovedPipelineSteps(o.ctx, r.Client, promiseSteps, works.Items)
 }
 
 func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Promise) ([]batchv1.Job, error) {
@@ -135,6 +138,31 @@ func removeWorksOfRemovedManifestsSteps(ctx context.Context, c client.Client, wo
 	for i := range works {
 		stepID, isManifestsStepWork := works[i].Labels[steps.StepLabel]
 		if !isManifestsStepWork || manifestsSteps[stepID] {
+			continue
+		}
+		if err := c.Delete(ctx, &works[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeWorksOfRemovedPipelineSteps(ctx context.Context, c client.Client, workflowSteps steps.WorkflowSteps, works []platformv1alpha1.Work) error {
+	pipelineSteps := map[string]bool{}
+	for _, step := range workflowSteps.StepsInTraversalOrder {
+		if step.Pipeline != nil {
+			pipelineSteps[step.ID] = true
+		}
+	}
+
+	for i := range works {
+		if _, isManifestsStepWork := works[i].Labels[steps.StepLabel]; isManifestsStepWork {
+			continue
+		}
+		if works[i].Labels[platformv1alpha1.DryRunSummaryLabel] == "true" {
+			continue
+		}
+		if pipelineSteps[works[i].Labels[platformv1alpha1.PipelineNameLabel]] {
 			continue
 		}
 		if err := c.Delete(ctx, &works[i]); client.IgnoreNotFound(err) != nil {
