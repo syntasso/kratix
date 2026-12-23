@@ -31,6 +31,7 @@ var _ = Describe("PromiseReleaseController", func() {
 	)
 
 	BeforeEach(func() {
+		promise = promiseFromFile(promisePath)
 		fakeFetcher = &v1alpha1fakes.FakePromiseFetcher{}
 		fakeFetcher.FromURLReturns(promiseFromFile(promisePath), nil)
 
@@ -200,7 +201,7 @@ var _ = Describe("PromiseReleaseController", func() {
 
 					It("installs the promise from the URL", func() {
 						expectedPromise := promiseFromFile(promisePath)
-						Expect(promise.Spec).To(Equal(expectedPromise.Spec))
+						Expect(fetchPromise(promiseReleaseNamespacedName).Spec).To(Equal(expectedPromise.Spec))
 					})
 
 					It("updates the PromiseRelease with the Promise version", func() {

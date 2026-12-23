@@ -5,6 +5,11 @@ on:
     branches: [ "main" ]
   merge_group:
 
+# A new push to a PR cancels the run for the previous one.
+concurrency:
+  group: test-kratix-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   performance-report:
     runs-on: ubuntu-24.04
