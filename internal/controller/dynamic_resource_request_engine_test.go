@@ -633,6 +633,62 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 	})
 
+	When("the Promise has no pipeline steps for its requests", func() {
+		requestSteps := func(resourceSteps ...platformv1.Step) {
+			GinkgoHelper()
+			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			Expect(convertPromiseFromV1(&platformv1.Promise{
+				ObjectMeta: promise.ObjectMeta,
+				Spec:       platformv1.PromiseSpec{API: promise.Spec.API, Resource: platformv1.StepsSpec{Steps: resourceSteps}},
+			}, promise)).To(Succeed())
+			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			reconcile()
+		}
+
+		manifestsStep := platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+			Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"redis-config"}}`),
+		}}}
+
+		setWorkReadyCondition := func(status metav1.ConditionStatus, message string) {
+			GinkgoHelper()
+			works := requestWorks()
+			Expect(works).To(HaveLen(1))
+			works[0].Status.Conditions = []metav1.Condition{{
+				Type: "Ready", Status: status, Reason: message, Message: message, LastTransitionTime: metav1.Now(),
+			}}
+			Expect(fakeK8sClient.Status().Update(ctx, &works[0])).To(Succeed())
+		}
+
+		It("becomes Ready once the manifests step's Work is ready", func() {
+			requestSteps(manifestsStep)
+			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionFalse))
+
+			setWorkReadyCondition(metav1.ConditionTrue, "Ready")
+			reconcile()
+
+			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionTrue))
+		})
+
+		It("is Stalled when the manifests step's Work fails", func() {
+			requestSteps(manifestsStep)
+
+			setWorkReadyCondition(metav1.ConditionFalse, "Failing")
+			reconcile()
+
+			Expect(condition(resourceutil.StalledCondition)).To(HaveField("Status", metav1.ConditionTrue))
+		})
+
+		It("becomes Ready when the Promise has no steps at all", func() {
+			requestSteps()
+
+			Expect(requestWorks()).To(BeEmpty())
+			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionTrue))
+		})
+	})
+
 	When("the Promise's steps need each other", func() {
 		pipelineStep := func(id string, needs ...string) platformv1.Step {
 			return platformv1.Step{ID: id, Needs: needs, Pipeline: &platformv1.PipelineStep{

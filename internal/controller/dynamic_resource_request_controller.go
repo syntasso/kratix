@@ -387,7 +387,8 @@ func (r *DynamicResourceRequestController) reconcileAfterConfigure(
 		return ctrl.Result{}, updateObservedGeneration(rr, opts, logger)
 	}
 
-	if !promise.HasPipeline(platformv1alpha1.WorkflowTypeResource, platformv1alpha1.WorkflowActionConfigure) {
+	// A v1 request always waits for its Works, as a manifests step writes one without a pipeline.
+	if !isWrittenAsV1(promise) && !promise.HasPipeline(platformv1alpha1.WorkflowTypeResource, platformv1alpha1.WorkflowActionConfigure) {
 		versionUpdated := r.updatePromiseVersionStatus(logger, rr, bindingVersion, promiseRevisionUsed)
 		if err := r.syncNoPipelineBindingUpgradeStatus(ctx, logger, promise.GetName(), rr); err != nil {
 			logging.Error(logger, err, "failed to update resource binding version status")
