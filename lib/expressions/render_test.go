@@ -70,6 +70,24 @@ var _ = Describe("Rendering a manifest", func() {
 		}))
 	})
 
+	DescribeTable("loops over a map in the order of its keys, every time", func(expression string, expected any) {
+		env := map[string]any{"d": "4", "b": "2", "a": "1", "e": "5", "c": "3"}
+		self["spec"].(map[string]any)["values"] = map[string]any{"env": env, "list": []any{env}}
+
+		for range 50 {
+			rendered, err := selfType.NewRenderer(self).Render(map[string]any{"value": "${" + expression + "}"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rendered).To(Equal(map[string]any{"value": expected}))
+		}
+	},
+		Entry("read from the object", "self.spec.values.env.map(k, k + self.spec.values.env[k]).join(',')", "a1,b2,c3,d4,e5"),
+		Entry("inside a list", "self.spec.values.list.map(m, m.map(k, k).join(''))", []any{"abcde"}),
+		Entry("written in the expression", "{'c': 1, 'a': 2, 'b': 3}.map(k, k)", []any{"a", "b", "c"}),
+		Entry("with whole numbers as keys", "{10: 'a', 9: 'b', 11: 'c'}.map(k, k)", []any{int64(9), int64(10), int64(11)}),
+		Entry("with two variables", "self.spec.values.env.transformList(k, v, k + v).join(',')", "a1,b2,c3,d4,e5"),
+		Entry("after filtering", "self.spec.values.env.filter(k, k != 'c').join('')", "abde"),
+	)
+
 	It("doesn't change the object it reads", func() {
 		_, err := selfType.NewRenderer(self).Render(map[string]any{"value": "${self.spec.ratio}"})
 

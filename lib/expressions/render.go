@@ -130,7 +130,7 @@ func (r *Renderer) evaluate(expression string, partOfText bool) (ref.Val, error)
 	if err != nil {
 		return nil, err
 	}
-	program, err := r.selfType.env.Program(compiled,
+	program, err := r.selfType.env.Program(compiled, cel.CustomDecoratorV2(sortMapLiterals),
 		cel.CostLimit(costLimitPerExpression), cel.CostTracking(&library.CostEstimator{}))
 	if err != nil {
 		return nil, inExpression(expression, err)
@@ -161,7 +161,7 @@ func (r *Renderer) failedPath(compiled *cel.Ast, evaluationErr error) []string {
 		return nil
 	}
 	// Tracking state in the first evaluation would stop CEL from counting its whole cost.
-	program, err := r.selfType.env.Program(compiled, cel.EvalOptions(cel.OptTrackState))
+	program, err := r.selfType.env.Program(compiled, cel.CustomDecoratorV2(sortMapLiterals), cel.EvalOptions(cel.OptTrackState))
 	if err != nil {
 		return nil
 	}

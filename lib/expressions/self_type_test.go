@@ -33,6 +33,7 @@ var _ = Describe("Checking the expressions in a manifest", func() {
 		Entry("an annotation", "${self.metadata.annotations['acme.org/team']}"),
 		Entry("a whole object", "${self.spec}"),
 		Entry("an undeclared field as part of text", "http://${self.status.host}"),
+		Entry("an object made by transformMap()", "${self.spec.values.transformMap(k, v, v)}"),
 		Entry("a literal", "$${NOT_CEL}"),
 	)
 
@@ -57,6 +58,9 @@ var _ = Describe("Checking the expressions in a manifest", func() {
 			`a: expression "self.status.?host": an optional needs a fallback; add .orValue(...)`),
 		Entry("an optional as part of text", map[string]any{"a": "x${self.status.?host}"},
 			`a: expression "self.status.?host": an optional needs a fallback; add .orValue(...)`),
+		Entry("a loop over the result of transformMap()", map[string]any{"a": "${self.metadata.labels.transformMap(k, v, v).map(k, k)}"},
+			`a: expression "self.metadata.labels.transformMap(k, v, v).map(k, k)": `+
+				"can't loop over the result of transformMap(), as it has no fixed order; loop over the original map"),
 		Entry("an unclosed expression", map[string]any{"a": "${self.spec.size"},
 			`a: "${self.spec.size" has no closing }; write $${ for a literal ${`),
 		Entry("an expression in a key", map[string]any{"data": map[string]any{"${self.metadata.name}": "x"}},

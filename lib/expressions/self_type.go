@@ -44,7 +44,11 @@ func NewSelfType(schema *apiextensionsv1.JSONSchemaProps, namespaced bool) (*Sel
 	if err != nil {
 		return nil, fmt.Errorf("preparing to read CEL expressions: %w", err)
 	}
-	return &SelfType{schema: schema, env: envSet.NewExpressionsEnv()}, nil
+	env := envSet.NewExpressionsEnv()
+	if env, err = env.Extend(cel.CustomTypeAdapter(sortedMapAdapter{env.CELTypeAdapter()})); err != nil {
+		return nil, fmt.Errorf("preparing to read CEL expressions: %w", err)
+	}
+	return &SelfType{schema: schema, env: env}, nil
 }
 
 // Check type-checks every expression in a manifest, without evaluating any.
@@ -73,6 +77,9 @@ func (t *SelfType) compile(expression string, partOfText bool) (*cel.Ast, error)
 	}
 	if ast.OutputType().TypeName() == optionalTypeName {
 		return nil, inExpression(expression, errors.New("an optional needs a fallback; add .orValue(...)"))
+	}
+	if err := checkLoopOrder(ast); err != nil {
+		return nil, inExpression(expression, err)
 	}
 	check := checkCanBeValue
 	if partOfText {
