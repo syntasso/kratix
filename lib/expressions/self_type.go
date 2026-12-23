@@ -136,6 +136,8 @@ func selfDeclaration(schema *apiextensionsv1.JSONSchemaProps, namespaced bool) *
 	}
 	if spec, ok := schema.Properties["spec"]; ok {
 		self["spec"] = declarationFor(&spec)
+	} else if keepsUnknownFields(schema) {
+		self["spec"] = apiservercel.DynType
 	}
 	return objectDeclaration(self).MaybeAssignTypeName(selfTypeName)
 }

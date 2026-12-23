@@ -67,6 +67,13 @@ var _ = Describe("Checking the expressions in a manifest", func() {
 			`data: key "${self.metadata.name}": expressions can only be used in values`),
 	)
 
+	It("accepts any spec field when the API keeps unknown fields and doesn't declare a spec", func() {
+		selfType, err := expressions.NewSelfType(&apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}, true)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(selfType.Check(map[string]any{"value": "${self.spec.size}"})).To(Succeed())
+	})
+
 	It("reports every problem, in the order of the keys", func() {
 		err := selfType.Check(map[string]any{"b": "${self.spec.two}", "a": "${self.spec.one}"})
 
