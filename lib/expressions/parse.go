@@ -69,7 +69,7 @@ func expressionLength(text string) int {
 			}
 			openBraces--
 		case '"', '\'':
-			length := celStringLength(text[i:], isRawString(text[:i]))
+			length := celStringLength(text[i:], isRawString(text[max(0, i-2):i]))
 			if length < 0 {
 				return -1
 			}

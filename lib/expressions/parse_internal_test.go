@@ -1,6 +1,9 @@
 package expressions
 
 import (
+	"strings"
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -34,6 +37,15 @@ var _ = Describe("Finding expressions in text", func() {
 		Entry("an unclosed expression in a long script, quoting only where it starts",
 			"#!/bin/sh\necho ${HOME\nexit 0", `"${HOME" has no closing }; write $${ for a literal ${`),
 	)
+
+	It("quickly refuses a large text with an unclosed expression", func() {
+		start := time.Now()
+
+		_, err := parse("${" + strings.Repeat("'a' ", 100_000))
+
+		Expect(err).To(MatchError(ContainSubstring("has no closing }")))
+		Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
+	})
 
 	It("gives back any value after escaping and unescaping it", func() {
 		value := map[string]any{"${key}": []any{"${var:=default}", "$${x}", "$$${y}", int64(5), true, nil}}
