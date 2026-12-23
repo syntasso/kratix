@@ -1,6 +1,8 @@
 package controller_test
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
@@ -10,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -174,6 +177,19 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 				HaveField("Status", metav1.ConditionTrue),
 				HaveField("ObservedGeneration", promise.GetGeneration()),
 			))
+			Expect(stepJobs()).To(HaveLen(1))
+		})
+
+		It("keeps requeuing on the interval, without a rerun, once the last run is overdue", func() {
+			finishJob(batchv1.JobComplete)
+			reconcile()
+			completed := apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)
+			completed.LastTransitionTime = metav1.NewTime(time.Now().Add(-reconciler.ReconciliationInterval - time.Hour))
+			Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
+
+			result, err := t.reconcileUntilCompletion(reconciler, promise)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
 			Expect(stepJobs()).To(HaveLen(1))
 		})
 

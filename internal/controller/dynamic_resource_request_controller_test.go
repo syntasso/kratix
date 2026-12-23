@@ -178,7 +178,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 				result, err = t.reconcileUntilCompletion(reconciler, resReq)
 
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+				Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 			})
 
 			By("setting the finalizers on the resource", func() {
@@ -841,7 +841,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 				result, err = reconciler.Reconcile(ctx, request)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+				Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 			})
 
 			By("updating the last successful workflow configure time", func() {
@@ -893,12 +893,23 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			})
 
 			It("schedules the next reconciliation so a failed run is retried on the interval", func() {
+				Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
+				removeCondition(resReq, resourceutil.ConfigureWorkflowCompletedCondition)
+				resourceutil.SetCondition(resReq, &metav1.Condition{
+					Type:               resourceutil.ConfigureWorkflowCompletedCondition,
+					Status:             metav1.ConditionFalse,
+					Reason:             resourceutil.ConfigureWorkflowCompletedFailedReason,
+					Message:            "the pipeline failed",
+					LastTransitionTime: metav1.NewTime(time.Now().Add(-time.Hour)),
+				})
+				Expect(fakeK8sClient.Status().Update(ctx, resReq)).To(Succeed())
+
 				// A failed configure workflow settles on the passive-requeue path; the
 				// controller must schedule the periodic reconcile itself.
 				Eventually(func(g Gomega) {
 					result, err := reconciler.Reconcile(ctx, request)
 					g.Expect(err).NotTo(HaveOccurred())
-					g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					g.Expect(result).To(requeueInAbout(9 * time.Hour))
 				}).Should(Succeed())
 			})
 		})
@@ -937,7 +948,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			setConfigureWorkflowStatus(rr, metav1.ConditionTrue)
 			result, err := t.reconcileUntilCompletion(reconciler, rr)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+			Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 			return client.ObjectKeyFromObject(rr)
 		}
 
@@ -974,7 +985,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			// Reconcile directly to observe the returned RequeueAfter.
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result).To(Equal(ctrl.Result{RequeueAfter: 3 * time.Minute}))
+			Expect(result).To(requeueInAbout(3 * time.Minute))
 		})
 
 		It("requeues after the interval its revision's annotation declares, though the live Promise agrees with neither", func() {
@@ -985,7 +996,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 			// past any RequeueAfter other than the global default.
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result).To(Equal(ctrl.Result{RequeueAfter: 5 * time.Minute}))
+			Expect(result).To(requeueInAbout(5 * time.Minute))
 		})
 
 		Describe("force-run gate", func() {
@@ -1036,6 +1047,16 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					Expect(fakeK8sClient.Get(ctx, nn, resReq)).To(Succeed())
 					Expect(resReq.GetLabels()[resourceutil.ManualReconciliationLabel]).NotTo(Equal("true"))
+				})
+
+				It("requeues for the time left of the interval, not a full interval from now", func() {
+					// The first reconcile records the last successful run and returns early.
+					_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+					Expect(err).NotTo(HaveOccurred())
+
+					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(requeueInAbout(56 * time.Minute))
 				})
 			})
 		})
@@ -1498,7 +1519,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval - time.Minute))
 					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 
 					lastSuccessfulConfigureWorkflowTime := resourceutil.GetKratixWorkflowsStatus(resReq, "lastSuccessfulConfigureWorkflowTime")
@@ -1513,7 +1534,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval - time.Hour))
 					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 				})
 
@@ -1564,7 +1585,7 @@ var _ = Describe("DynamicResourceRequestController", func() {
 
 					result, err := t.reconcileUntilCompletion(reconciler, resReq)
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
+					Expect(result).To(requeueInAbout(reconciler.ReconciliationInterval))
 					Expect(fakeK8sClient.Get(ctx, resReqNameNamespace, resReq)).To(Succeed())
 
 					actualAfter := resourceutil.GetKratixWorkflowsStatus(resReq, "lastSuccessfulConfigureWorkflowTime")

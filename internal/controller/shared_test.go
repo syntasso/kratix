@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -90,6 +91,11 @@ func deletePromise(namespacedName types.NamespacedName) {
 	Expect(fakeK8sClient.Update(context.TODO(), promise)).To(Succeed())
 
 	fakeK8sClient.Delete(context.TODO(), promise)
+}
+
+// requeueInAbout matches a result that requeues within ten seconds of d.
+func requeueInAbout(d time.Duration) OmegaMatcher {
+	return HaveField("RequeueAfter", BeNumerically("~", d, 10*time.Second))
 }
 
 type opts struct {
@@ -187,7 +193,8 @@ func (t *testReconciler) reconcileUntilCompletion(r kubebuilder.Reconciler, obj 
 		return ctrl.Result{}, err
 	}
 
-	if (int64(result.RequeueAfter) == 0 || result.RequeueAfter == controller.DefaultReconciliationInterval) && k8sObj.GetResourceVersion() == newK8sObj.GetResourceVersion() {
+	waitingForInterval := result.RequeueAfter > controller.DefaultReconciliationInterval/2
+	if (result.RequeueAfter == 0 || waitingForInterval) && k8sObj.GetResourceVersion() == newK8sObj.GetResourceVersion() {
 		return result, nil
 	}
 

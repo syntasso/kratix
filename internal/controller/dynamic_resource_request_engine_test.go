@@ -276,7 +276,9 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			request := latestRequest()
 			setConfigureWorkflowStatus(request, metav1.ConditionTrue, time.Now().Add(-reconciler.ReconciliationInterval-time.Hour))
 			Expect(fakeK8sClient.Status().Update(ctx, request)).To(Succeed())
-			reconcile()
+			result, err := t.reconcileUntilCompletion(reconciler, resReq)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{RequeueAfter: reconciler.ReconciliationInterval}))
 
 			Expect(latestRequest().GetLabels()).NotTo(HaveKey(resourceutil.ManualReconciliationLabel))
 			Expect(stepJobs()).To(HaveLen(1))

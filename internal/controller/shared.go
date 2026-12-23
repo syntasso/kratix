@@ -59,6 +59,19 @@ type opts struct {
 	logger logr.Logger
 }
 
+// untilNextRun returns how long until the configure workflow is due to run again.
+func untilNextRun(promise *v1alpha1.Promise, workflowType v1alpha1.Type, completedCond *metav1.Condition, interval time.Duration) time.Duration {
+	// These never re-run on the interval, so they would stay overdue forever.
+	if isWrittenAsV1(promise) || !promise.HasPipeline(workflowType, v1alpha1.WorkflowActionConfigure) {
+		return interval
+	}
+	untilDue := time.Until(completedCond.LastTransitionTime.Add(interval))
+	if untilDue <= 0 {
+		return defaultRequeue.RequeueAfter
+	}
+	return untilDue
+}
+
 func withPromiseAndResourceRequest(logger logr.Logger, promiseName, resourceNamespace, resourceName string) logr.Logger {
 	if promiseName != "" {
 		logger = logger.WithValues(promiseLogKey, promiseName)
