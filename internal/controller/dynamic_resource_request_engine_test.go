@@ -63,6 +63,22 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
 	}
 
+	writeRequestStepsAsV1 := func(resourceSteps ...platformv1.Step) {
+		GinkgoHelper()
+		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+		v1Promise := &platformv1.Promise{
+			ObjectMeta: promise.ObjectMeta,
+			Spec: platformv1.PromiseSpec{
+				API:                  promise.Spec.API,
+				DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}},
+				Resource:             platformv1.StepsSpec{Steps: resourceSteps},
+			},
+		}
+		Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+		Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
+		Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+	}
+
 	stepJobs := func() []batchv1.Job {
 		GinkgoHelper()
 		jobs := &batchv1.JobList{}
@@ -262,6 +278,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(SatisfyAll(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", resourceutil.ConfigureWorkflowCompletedFailedReason),
+				HaveField("Message", "A Configure Pipeline has failed: "+stepID+": BackoffLimitExceeded"),
 			))
 			Expect(condition(resourceutil.ReadyCondition)).To(HaveField("Status", metav1.ConditionFalse))
 			Expect(condition(resourceutil.StalledCondition)).To(HaveField("Status", metav1.ConditionTrue))
@@ -532,6 +549,77 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 		})
 	})
 
+	When("a request manifests step reads the request", func() {
+		changeRequestSize := func(size string) {
+			GinkgoHelper()
+			request := latestRequest()
+			if size == "" {
+				unstructured.RemoveNestedField(request.Object, "spec", "size")
+			} else {
+				Expect(unstructured.SetNestedField(request.Object, size, "spec", "size")).To(Succeed())
+			}
+			request.SetGeneration(request.GetGeneration() + 1)
+			Expect(fakeK8sClient.Update(ctx, request)).To(Succeed())
+		}
+
+		workContains := func(text string) bool {
+			GinkgoHelper()
+			works := requestWorks()
+			Expect(works).To(HaveLen(1))
+			return inCompressedContents(works[0].Spec.WorkloadGroups[0].Workloads[0].Content, []byte(text))
+		}
+
+		BeforeEach(func() {
+			writeRequestStepsAsV1(platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"redis-config"},"data":{"size":"${self.spec.size}"}}`),
+			}}})
+			reconciler = newResourceRequestReconciler(events.NewFakeRecorder(1024))
+			resReq = createResourceRequest()
+			createPromiseRevision(fakeK8sClient, promise, "v1.0.0")
+			changeRequestSize("large")
+			reconcile()
+			Expect(workContains("size: large")).To(BeTrue())
+		})
+
+		It("is Stalled for the new generation, and keeps the previous Work, when a changed request makes the step fail", func() {
+			changeRequestSize("")
+			reconcile()
+
+			Expect(condition(resourceutil.StalledCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("ObservedGeneration", resReq.GetGeneration()),
+				HaveField("Message", HavePrefix("A manifests step has failed: config: ")),
+			))
+			Expect(latestRequest().Object["status"]).To(HaveKeyWithValue("observedGeneration", BeNumerically("==", resReq.GetGeneration())))
+			Expect(workContains("size: large")).To(BeTrue())
+		})
+
+		It("says it is waiting, for the new generation, when a changed Promise reads a status field that isn't set", func() {
+			writeRequestStepsAsV1(platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"redis-config"},"data":{"host":"${self.status.host}"}}`),
+			}}})
+			changeRequestSize("small")
+			reconcile()
+
+			Expect(stepStatuses()).To(ConsistOf(HaveKeyWithValue("message", "waiting for self.status.host")))
+			Expect(latestRequest().Object["status"]).To(HaveKeyWithValue("observedGeneration", BeNumerically("==", resReq.GetGeneration())))
+			Expect(condition(resourceutil.ReconcilingCondition)).To(SatisfyAll(
+				HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "WorkflowRunning"),
+			))
+		})
+
+		It("recovers once the expression can be evaluated", func() {
+			changeRequestSize("")
+			reconcile()
+			changeRequestSize("small")
+			reconcile()
+
+			Expect(condition(resourceutil.StalledCondition)).To(HaveField("Status", metav1.ConditionFalse))
+			Expect(condition(resourceutil.ConfigureWorkflowCompletedCondition)).To(HaveField("Status", metav1.ConditionTrue))
+			Expect(workContains("size: small")).To(BeTrue())
+		})
+	})
+
 	When("the Promise has a request manifests step", func() {
 		const manifestsStepID = "config"
 
@@ -547,18 +635,7 @@ var _ = Describe("DynamicResourceRequestController with a Promise written as v1"
 					Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + configMapName + `"}}`),
 				}}})
 			}
-			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
-			v1Promise := &platformv1.Promise{
-				ObjectMeta: promise.ObjectMeta,
-				Spec: platformv1.PromiseSpec{
-					API:                  promise.Spec.API,
-					DestinationSelectors: []platformv1.DestinationSelector{{MatchLabels: map[string]string{"env": "dev"}}},
-					Resource:             platformv1.StepsSpec{Steps: resourceSteps},
-				},
-			}
-			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
-			Expect(fakeK8sClient.Update(ctx, promise)).To(Succeed())
-			Expect(fakeK8sClient.Get(ctx, client.ObjectKeyFromObject(promise), promise)).To(Succeed())
+			writeRequestStepsAsV1(resourceSteps...)
 		}
 
 		BeforeEach(func() {

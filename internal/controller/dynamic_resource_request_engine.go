@@ -99,15 +99,16 @@ func (r *DynamicResourceRequestController) reconcileV1(ctx context.Context, logg
 	return r.reconcileAfterConfigure(ctx, logger, opts, rr, promise, bindingVersion, promiseRevisionUsed)
 }
 
-// setStepsStatus writes the steps, the ConfigureWorkflowCompleted condition and, when a Job is
-// started, the observed generation onto rr, and reports whether anything changed.
+// setStepsStatus writes the steps, the ConfigureWorkflowCompleted condition and, until every step has
+// succeeded, the observed generation onto rr, and reports whether anything changed. Without that generation,
+// a step that waits or has failed would show as Kratix not having started on it.
 func setStepsStatus(logger logr.Logger, rr *unstructured.Unstructured, desiredState steps.DesiredState) (bool, error) {
 	changed, err := setStepEntries(rr, desiredState.Steps)
 	if err != nil {
 		return false, err
 	}
 
-	if startsJob(desiredState.Objects) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
+	if !allStepsSucceeded(desiredState.Steps) && resourceutil.GetObservedGeneration(rr) != rr.GetGeneration() {
 		resourceutil.SetStatus(rr, logger, "observedGeneration", rr.GetGeneration())
 		changed = true
 	}
@@ -164,7 +165,7 @@ func deleteWorkflowCompletedCondition(stepStatuses []platformv1alpha1.StepStatus
 		resourceutil.DeleteWorkflowCompletedFailedReason, "A Delete Pipeline has failed: ", stepStatuses)
 }
 
-func workflowCompletedCondition(conditionType, failedReason, failedMessage string, stepStatuses []platformv1alpha1.StepStatus) metav1.Condition {
+func workflowCompletedCondition(conditionType, failedReason, failedPipelineMessage string, stepStatuses []platformv1alpha1.StepStatus) metav1.Condition {
 	condition := metav1.Condition{
 		Type:    conditionType,
 		Status:  metav1.ConditionTrue,
@@ -174,7 +175,7 @@ func workflowCompletedCondition(conditionType, failedReason, failedMessage strin
 	if failed, ok := firstFailedStep(stepStatuses); ok {
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = failedReason
-		condition.Message = failedMessage + failed
+		condition.Message = failedStepMessage(failed, failedPipelineMessage)
 	} else if !allStepsSucceeded(stepStatuses) {
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = resourceutil.PipelinesInProgressReason
@@ -183,17 +184,24 @@ func workflowCompletedCondition(conditionType, failedReason, failedMessage strin
 	return condition
 }
 
-func firstFailedStep(stepStatuses []platformv1alpha1.StepStatus) (string, bool) {
+func firstFailedStep(stepStatuses []platformv1alpha1.StepStatus) (platformv1alpha1.StepStatus, bool) {
 	for _, step := range stepStatuses {
-		if step.Phase != platformv1alpha1.StepPhaseFailed {
-			continue
+		if step.Phase == platformv1alpha1.StepPhaseFailed {
+			return step, true
 		}
-		if step.Message == "" {
-			return step.ID, true
-		}
-		return fmt.Sprintf("%s: %s", step.ID, step.Message), true
 	}
-	return "", false
+	return platformv1alpha1.StepStatus{}, false
+}
+
+func failedStepMessage(step platformv1alpha1.StepStatus, failedPipelineMessage string) string {
+	message := failedPipelineMessage + step.ID
+	if step.Manifests != nil {
+		message = "A manifests step has failed: " + step.ID
+	}
+	if step.Message == "" {
+		return message
+	}
+	return fmt.Sprintf("%s: %s", message, step.Message)
 }
 
 func allStepsSucceeded(stepStatuses []platformv1alpha1.StepStatus) bool {

@@ -39,14 +39,16 @@ func inputHash(obj *unstructured.Unstructured, step platformv1.Step, action plat
 }
 
 // manifestsStepHash covers everything its Work is built from, so it changes whenever the Work does.
+// renderedManifests is nil when the step has no Work to write.
 func manifestsStepHash(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured,
-	hashesOfNeededSteps map[string]string,
+	renderedManifests []map[string]any, hashesOfNeededSteps map[string]string,
 ) (string, error) {
 	input := map[string]any{
 		"name":                 obj.GetName(),
 		"namespace":            obj.GetNamespace(),
 		"step":                 step,
 		"destinationSelectors": workflowSteps.Promise.Spec.DestinationSelectors,
+		"renderedManifests":    renderedManifests,
 	}
 	if len(hashesOfNeededSteps) > 0 {
 		input["hashesOfNeededSteps"] = hashesOfNeededSteps

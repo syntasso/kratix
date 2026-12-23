@@ -1,12 +1,10 @@
 package steps
 
 import (
-	"fmt"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/syntasso/kratix/api/v1"
@@ -18,16 +16,20 @@ import (
 
 func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,
 ) ([]client.Object, platformv1alpha1.StepStatus, error) {
-	hash, err := manifestsStepHash(b.workflowSteps, step, b.obj, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
+	manifests, state, err := b.renderManifests(step, statusesOfEarlierSteps)
+	if err != nil {
+		return nil, platformv1alpha1.StepStatus{}, err
+	}
+
+	hash, err := manifestsStepHash(b.workflowSteps, step, b.obj, manifests, findHashesOfNeededSteps(step, statusesOfEarlierSteps))
 	if err != nil {
 		return nil, platformv1alpha1.StepStatus{}, err
 	}
 	lastObservedStepStatus := findStepStatusWithHash(b.lastObservedStepStatuses, step.ID, hash)
 
-	state := checkWhetherManifestsStepCanStart(step, statusesOfEarlierSteps)
 	var objects []client.Object
 	if state.readyToStart {
-		work, err := buildManifestsWork(b.workflowSteps, step, b.obj)
+		work, err := buildManifestsWork(b.workflowSteps, step, b.obj, manifests)
 		if err != nil {
 			return nil, platformv1alpha1.StepStatus{}, err
 		}
@@ -43,26 +45,14 @@ func (b desiredStateBuilder) desiredForManifestsStep(step platformv1.Step, statu
 	}, nil
 }
 
-// A manifests step has succeeded as soon as its Work is written.
-func checkWhetherManifestsStepCanStart(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus) stepState {
-	neededStepsNotYetSucceeded := findNeededStepsNotYetSucceeded(step, statusesOfEarlierSteps)
-	if len(neededStepsNotYetSucceeded) > 0 {
-		return stepState{phase: platformv1alpha1.StepPhasePending, message: waitingForMessage(neededStepsNotYetSucceeded)}
+func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured,
+	manifests []map[string]any,
+) (*platformv1alpha1.Work, error) {
+	var objects platformv1alpha1.Dependencies
+	for _, manifest := range manifests {
+		objects = append(objects, platformv1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: manifest}})
 	}
-	return stepState{phase: platformv1alpha1.StepPhaseSucceeded, readyToStart: true}
-}
-
-func buildManifestsWork(workflowSteps WorkflowSteps, step platformv1.Step, obj *unstructured.Unstructured) (*platformv1alpha1.Work, error) {
-	var manifests platformv1alpha1.Dependencies
-	for _, manifest := range step.Manifests {
-		var object map[string]any
-		// utiljson keeps whole numbers as int64, as unstructured objects expect.
-		if err := utiljson.Unmarshal(manifest.Raw, &object); err != nil {
-			return nil, fmt.Errorf("step %q: reading manifest: %w", step.ID, err)
-		}
-		manifests = append(manifests, platformv1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: object}})
-	}
-	content, err := manifests.Marshal()
+	content, err := objects.Marshal()
 	if err != nil {
 		return nil, err
 	}

@@ -130,6 +130,161 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 		})
 	})
 
+	Describe("on a request, with expressions", func() {
+		configMapStep := func(data string) platformv1.Step {
+			return platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${self.metadata.name}-config"},"data":` + data + `}`),
+			}}}
+		}
+		generateFor := func(rr *unstructured.Unstructured, workflowSteps ...platformv1.Step) steps.DesiredState {
+			GinkgoHelper()
+			return generateDesiredState(storedPromise(workflowSteps...), platformv1alpha1.WorkflowTypeResource, rr)
+		}
+
+		It("fills the manifests from the request", func() {
+			rr := request("my-db", map[string]any{"colour": "blue"})
+
+			content := contentOf(workOf(generateFor(rr, configMapStep(`{"colour":"${self.spec.colour}","home":"$${HOME}"}`))))
+
+			Expect(content).To(SatisfyAll(
+				ContainSubstring("name: my-db-config"), ContainSubstring("colour: blue"), ContainSubstring("home: ${HOME}"),
+			))
+		})
+
+		It("waits for a status field that isn't set, then fills it", func() {
+			rr := request("my-db", nil)
+			step := configMapStep(`{"host":"${self.status.host}"}`)
+
+			waiting := generateFor(rr, step)
+
+			Expect(waiting.Objects).To(BeEmpty())
+			Expect(waiting.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("Phase", platformv1alpha1.StepPhasePending), HaveField("Message", "waiting for self.status.host"),
+			)))
+
+			rr.Object["status"] = map[string]any{"host": "db.local"}
+			Expect(contentOf(workOf(generateFor(rr, step)))).To(ContainSubstring("host: db.local"))
+		})
+
+		It("waits for the steps it needs before it reads anything", func() {
+			step := configMapStep(`{"colour":"${self.spec.colour}"}`)
+			step.Needs = []string{"db"}
+
+			desiredState := generateFor(request("my-db", nil), pipelineStepNamed("db"), step)
+
+			Expect(desiredState.Steps).To(ContainElement(SatisfyAll(
+				HaveField("ID", "config"), HaveField("Phase", platformv1alpha1.StepPhasePending), HaveField("Message", "waiting for db"),
+			)))
+		})
+
+		It("fails when an expression can't be evaluated, and carries on with steps that don't need it", func() {
+			desiredState := generateFor(request("my-db", nil), configMapStep(`{"colour":"${self.spec.colour}"}`), pipelineStepNamed("db"))
+
+			Expect(desiredState.Steps).To(ConsistOf(
+				SatisfyAll(
+					HaveField("ID", "config"),
+					HaveField("Phase", platformv1alpha1.StepPhaseFailed),
+					HaveField("Message", `manifests[0]: data.colour: expression "self.spec.colour": no such key: colour`),
+				),
+				SatisfyAll(HaveField("ID", "db"), HaveField("Phase", platformv1alpha1.StepPhaseRunning)),
+			))
+			Expect(desiredState.Objects).To(ContainElement(HaveField("Labels", HaveKeyWithValue(steps.StepLabel, "db"))))
+			Expect(desiredState.Objects).NotTo(ContainElement(BeAssignableToTypeOf(&platformv1alpha1.Work{})))
+		})
+
+		It("fails rather than waits when a later manifest has failed", func() {
+			step := configMapStep(`{"host":"${self.status.host}"}`)
+			step.Manifests = append(step.Manifests, configMapStep(`{"colour":"${self.spec.colour}"}`).Manifests...)
+
+			Expect(generateFor(request("my-db", nil), step).Steps).To(ConsistOf(SatisfyAll(
+				HaveField("Phase", platformv1alpha1.StepPhaseFailed), HaveField("Message", HavePrefix("manifests[1]: ")),
+			)))
+		})
+
+		DescribeTable("fails when a value makes an object no one can apply", func(manifest, message string) {
+			step := platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{Raw: []byte(manifest)}}}
+
+			desiredState := generateFor(request("my-db", map[string]any{"colour": "", "size": int64(3)}), step)
+
+			Expect(desiredState.Objects).To(BeEmpty())
+			Expect(desiredState.Steps).To(ConsistOf(SatisfyAll(
+				HaveField("Phase", platformv1alpha1.StepPhaseFailed), HaveField("Message", "manifests[0]: "+message),
+			)))
+		},
+			Entry("an empty name", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${self.spec.colour}"}}`,
+				"metadata.name must be text and not empty"),
+			Entry("a name that is a number", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${self.spec.size}"}}`,
+				"metadata.name must be text and not empty"),
+			Entry("no kind", `{"apiVersion":"v1","kind":"${null}","metadata":{"name":"a"}}`, "kind must be text and not empty"),
+			Entry("an empty API version", `{"apiVersion":"${self.spec.colour}","kind":"ConfigMap","metadata":{"name":"a"}}`,
+				"apiVersion must be text and not empty"),
+		)
+
+		It("accepts a List, which has no name", func() {
+			step := platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{Raw: []byte(`{"apiVersion":"v1","kind":"List","items":[]}`)}}}
+
+			Expect(contentOf(workOf(generateFor(request("my-db", nil), step)))).To(ContainSubstring("kind: List"))
+		})
+
+		It("gives the same hash every time for an expression that loops over a map", func() {
+			rr := request("my-db", nil)
+			rr.SetLabels(map[string]string{"a": "1", "b": "2", "c": "3", "d": "4", "e": "5"})
+			step := configMapStep(`{"labels":"${self.metadata.labels.map(k, k).join(',')}"}`)
+
+			first := generateFor(rr, step).Steps[0].Hash
+			for range 50 {
+				Expect(generateFor(rr, step).Steps[0].Hash).To(Equal(first))
+			}
+		})
+
+		It("shortens a long failure message", func() {
+			step := configMapStep(`{"colour":"${self.spec.colour + '` + strings.Repeat("é", 2000) + `'}"}`)
+
+			message := generateFor(request("my-db", nil), step).Steps[0].Message
+
+			Expect(len(message)).To(BeNumerically("<=", 1024))
+			Expect(message).To(SatisfyAll(HavePrefix("manifests[0]: data.colour: "), HaveSuffix("é...")))
+		})
+
+		It("changes the hash of the step, and of those that need it, when a value it reads changes", func() {
+			db := pipelineStepNamed("db", "config")
+			step := configMapStep(`{"host":"${self.status.host}"}`)
+			hashesFor := func(host string) []string {
+				rr := request("my-db", nil)
+				rr.Object["status"] = map[string]any{"host": host}
+				desiredState := generateFor(rr, step, db)
+				return []string{desiredState.Steps[0].Hash, desiredState.Steps[1].Hash}
+			}
+
+			first, second := hashesFor("a"), hashesFor("b")
+
+			Expect(second[0]).NotTo(Equal(first[0]))
+			Expect(second[1]).NotTo(Equal(first[1]))
+		})
+
+		It("keeps the hash when a field it doesn't read changes", func() {
+			step := configMapStep(`{"colour":"${self.spec.colour}"}`)
+			hashFor := func(size int64) string {
+				return generateFor(request("my-db", map[string]any{"colour": "blue", "size": size}), step).Steps[0].Hash
+			}
+
+			Expect(hashFor(2)).To(Equal(hashFor(1)))
+		})
+
+		It("can still be deleted when an expression can't be evaluated", func() {
+			promise := storedPromise(configMapStep(`{"colour":"${self.spec.colour}"}`))
+			work := workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", map[string]any{"colour": "blue"})))
+			resourceSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypeResource)
+			Expect(err).NotTo(HaveOccurred())
+
+			desiredState, err := steps.GenerateDesiredState(resourceSteps, request("my-db", nil),
+				steps.Observed{Works: []platformv1alpha1.Work{*work}}, platformv1alpha1.WorkflowActionDelete, time.Now())
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(desiredState.WorksToRemove).To(ConsistOf(HaveField("Name", work.Name)))
+		})
+	})
+
 	Describe("when names could clash", func() {
 		It("keeps a Work each for requests with the same name to two Promises", func() {
 			works := worksAfterApplying(
@@ -226,6 +381,17 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 				MatchLabels: map[string]string{"env": "dev"}, Source: "promise",
 			}))
 			Expect(contentOf(work)).To(ContainSubstring("name: databases"))
+		})
+
+		It("only reads $${ as a literal ${", func() {
+			step := platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"scripts"},"data":{"a":"$${HOME}","b":"${HOME}"}}`),
+			}}}
+			promise := storedPromiseWithPromiseSteps(step)
+
+			content := contentOf(workOf(generateDesiredState(promise, platformv1alpha1.WorkflowTypePromise, promiseObject(promise))))
+
+			Expect(content).To(SatisfyAll(ContainSubstring("a: ${HOME}"), ContainSubstring("b: ${HOME}")))
 		})
 	})
 })
