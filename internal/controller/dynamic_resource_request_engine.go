@@ -248,7 +248,8 @@ func (r *DynamicResourceRequestController) deleteV1(o opts, promise *platformv1a
 		return ctrl.Result{}, nil
 	}
 
-	// Every step has gone, so any Work left belongs to a step that is no longer in the Promise.
+	// Works of a step removed from the Promise are only cleaned up by configure, so a request
+	// deleted before configure runs again can still have them.
 	if len(works) > 0 {
 		if err := r.removeWorks(o, works); err != nil {
 			return ctrl.Result{}, err

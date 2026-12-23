@@ -38,6 +38,23 @@ func deleteOrderJobTime(jobName, field string) time.Time {
 	return parsed
 }
 
+func deleteOrderWorkNamesOfStep(stepID string) string {
+	GinkgoHelper()
+	return strings.TrimSpace(platform.Kubectl("get", "works", "--namespace=default",
+		"--selector=kratix.io/promise-name="+deleteOrderPromiseName+
+			",kratix.io/resource-name="+deleteOrderRequestName+
+			",kratix.io/pipeline-name="+stepID,
+		"--ignore-not-found", "-o=jsonpath={.items[*].metadata.name}"))
+}
+
+func deleteOrderRequestWorkNames() string {
+	GinkgoHelper()
+	return strings.TrimSpace(platform.Kubectl("get", "works", "--namespace=default",
+		"--selector=kratix.io/promise-name="+deleteOrderPromiseName+
+			",kratix.io/resource-name="+deleteOrderRequestName,
+		"--ignore-not-found", "-o=jsonpath={.items[*].metadata.name}"))
+}
+
 func deleteOrderRequestExists() bool {
 	GinkgoHelper()
 	output := platform.Kubectl("get", deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default",
@@ -65,7 +82,7 @@ func deleteOrderRequest(g Gomega) deleteOrderRequestStatus {
 	return request
 }
 
-var _ = Describe("A request for a v1 Promise whose steps need each other", Serial, Ordered, func() {
+var _ = Describe("A request for a v1 Promise whose pipeline and manifests steps need each other", Serial, Ordered, func() {
 	BeforeAll(func() {
 		SetDefaultEventuallyTimeout(3 * time.Minute)
 		SetDefaultEventuallyPollingInterval(2 * time.Second)
@@ -78,8 +95,7 @@ var _ = Describe("A request for a v1 Promise whose steps need each other", Seria
 			setPromiseV1Served(false)
 		})
 
-		// The API server can take a moment to serve v1 after the CRD changes.
-		platform.EventuallyKubectl("apply", "-f", filepath.Join(deleteOrderAssetsPath, "promise.yaml"))
+		applyV1Promise(filepath.Join(deleteOrderAssetsPath, "promise.yaml"))
 		Eventually(func() string {
 			return platform.Kubectl("get", "promises.v1alpha1.platform.kratix.io", deleteOrderPromiseName,
 				"-o=jsonpath={.status.status}")
@@ -92,24 +108,40 @@ var _ = Describe("A request for a v1 Promise whose steps need each other", Seria
 		}).Should(Succeed())
 	})
 
-	It("deletes db before the network it needs, then removes the request", func() {
+	It("deletes each step once every step that needs it has gone, then removes the request", func() {
+		By("having a Work for every step")
+		for _, stepID := range []string{"network", "network-config", "db", "db-config"} {
+			Eventually(func() string { return deleteOrderWorkNamesOfStep(stepID) }).ShouldNot(BeEmpty())
+		}
+
 		platform.Kubectl("delete", deleteOrderRequestKind, deleteOrderRequestName, "--namespace=default", "--wait=false")
 
+		By("removing db-config's Work before db's delete pipeline starts")
 		Eventually(func() string { return deleteOrderDeleteJobNameOfStep("db") }).ShouldNot(BeEmpty())
+		Expect(deleteOrderWorkNamesOfStep("db-config")).To(BeEmpty())
+
+		By("keeping db's Work and the steps db needs while db's delete pipeline runs")
+		Expect(deleteOrderWorkNamesOfStep("db")).NotTo(BeEmpty())
+		Expect(deleteOrderWorkNamesOfStep("network-config")).NotTo(BeEmpty())
 		Expect(deleteOrderDeleteJobNameOfStep("network")).To(BeEmpty())
 		Eventually(func(g Gomega) {
 			g.Expect(deleteOrderRequest(g).Status.Kratix.Steps).To(ContainElement(SatisfyAll(
-				HaveField("ID", "network"),
+				HaveField("ID", "network-config"),
 				HaveField("Phase", "Pending"),
 				HaveField("Message", "waiting for db"),
 			)))
 		}).Should(Succeed())
 
+		By("starting network's delete pipeline only after db's has finished and the Works of db and network-config are gone")
 		Eventually(func() string { return deleteOrderDeleteJobNameOfStep("network") }).ShouldNot(BeEmpty())
+		Expect(deleteOrderWorkNamesOfStep("db")).To(BeEmpty())
+		Expect(deleteOrderWorkNamesOfStep("network-config")).To(BeEmpty())
 		dbFinishedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("db"), ".status.completionTime")
 		networkCreatedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("network"), ".metadata.creationTimestamp")
 		Expect(networkCreatedAt).NotTo(BeTemporally("<", dbFinishedAt))
 
+		By("removing every Work and then the request")
 		Eventually(deleteOrderRequestExists).Should(BeFalse())
+		Expect(deleteOrderRequestWorkNames()).To(BeEmpty())
 	})
 })
