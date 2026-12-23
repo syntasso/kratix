@@ -3639,24 +3639,17 @@ func createAndUpdateWork(work *v1alpha1.Work, status metav1.ConditionStatus, mes
 	Expect(fakeK8sClient.Status().Update(ctx, work)).To(Succeed())
 }
 
-// aggregate events from the event recorder channel
-// increase event limits if we are sending more than 50
+// aggregateEvents drains the events recorded so far, one per line.
 func aggregateEvents(events <-chan string) string {
 	allEvents := []string{}
-	deadline := time.After(1 * time.Second)
-
-	for len(allEvents) < 50 {
+	for {
 		select {
 		case e := <-events:
 			allEvents = append(allEvents, e)
-		case <-deadline:
-			return strings.Join(allEvents, "\n")
 		default:
-			time.Sleep(50 * time.Millisecond)
+			return strings.Join(allEvents, "\n")
 		}
 	}
-
-	return strings.Join(allEvents, "\n")
 }
 
 func setUpPromiseReconciler() {
