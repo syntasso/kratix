@@ -111,5 +111,8 @@ func databaseSchema() *apiextensionsv1.JSONSchemaProps {
 			"anything": {Type: "object", AdditionalProperties: &apiextensionsv1.JSONSchemaPropsOrBool{Allows: true}},
 			"values":   {Type: "object", XPreserveUnknownFields: ptr.To(true)},
 		}},
+		"status": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
+			"load": {Type: "number"},
+		}},
 	}}
 }
