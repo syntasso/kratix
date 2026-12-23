@@ -166,6 +166,17 @@ var _ = Describe("GenerateDesiredState to configure, for a manifests step", func
 			Expect(contentOf(workOf(generateFor(rr, step)))).To(ContainSubstring("host: db.local"))
 		})
 
+		It("checks expressions against the API the steps were written with, for a request pinned to an older revision", func() {
+			promise := storedPromise(configMapStep(`{"colour":"${has(self.spec.colour) ? self.spec.colour : 'red'}"}`))
+			// The controller replaces the spec with the pinned revision's, whose API has no colour yet.
+			promise.Spec.API = &runtime.RawExtension{Raw: []byte(strings.Replace(promiseCRD, `"colour":{"type":"string"},`, "", 1))}
+			Expect(string(promise.Spec.API.Raw)).NotTo(ContainSubstring("colour"))
+
+			desiredState := generateDesiredState(promise, platformv1alpha1.WorkflowTypeResource, request("my-db", map[string]any{"size": int64(1)}))
+
+			Expect(contentOf(workOf(desiredState))).To(ContainSubstring("colour: red"))
+		})
+
 		It("waits for the steps it needs before it reads anything", func() {
 			step := configMapStep(`{"colour":"${self.spec.colour}"}`)
 			step.Needs = []string{"db"}

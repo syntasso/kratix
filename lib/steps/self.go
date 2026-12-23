@@ -158,9 +158,15 @@ var promiseSelfType = sync.OnceValues(func() (*expressions.SelfType, error) {
 	return nil, errors.New("the Promise CRD has no v1 version")
 })
 
-// buildRequestSelfType reads the storage version's schema, as that is the version Kratix reads requests in.
+// buildRequestSelfType reads the storage version's schema, as that is the version Kratix reads requests in. It
+// takes the API from the v1 spec, like the steps, as promise.Spec can be from the older revision a request uses.
 func buildRequestSelfType(promise *platformv1alpha1.Promise) (*expressions.SelfType, error) {
-	gvk, crd, err := promise.GetAPI()
+	v1Spec, err := conversion.V1SpecFromAnnotation(promise)
+	if err != nil {
+		return nil, err
+	}
+	writtenPromise := platformv1alpha1.Promise{Spec: platformv1alpha1.PromiseSpec{API: v1Spec.API}}
+	gvk, crd, err := writtenPromise.GetAPI()
 	if err != nil {
 		return nil, err
 	}
