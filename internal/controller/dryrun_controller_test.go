@@ -542,6 +542,35 @@ metadata:
 					requestName = objectutil.GenerateDeterministicObjectName("kratix-dry-run-" + dryRun.Name)
 				})
 
+				DescribeTable("diffs against only the live request's own Works",
+					func(platformNamespace, liveNamespace, liveLabel, otherNamespace, otherLabel string) {
+						v1alpha1.DefaultResourcePipelineNamespace = platformNamespace
+						DeferCleanup(func() { v1alpha1.DefaultResourcePipelineNamespace = "" })
+
+						gvk, _, err := promise.GetAPI()
+						Expect(err).NotTo(HaveOccurred())
+						liveRequest := &unstructured.Unstructured{}
+						liveRequest.SetGroupVersionKind(*gvk)
+						liveRequest.SetName("existing-request")
+						liveRequest.SetNamespace(dryRun.Namespace)
+						Expect(fakeK8sClient.Create(ctx, liveRequest)).To(Succeed())
+						createResourceBinding(fakeK8sClient, promise, liveRequest, "v2.0.0")
+
+						reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
+						writeWork("dry-run", dryRun.Namespace, requestName, "", true, map[string]string{"app.yaml": "size: large\n"})
+						writeWork("live", liveNamespace, "existing-request", liveLabel, false, map[string]string{"app.yaml": "size: large\n"})
+						// Listed last, so it would replace the live Work if the lookup matched it.
+						writeWork("z-other-live", otherNamespace, "existing-request", otherLabel, false, map[string]string{"app.yaml": "size: small\n"})
+
+						reconcileOnce(dryRun)
+
+						Expect(summary()).To(ContainSubstring("No changes."))
+					},
+					Entry("when no pipeline namespace is configured", "", "default", "", "team-b", ""),
+					Entry("when only the platform-wide pipeline namespace is set",
+						"kratix-workflows", "kratix-workflows", "default", "kratix-workflows", "team-b"),
+				)
+
 				It("shows every dry-run file as added when the live request doesn't exist", func() {
 					reconcileUntilRequestExists(dryRun, requestName, dryRun.Namespace)
 					writeWork("dry-run", dryRun.Namespace, requestName, "", true, map[string]string{"app.yaml": "size: large\n"})
