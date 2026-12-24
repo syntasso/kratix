@@ -1,0 +1,18 @@
+apiVersion: platform.kratix.io/v1
+kind: Promise
+metadata:
+  name: v1-promise-expressions
+spec:
+  promise:
+    steps:
+      - id: config
+        manifests:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: ${self.metadata.name}-config
+              namespace: default
+            data:
+              status: ${self.status.?status.orValue('none')}
+              # Changes on every reconcile if the step reads the status Kratix is part way through working out.
+              availableSince: ${self.status.?conditions.orValue([]).filter(c, c.type == 'Available').map(c, c.lastTransitionTime).join('')}
