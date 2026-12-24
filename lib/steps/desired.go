@@ -7,6 +7,7 @@ import (
 
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/expressions"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,7 +34,9 @@ type DesiredState struct {
 // its arguments. A step runs again only when obj's spec or generation, or the step, changes; it waits until
 // older Jobs of the step have finished, and leaves them in place. A step that finished for the current input
 // is not run again, even if its Job is gone. A manifests step is its Work, which the caller writes in place,
-// and has succeeded once that is written. A step waits as Pending until every step it needs has succeeded,
+// and has succeeded once that is written. On a request, its values are filled from obj: it waits as Pending
+// for a status field that isn't set yet, and fails when a value can't be filled for another reason, but it
+// tries again each time. A step waits as Pending until every step it needs has succeeded,
 // and its hash includes theirs, so it runs again after them. On delete, see desiredStateForDelete.
 func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstructured, observed Observed,
 	action platformv1alpha1.Action, now time.Time,
@@ -49,6 +52,13 @@ func GenerateDesiredState(workflowSteps WorkflowSteps, obj *unstructured.Unstruc
 
 	if action == platformv1alpha1.WorkflowActionDelete {
 		return builder.desiredStateForDelete()
+	}
+
+	if workflowSteps.WorkflowType == platformv1alpha1.WorkflowTypeResource &&
+		slices.ContainsFunc(workflowSteps.StepsInTraversalOrder, func(step platformv1.Step) bool { return step.IsManifests() }) {
+		if builder.requestSelfType, err = buildRequestSelfType(workflowSteps.Promise); err != nil {
+			return DesiredState{}, err
+		}
 	}
 
 	var desiredState DesiredState
@@ -74,6 +84,8 @@ type desiredStateBuilder struct {
 	now                      time.Time
 	action                   platformv1alpha1.Action
 	lastObservedStepStatuses []platformv1alpha1.StepStatus
+	// requestSelfType is nil when obj is the Promise.
+	requestSelfType *expressions.SelfType
 }
 
 func (b desiredStateBuilder) desiredForStep(step platformv1.Step, statusesOfEarlierSteps []platformv1alpha1.StepStatus,

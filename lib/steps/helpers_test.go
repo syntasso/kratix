@@ -18,7 +18,8 @@ import (
 const promiseCRD = `{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition",` +
 	`"metadata":{"name":"databases.acme.org"},` +
 	`"spec":{"group":"acme.org","scope":"Namespaced","names":{"kind":"Database","plural":"databases","singular":"database"},` +
-	`"versions":[{"name":"v1","served":true,"storage":true,"schema":{"openAPIV3Schema":{"type":"object"}}}]}}`
+	`"versions":[{"name":"v1","served":true,"storage":true,"schema":{"openAPIV3Schema":{"type":"object",` +
+	`"properties":{"spec":{"type":"object","properties":{"colour":{"type":"string"},"size":{"type":"integer"}}}}}}}]}}`
 
 func dbStep(image string) platformv1.Step {
 	return platformv1.Step{
