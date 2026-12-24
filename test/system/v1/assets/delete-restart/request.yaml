@@ -1,0 +1,7 @@
+apiVersion: test.kratix.io/v1alpha1
+kind: DeleteRestart
+metadata:
+  name: delete-restart-req
+  namespace: default
+spec:
+  size: small
