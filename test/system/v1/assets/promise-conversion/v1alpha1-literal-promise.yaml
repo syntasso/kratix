@@ -1,0 +1,13 @@
+apiVersion: platform.kratix.io/v1alpha1
+kind: Promise
+metadata:
+  name: conversion-literal
+spec:
+  dependencies:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: conversion-literal-scripts
+        namespace: default
+      data:
+        script: echo ${colour:=blue}
