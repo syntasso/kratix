@@ -722,6 +722,28 @@ files:
 				Expect(removals()[0].remove).To(BeEmpty())
 			})
 
+			It("refuses to write when the pipeline name is not a single directory name", func() {
+				workPlacement.Labels[v1alpha1.PipelineNameLabel] = "../../other-destination"
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).To(MatchError(controller.ErrUnsafeWorkloadPath))
+				Expect(recorder.delivered).To(BeEmpty())
+			})
+
+			It("does not remove a directory when the pipeline name is not a single directory name", func() {
+				workPlacement.Labels[v1alpha1.PipelineNameLabel] = "../../other-destination"
+				workPlacement.SetFinalizers([]string{"finalizers.workplacement.kratix.io/repo-cleanup"})
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+				Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(removals()).To(HaveLen(1))
+				Expect(removals()[0].target.Dir).To(BeEmpty())
+				Expect(removals()[0].remove).To(BeEmpty())
+			})
+
 			When("the work placement is for a promise", func() {
 				It("uses the promise directory structure", func() {
 					workPlacement.Spec.ResourceName = ""

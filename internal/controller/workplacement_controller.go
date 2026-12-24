@@ -1187,7 +1187,7 @@ func validateWorkloadPaths(workPlacement v1alpha1.WorkPlacement) error {
 }
 
 func hasUnsafeDirectoryName(workPlacement v1alpha1.WorkPlacement) bool {
-	names := []string{workPlacement.Spec.PromiseName, workPlacement.Spec.ResourceName, workPlacement.Spec.ID}
+	names := []string{workPlacement.Spec.PromiseName, workPlacement.Spec.ResourceName, workPlacement.PipelineName(), workPlacement.Spec.ID}
 	return slices.ContainsFunc(names, func(name string) bool {
 		return name == "." || name == ".." || strings.Contains(name, "/")
 	})
