@@ -5,12 +5,13 @@ Each point is the median of three 100-request rollouts. Change compares total ti
 ```mermaid
 xychart-beta
     title "Time to update all Works (seconds)"
-    x-axis [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    line [19.28, 21.66, 20.57, 18.36, 22.81, 18.95, 16.19, 24.42, 19.95, 18.00, 20.08, 17.33]
+    x-axis [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    line [19.28, 21.66, 20.57, 18.36, 22.81, 18.95, 16.19, 24.42, 19.95, 18.00, 20.08, 17.33, 19.30]
 ```
 
 Run | Commit | UTC | p50 (s) | p95 (s) | Total (s) | Works/s | Change
 ---|---|---|---:|---:|---:|---:|---:
+[14](https://github.com/syntasso/kratix/actions/runs/51636459130) | [8b71edba](https://github.com/syntasso/kratix/commit/8b71edba4a5647d4bfb87458b92eecab22666c31) | 2026-12-24T17:40 | 7.80 | 17.70 | 19.30 | 5.18 | -1.6%
 [13](https://github.com/syntasso/kratix/actions/runs/51608933042) | [f6abaa6f](https://github.com/syntasso/kratix/commit/f6abaa6fe42ebb7c699408b986a9dcc8b728eb02) | 2026-12-24T14:53 | 6.83 | 15.73 | 17.33 | 5.77 | -13.2%
 [12](https://github.com/syntasso/kratix/actions/runs/51571915535) | [d2ca9b2c](https://github.com/syntasso/kratix/commit/d2ca9b2c487a061e64c3cc111094015a5667bec1) | 2026-12-24T11:06 | 8.45 | 18.42 | 20.08 | 4.98 | +2.4%
 [11](https://github.com/syntasso/kratix/actions/runs/51448519074) | [5001e43d](https://github.com/syntasso/kratix/commit/5001e43da9100772cd31832de27ef9f3c430a014) | 2026-12-23T22:02 | 7.47 | 16.61 | 18.00 | 5.56 | -9.8%
