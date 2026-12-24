@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -63,6 +64,8 @@ const (
 	scheduleSucceededConditionMismatchMsg    = "Target destination no longer matches destinationSelectors"
 	deliveryModeChangedReason                = "DeliveryModeChanged"
 )
+
+var ErrUnsafeWorkloadPath = errors.New("workload path is not allowed in the destination directory")
 
 type StateFile struct {
 	Files []string `json:"files"`
@@ -884,6 +887,13 @@ func (w *workPlacementReconcileContext) writeToStateStore(repo *Repository) (del
 func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Repository) (delivery.Result, error) {
 	var workloadsToDelete []string
 	var workloadsToCreate []v1alpha1.Workload
+
+	if w.destination.GetFilepathMode() != v1alpha1.FilepathModeAggregatedYAML {
+		if err := validateWorkloadPaths(*w.workPlacement); err != nil {
+			return delivery.Result{}, err
+		}
+	}
+
 	dir := getDir(w.destination.Spec.Path, *w.workPlacement) + "/"
 
 	switch w.destination.GetFilepathMode() {
@@ -904,7 +914,7 @@ func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Reposit
 			return delivery.Result{}, err
 		}
 		workloadsToCreate = append(workloadsToCreate, newWorkload)
-		workloadsToDelete = cleanupWorkloadsWithPrefix(oldStateFile.Files, w.workPlacement.Spec.Workloads, pathPrefix)
+		workloadsToDelete = w.keepSafePaths(cleanupWorkloadsWithPrefix(oldStateFile.Files, w.workPlacement.Spec.Workloads, pathPrefix))
 
 		for _, workload := range w.workPlacement.Spec.Workloads {
 			decompressedContent, err := compression.DecompressContent([]byte(workload.Content))
@@ -1057,6 +1067,10 @@ func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1a
 
 		switch filePathMode := w.destination.GetFilepathMode(); filePathMode {
 		case v1alpha1.FilepathModeNestedByMetadata:
+			if hasUnsafeDirectoryName(*w.workPlacement) {
+				logging.Warn(w.logger, "skipping removal of a directory with an unsafe name")
+				break
+			}
 			dir = getDir(w.destination.Spec.Path, *w.workPlacement) + "/"
 
 		case v1alpha1.FilepathModeNone:
@@ -1064,7 +1078,7 @@ func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1a
 			if err != nil {
 				return "", nil, nil, err
 			}
-			remove = withWorkloadPaths(stateFile.Files, w.workPlacement.Spec.Workloads, w.destination.Spec.Path+"/")
+			remove = w.keepSafePaths(withWorkloadPaths(stateFile.Files, w.workPlacement.Spec.Workloads, w.destination.Spec.Path+"/"))
 
 		case v1alpha1.FilepathModeAggregatedYAML:
 			workload, err := w.getAggregatedWorkload()
@@ -1158,6 +1172,44 @@ func cleanupWorkloadsWithPrefix(oldWorkloads []string, newWorkloads []v1alpha1.W
 		}
 	}
 	return result
+}
+
+func validateWorkloadPaths(workPlacement v1alpha1.WorkPlacement) error {
+	if hasUnsafeDirectoryName(workPlacement) {
+		return fmt.Errorf("%w: promiseName, resourceName and id must each be a single directory name", ErrUnsafeWorkloadPath)
+	}
+	for _, workload := range workPlacement.Spec.Workloads {
+		if isUnsafeWorkloadPath(workload.Filepath) {
+			return fmt.Errorf("%w: %q", ErrUnsafeWorkloadPath, workload.Filepath)
+		}
+	}
+	return nil
+}
+
+func hasUnsafeDirectoryName(workPlacement v1alpha1.WorkPlacement) bool {
+	names := []string{workPlacement.Spec.PromiseName, workPlacement.Spec.ResourceName, workPlacement.PipelineName(), workPlacement.Spec.ID}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return name == "." || name == ".." || strings.Contains(name, "/")
+	})
+}
+
+func isUnsafeWorkloadPath(path string) bool {
+	relativePath := filepath.Join(".", path)
+	segments := strings.Split(relativePath, "/")
+	return !filepath.IsLocal(relativePath) || segments[0] == ".kratix" || slices.Contains(segments, ".git")
+}
+
+func (w *workPlacementReconcileContext) keepSafePaths(paths []string) []string {
+	var safePaths []string
+	for _, path := range paths {
+		pathInDestination, err := filepath.Rel(w.destination.Spec.Path, path)
+		if err != nil || isUnsafeWorkloadPath(pathInDestination) {
+			logging.Warn(w.logger, "skipping removal of an unsafe path", "filepath", path)
+			continue
+		}
+		safePaths = append(safePaths, path)
+	}
+	return safePaths
 }
 
 func getDir(destinationPath string, workPlacement v1alpha1.WorkPlacement) string {
