@@ -416,5 +416,43 @@
     "id": "51571915535",
     "change": 2.35205477790447,
     "alert": false
+  },
+  {
+    "p50_seconds": 6.829117012,
+    "p95_seconds": 15.731689138,
+    "total_seconds": 17.326856061,
+    "works_per_second": 5.771387472022932,
+    "samples": [
+      {
+        "p50_seconds": 6.594144708,
+        "p95_seconds": 14.896955142,
+        "requests": 100,
+        "scenario": "manifests-update",
+        "total_seconds": 16.097257461,
+        "works_per_second": 6.212238341983241
+      },
+      {
+        "p50_seconds": 6.829117012,
+        "p95_seconds": 15.731689138,
+        "requests": 100,
+        "scenario": "manifests-update",
+        "total_seconds": 17.326856061,
+        "works_per_second": 5.771387472022932
+      },
+      {
+        "p50_seconds": 7.071360149,
+        "p95_seconds": 16.872774252,
+        "requests": 100,
+        "scenario": "manifests-update",
+        "total_seconds": 18.366242447,
+        "works_per_second": 5.444771857312289
+      }
+    ],
+    "sha": "f6abaa6fe42ebb7c699408b986a9dcc8b728eb02",
+    "date": "2026-12-24T14:53:18+00:00",
+    "run": 13,
+    "id": "51608933042",
+    "change": -13.15755441027439,
+    "alert": false
   }
 ]
