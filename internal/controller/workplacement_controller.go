@@ -920,14 +920,9 @@ func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Reposit
 	case v1alpha1.FilepathModeNestedByMetadata:
 		logging.Trace(w.logger, "handling file path mode nestedByMetadata")
 
-		for _, workload := range w.workPlacement.Spec.Workloads {
-			decompressedContent, err := compression.DecompressContent([]byte(workload.Content))
-			if err != nil {
-				return delivery.Result{}, fmt.Errorf("unable to decompress file content: %w", err)
-			}
-
-			workload.Content = string(decompressedContent)
-			workloadsToCreate = append(workloadsToCreate, workload)
+		var err error
+		if workloadsToCreate, err = decompressWorkloads(w.workPlacement.Spec.Workloads); err != nil {
+			return delivery.Result{}, err
 		}
 
 	default:
@@ -941,6 +936,19 @@ func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Reposit
 	}
 	w.markRedeliveryDone()
 	return result, nil
+}
+
+func decompressWorkloads(workloads []v1alpha1.Workload) ([]v1alpha1.Workload, error) {
+	var decompressed []v1alpha1.Workload
+	for _, workload := range workloads {
+		content, err := compression.DecompressContent([]byte(workload.Content))
+		if err != nil {
+			return nil, fmt.Errorf("unable to decompress file content: %w", err)
+		}
+		workload.Content = string(content)
+		decompressed = append(decompressed, workload)
+	}
+	return decompressed, nil
 }
 
 func (w *workPlacementReconcileContext) deliveryTarget(dir string, removing bool) delivery.Target {
