@@ -1,6 +1,8 @@
 package expressions_test
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/lib/expressions"
@@ -66,6 +68,27 @@ var _ = Describe("Checking the expressions in a manifest", func() {
 		Entry("an expression in a key", map[string]any{"data": map[string]any{"${self.metadata.name}": "x"}},
 			`data: key "${self.metadata.name}": expressions can only be used in values`),
 	)
+
+	It("accepts any spec field when the API keeps unknown fields and doesn't declare a spec", func() {
+		selfType, err := expressions.NewSelfType(&apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}, true)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(selfType.Check(map[string]any{"value": "${self.spec.size}"})).To(Succeed())
+	})
+
+	Describe("the limit on optMap() and optFlatMap()", func() {
+		chained := func(calls int) map[string]any {
+			return map[string]any{"a": "${optional.of(1)" + strings.Repeat(".optMap(v, v)", calls-1) + ".optFlatMap (v, optional.of(v)).orValue(1)}"}
+		}
+
+		It("accepts 6 in one expression", func() {
+			Expect(selfType.Check(chained(6))).To(Succeed())
+		})
+
+		It("refuses more, as each one makes the check several times slower", func() {
+			Expect(selfType.Check(chained(7))).To(MatchError(HaveSuffix("uses optMap() and optFlatMap() 7 times, more than the limit of 6")))
+		})
+	})
 
 	It("reports every problem, in the order of the keys", func() {
 		err := selfType.Check(map[string]any{"b": "${self.spec.two}", "a": "${self.spec.one}"})

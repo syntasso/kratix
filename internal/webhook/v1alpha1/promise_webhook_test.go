@@ -1,9 +1,13 @@
 package v1alpha1_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"strings"
 	"time"
@@ -599,7 +603,9 @@ resource:
 `
 		v1WrittenPromiseWithSpec := func(spec platformv1.PromiseSpec) *platformv1alpha1.Promise {
 			v1Promise := &platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}, Spec: spec}
-			v1Promise.Spec.API = RawExtension(newCRD)
+			if spec.API == nil {
+				v1Promise.Spec.API = RawExtension(newCRD)
+			}
 			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
 			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
 			return promise
@@ -747,6 +753,90 @@ resource:
 				resourceSteps(platformv1.Step{ID: "db", Pipeline: &platformv1.PipelineStep{}}),
 				`spec.resource.steps: step "db" has a pipeline with neither configure nor delete`),
 		)
+
+		DescribeTable("refuses expressions in a request's manifests that can't work, naming the problem",
+			func(data, expectedErr string) {
+				promise := v1WrittenPromiseWithSpec(specWithManifestData(data))
+
+				_, err := validator.ValidateCreate(ctx, promise)
+				Expect(err).To(MatchError(expectedErr))
+
+				_, err = validator.ValidateUpdate(ctx, v1WrittenPromiseWithSpec(specWithManifestData(`{}`)), promise)
+				Expect(err).To(MatchError(expectedErr))
+			},
+			Entry("a field the API doesn't have", `{"size":"${self.spec.sise}"}`,
+				`spec.resource.steps: step "config": manifests[0]: data.size: expression "self.spec.sise": undefined field 'sise'`),
+			Entry("a field only another version has", `{"size":"${self.spec.oldSize}"}`,
+				`spec.resource.steps: step "config": manifests[0]: data.size: expression "self.spec.oldSize": undefined field 'oldSize'`),
+			Entry("an expression in a key", `{"${self.metadata.name}":"a"}`,
+				`spec.resource.steps: step "config": manifests[0]: data: key "${self.metadata.name}": expressions can only be used in values`),
+		)
+
+		It("accepts expressions that read the spec, metadata and undeclared status fields", func() {
+			promise := v1WrittenPromiseWithSpec(specWithManifestData(
+				`{"size":"${string(self.spec.size)}","name":"${self.metadata.name}","host":"${self.status.host}","literal":"$${NOT_CEL}"}`))
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("checks every manifest of a step", func() {
+			spec := specWithManifestData(`{}`)
+			spec.Resource.Steps[0].Manifests = append(spec.Resource.Steps[0].Manifests, runtime.RawExtension{Raw: []byte(`{"data":"${self.spec.sise}"}`)})
+
+			_, err := validator.ValidateCreate(ctx, v1WrittenPromiseWithSpec(spec))
+			Expect(err).To(MatchError(ContainSubstring("manifests[1]: data: ")))
+		})
+
+		It("accepts a Promise without an API, as it has no requests", func() {
+			spec := specWithManifestData(`{"size":"${self.spec.sise}"}`)
+			spec.API = nil
+			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+			Expect(convertPromiseFromV1(&platformv1.Promise{ObjectMeta: metav1.ObjectMeta{Name: "mypromise"}, Spec: spec}, promise)).To(Succeed())
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("shortens a long refusal", func() {
+			promise := v1WrittenPromiseWithSpec(specWithManifestData(`{"size":"` + strings.Repeat("${self.spec.sise}", 1000) + `"}`))
+
+			_, err := validator.ValidateCreate(ctx, promise)
+			Expect(err).To(MatchError(HaveSuffix("...")))
+			Expect(len(err.Error())).To(BeNumerically("<", 1100))
+		})
+
+		It("lets a stored Promise be updated when only the compression of its v1 spec differs", func() {
+			old := v1WrittenPromiseWithSpec(specWithManifestData(`{"size":"${self.spec.sise}"}`))
+			promise := old.DeepCopy()
+			compressed, err := base64.StdEncoding.DecodeString(old.Annotations[platformv1alpha1.V1SpecAnnotation])
+			Expect(err).NotTo(HaveOccurred())
+			reader, err := gzip.NewReader(bytes.NewReader(compressed))
+			Expect(err).NotTo(HaveOccurred())
+			plain, err := io.ReadAll(reader)
+			Expect(err).NotTo(HaveOccurred())
+			var stored bytes.Buffer
+			writer, err := gzip.NewWriterLevel(&stored, gzip.NoCompression)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = writer.Write(plain)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(writer.Close()).To(Succeed())
+			promise.Annotations[platformv1alpha1.V1SpecAnnotation] = base64.StdEncoding.EncodeToString(stored.Bytes())
+			Expect(promise.Annotations).NotTo(Equal(old.Annotations))
+
+			_, err = validator.ValidateUpdate(ctx, old, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("lets a stored Promise with a bad expression be updated while its v1 spec stays the same, so it can be deleted", func() {
+			old := v1WrittenPromiseWithSpec(specWithManifestData(`{"size":"${self.spec.sise}"}`))
+			old.Finalizers = []string{"kratix.io/example"}
+			promise := old.DeepCopy()
+			promise.Finalizers = nil
+
+			_, err := validator.ValidateUpdate(ctx, old, promise)
+			Expect(err).NotTo(HaveOccurred())
+		})
 
 		It("accepts steps with valid needs", func() {
 			promise := v1WrittenPromiseWithSpec(resourceSteps(pipelineStep("network"), manifestsStep("db", "network")))
@@ -1009,6 +1099,21 @@ func convertPromiseFromV1(src *platformv1.Promise, dst *platformv1alpha1.Promise
 
 func resourceSteps(steps ...platformv1.Step) platformv1.PromiseSpec {
 	return platformv1.PromiseSpec{Resource: platformv1.StepsSpec{Steps: steps}}
+}
+
+func specWithManifestData(data string) platformv1.PromiseSpec {
+	spec := resourceSteps(platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{
+		{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config"},"data":` + data + `}`)},
+	}})
+	versionSchema := func(field string) string {
+		return `"schema":{"openAPIV3Schema":{"type":"object","properties":{"spec":{"type":"object","properties":{"` + field + `":{"type":"integer"}}}}}}`
+	}
+	spec.API = &runtime.RawExtension{Raw: []byte(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition",` +
+		`"metadata":{"name":"databases.acme.org"},"spec":{"group":"acme.org","scope":"Namespaced",` +
+		`"names":{"kind":"Database","plural":"databases","singular":"database"},"versions":[` +
+		`{"name":"v1alpha1","served":true,"storage":false,` + versionSchema("oldSize") + `},` +
+		`{"name":"v1","served":true,"storage":true,` + versionSchema("size") + `}]}}`)}
+	return spec
 }
 
 func promiseSteps(steps ...platformv1.Step) platformv1.PromiseSpec {
