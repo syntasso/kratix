@@ -62,6 +62,9 @@ const (
 	scheduleSucceededConditionMismatchReason = "DestinationSelectorMismatch"
 	scheduleSucceededConditionMismatchMsg    = "Target destination no longer matches destinationSelectors"
 	deliveryModeChangedReason                = "DeliveryModeChanged"
+
+	// survivorHashPrefix marks a removal that leaves another WorkPlacement's workloads in the directory.
+	survivorHashPrefix = "survivor-"
 )
 
 type StateFile struct {
@@ -356,21 +359,26 @@ func (w *workPlacementReconcileContext) updateRejectedGeneration(mode string) (c
 	return ctrl.Result{}, nil
 }
 
-// currentWorkloadsHash hashes each file's path and decompressed content, once per spec read
+// currentWorkloadsHash hashes the workloads once per spec read
 func (w *workPlacementReconcileContext) currentWorkloadsHash() string {
 	if w.cachedWorkloadsHash != "" {
 		return w.cachedWorkloadsHash
 	}
+	w.cachedWorkloadsHash = workloadsHash(w.workPlacement.Spec.Workloads)
+	return w.cachedWorkloadsHash
+}
+
+// workloadsHash hashes each file's path and decompressed content
+func workloadsHash(workloads []v1alpha1.Workload) string {
 	var sb strings.Builder
-	for _, workload := range w.workPlacement.Spec.Workloads {
+	for _, workload := range workloads {
 		content := []byte(workload.Content)
 		if decompressed, err := compression.DecompressContent(content); err == nil {
 			content = decompressed
 		}
 		fmt.Fprintf(&sb, "%s\x00%s\x00", workload.Filepath, content)
 	}
-	w.cachedWorkloadsHash = hash.ComputeHash(sb.String())
-	return w.cachedWorkloadsHash
+	return hash.ComputeHash(sb.String())
 }
 
 func (w *workPlacementReconcileContext) markDestinationNotReady(destinationMessage string) (ctrl.Result, error) {
@@ -789,7 +797,7 @@ func checkInterval(result delivery.Result) time.Duration {
 func (w *workPlacementReconcileContext) recordDeliveryResult(mode string, result delivery.Result) (ctrl.Result, error) {
 	switch result.Outcome {
 	case delivery.Pending:
-		return w.recordPendingDelivery(mode, result, false)
+		return w.recordPendingDelivery(mode, result, w.currentWorkloadsHash(), false)
 
 	case delivery.Rejected:
 		rejectedHash := w.currentWorkloadsHash()
@@ -831,9 +839,8 @@ func (w *workPlacementReconcileContext) recordDeliveryResult(mode string, result
 
 // recordPendingDelivery saves removing as given, never read from the WorkPlacement: a re-read
 // after a conflict can be deleting while the delivery it records is an update.
-func (w *workPlacementReconcileContext) recordPendingDelivery(mode string, result delivery.Result, removing bool) (ctrl.Result, error) {
+func (w *workPlacementReconcileContext) recordPendingDelivery(mode string, result delivery.Result, deliveredHash string, removing bool) (ctrl.Result, error) {
 	deliveredGeneration := w.workPlacement.GetGeneration()
-	deliveredHash := w.currentWorkloadsHash()
 	applied, err := w.persistDeliveryStatus(func() bool {
 		if !w.redeliverRequested && removalWasRejected(*w.workPlacement) {
 			return false
@@ -1009,8 +1016,46 @@ func (w *workPlacementReconcileContext) resolveOutstandingRemoval(repo *Reposito
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	survivor, err := w.directorySurvivor()
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result.Outcome != delivery.Rejected && w.removalIsOutdated(survivor) {
+		return w.replaceOutdatedRemoval(repo, receipt, result.Outcome)
+	}
 	w.markRedeliveryDone()
-	return w.recordRemovalResult(repo.DeliveryMode, result)
+	return w.recordRemovalResult(repo.DeliveryMode, result, survivor)
+}
+
+// removalHash identifies what a removal leaves in the directory: a survivor's workloads, or nothing.
+func (w *workPlacementReconcileContext) removalHash(survivor *v1alpha1.WorkPlacement) string {
+	if survivor == nil {
+		return w.currentWorkloadsHash()
+	}
+	return fmt.Sprintf("%s%s-%s", survivorHashPrefix, survivor.GetUniqueID(), workloadsHash(survivor.Spec.Workloads))
+}
+
+// removalIsOutdated is true when the outstanding removal would leave workloads that are no longer
+// the right ones, such as those of a survivor deleted since.
+func (w *workPlacementReconcileContext) removalIsOutdated(survivor *v1alpha1.WorkPlacement) bool {
+	recorded := w.workPlacement.Status.DeliveryWorkloadsHash
+	if survivor == nil {
+		return strings.HasPrefix(recorded, survivorHashPrefix)
+	}
+	return recorded != w.removalHash(survivor)
+}
+
+// replaceOutdatedRemoval delivers the removal again. One already delivered cannot be withdrawn.
+func (w *workPlacementReconcileContext) replaceOutdatedRemoval(repo *Repository, receipt string, outcome delivery.Outcome) (ctrl.Result, error) {
+	if dropped, err := w.dropDeliveryForRemoval(receipt); !dropped || err != nil {
+		return fastRequeue, err
+	}
+	supersedes := receipt
+	if outcome == delivery.Delivered {
+		supersedes = ""
+	}
+	return w.deliverRemoval(repo, supersedes)
 }
 
 func (w *workPlacementReconcileContext) deliverRemoval(repo *Repository, supersedes string) (ctrl.Result, error) {
@@ -1018,7 +1063,12 @@ func (w *workPlacementReconcileContext) deliverRemoval(repo *Repository, superse
 		return fastRequeue, err
 	}
 
-	dir, create, remove, err := w.removal(repo)
+	survivor, err := w.directorySurvivor()
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	dir, create, remove, err := w.removal(repo, survivor)
 	if err != nil {
 		logging.Debug(w.logger, "failed to list the files to remove", "error", err)
 		return defaultRequeue, nil
@@ -1035,7 +1085,7 @@ func (w *workPlacementReconcileContext) deliverRemoval(repo *Repository, superse
 		return defaultRequeue, nil
 	}
 	w.markRedeliveryDone()
-	return w.recordRemovalResult(repo.DeliveryMode, result)
+	return w.recordRemovalResult(repo.DeliveryMode, result, survivor)
 }
 
 // removalHeldOnServer is true when the API server holds a pending or rejected removal that the cached copy missed
@@ -1052,8 +1102,9 @@ func (w *workPlacementReconcileContext) removalHeldOnServer() (bool, error) {
 }
 
 // removal lists what to deliver so the WorkPlacement's files leave the state store.
-// A named dir is replaced wholesale, which removes it; listing it in remove would not.
-func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1alpha1.Workload, []string, error) {
+// A named dir is replaced wholesale, which removes it; listing it in remove would not. When a survivor
+// uses the same dir, its workloads take the place of the ones being removed.
+func (w *workPlacementReconcileContext) removal(repo *Repository, survivor *v1alpha1.WorkPlacement) (string, []v1alpha1.Workload, []string, error) {
 	var (
 		dir    string
 		create []v1alpha1.Workload
@@ -1066,6 +1117,12 @@ func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1a
 		switch filePathMode := w.destination.GetFilepathMode(); filePathMode {
 		case v1alpha1.FilepathModeNestedByMetadata:
 			dir = getDir(w.destination.Spec.Path, *w.workPlacement) + "/"
+			if survivor != nil {
+				var err error
+				if create, err = decompressWorkloads(survivor.Spec.Workloads); err != nil {
+					return "", nil, nil, err
+				}
+			}
 
 		case v1alpha1.FilepathModeNone:
 			stateFile, err := w.readKratixStateFile(repo, true)
@@ -1097,6 +1154,49 @@ func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1a
 	return dir, create, remove, nil
 }
 
+// directorySurvivor returns the oldest live WorkPlacement that writes to the same directory as the one
+// being deleted, or nil. The cache is enough to find candidates: this controller reads WorkPlacements
+// from it too, so it has not written one the cache lacks. The API server then says which are still live.
+func (w *workPlacementReconcileContext) directorySurvivor() (*v1alpha1.WorkPlacement, error) {
+	if w.destination.GetFilepathMode() != v1alpha1.FilepathModeNestedByMetadata {
+		return nil, nil
+	}
+	candidates, err := w.getAllWorkplacementsForDestination()
+	if err != nil {
+		return nil, err
+	}
+
+	dir := getDir(w.destination.Spec.Path, *w.workPlacement)
+	var survivor *v1alpha1.WorkPlacement
+	for _, candidate := range candidates {
+		isSelf := candidate.GetUniqueID() == w.workPlacement.GetUniqueID()
+		if isSelf || getDir(w.destination.Spec.Path, candidate) != dir {
+			continue
+		}
+		latest := &v1alpha1.WorkPlacement{}
+		if err := w.apiReader.Get(w.ctx, client.ObjectKeyFromObject(&candidate), latest); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		if !latest.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if survivor == nil || olderThan(latest, survivor) {
+			survivor = latest
+		}
+	}
+	return survivor, nil
+}
+
+func olderThan(a, b *v1alpha1.WorkPlacement) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.GetUniqueID() < b.GetUniqueID()
+}
+
 // withWorkloadPaths adds the workloads' paths to files once each, since a stale state file can miss some
 func withWorkloadPaths(files []string, workloads []v1alpha1.Workload, pathPrefix string) []string {
 	var paths []string
@@ -1116,10 +1216,10 @@ func withWorkloadPaths(files []string, workloads []v1alpha1.Workload, pathPrefix
 	return paths
 }
 
-func (w *workPlacementReconcileContext) recordRemovalResult(mode string, result delivery.Result) (ctrl.Result, error) {
+func (w *workPlacementReconcileContext) recordRemovalResult(mode string, result delivery.Result, survivor *v1alpha1.WorkPlacement) (ctrl.Result, error) {
 	switch result.Outcome {
 	case delivery.Pending:
-		return w.recordPendingDelivery(mode, result, true)
+		return w.recordPendingDelivery(mode, result, w.removalHash(survivor), true)
 
 	case delivery.Rejected:
 		// The request shows only the start of this message, so Kratix's sentence comes first.

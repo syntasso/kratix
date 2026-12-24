@@ -3,8 +3,10 @@ package controller_test
 import (
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,7 +67,7 @@ func gitFiles(bare string) []string {
 	return strings.Split(gitIn(bare, "ls-tree", "-r", "--name-only", "main"), "\n")
 }
 
-// fakeBucket is an S3 endpoint that keeps objects in memory and serves what the S3 writer asks for when it removes files.
+// fakeBucket is an S3 endpoint that keeps objects in memory and serves what the S3 writer asks for when it writes and removes files.
 type fakeBucket struct {
 	mu       sync.Mutex
 	objects  map[string][]byte
@@ -142,6 +144,16 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"etag"`)
 		w.Header().Set("Last-Modified", modified.Format(http.TimeFormat))
 		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPut:
+		// The S3 client sends signed chunks over plain HTTP.
+		content, err := io.ReadAll(httputil.NewChunkedReader(r.Body))
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		b.objects[key] = content
+		w.Header().Set("ETag", `"etag"`)
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodDelete:
 		delete(b.objects, key)
