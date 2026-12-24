@@ -812,6 +812,50 @@ resource:
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		It("accepts a v1alpha1 Promise with a literal ${ in its dependencies once it is written as v1", func() {
+			v1alpha1Promise := newPromise()
+			v1alpha1Promise.Spec.Dependencies = platformv1alpha1.Dependencies{{Unstructured: unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "scripts"},
+				"data": map[string]any{"run.sh": "echo ${var:=default}"},
+			}}}}
+			v1Promise, err := conversion.PromiseAsV1(v1alpha1Promise)
+			Expect(err).NotTo(HaveOccurred())
+			promise := &platformv1alpha1.Promise{TypeMeta: metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "Promise"}}
+			Expect(convertPromiseFromV1(v1Promise, promise)).To(Succeed())
+
+			_, err = validator.ValidateUpdate(ctx, v1alpha1Promise, promise)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(promise.Spec.Dependencies).To(Equal(v1alpha1Promise.Spec.Dependencies))
+		})
+
+		Describe("a Promise stored when its v1 spec gave other v1alpha1 fields", func() {
+			var old *platformv1alpha1.Promise
+
+			BeforeEach(func() {
+				old = v1WrittenPromiseWithSpec(promiseSteps(platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{
+					{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"data":{"home":"$${HOME}"}}`)},
+				}}))
+				old.Spec.Dependencies[0].Object["data"] = map[string]any{"home": "$${HOME}"} // from before v1 had escapes
+				old.Finalizers = []string{"kratix.io/example"}
+			})
+
+			It("can still be updated while its spec stays the same, so it can be deleted", func() {
+				promise := old.DeepCopy()
+				promise.Finalizers = nil
+
+				_, err := validator.ValidateUpdate(ctx, old, promise)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("refuses a change to the v1alpha1 fields alone", func() {
+				promise := old.DeepCopy()
+				promise.Spec.RequiredPromises = []platformv1alpha1.RequiredPromise{{Name: "kafka"}}
+
+				_, err := validator.ValidateUpdate(ctx, old, promise)
+				Expect(err).To(MatchError(ContainSubstring("edit it as v1")))
+			})
+		})
+
 		It("checks every manifest of a step", func() {
 			spec := specWithManifestData(`{}`)
 			spec.Resource.Steps[0].Manifests = append(spec.Resource.Steps[0].Manifests, runtime.RawExtension{Raw: []byte(`{"data":"${self.spec.sise}"}`)})

@@ -84,7 +84,7 @@ func (v PromiseCustomValidator) ValidateCreate(ctx context.Context, promise *pla
 		return nil, err
 	}
 
-	warnings, err = validatePromise(promise, true)
+	warnings, err = validatePromise(promise, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (v PromiseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	// existed would have its own updates (including finalizer removal on delete) rejected.
 	_, _, oldAPIErr := oldPromise.GetAPI()
 	claimsNewCRD := errors.Is(oldAPIErr, platformv1alpha1.ErrNoAPI)
-	warnings, err = validatePromise(promise, claimsNewCRD)
+	warnings, err = validatePromise(promise, oldPromise, claimsNewCRD)
 	if err != nil {
 		return nil, err
 	}
@@ -144,13 +144,13 @@ func (v PromiseCustomValidator) ValidateDelete(ctx context.Context, obj *platfor
 // validatePromise runs the checks shared by ValidateCreate and ValidateUpdate. The
 // reconciliation-interval annotation is not among them: it is validated unconditionally by
 // ValidateCreate and conditionally by ValidateUpdate, since only the latter needs to grandfather
-// an existing out-of-policy value.
-func validatePromise(p *platformv1alpha1.Promise, checkCRDOwner bool) ([]string, error) {
+// an existing out-of-policy value. oldPromise is nil on create.
+func validatePromise(p, oldPromise *platformv1alpha1.Promise, checkCRDOwner bool) ([]string, error) {
 	if err := validateAnnotationsSize(p); err != nil {
 		return nil, err
 	}
 
-	if err := validateV1WrittenPromise(p); err != nil {
+	if err := validateV1WrittenPromise(p, oldPromise); err != nil {
 		return nil, err
 	}
 
@@ -187,7 +187,10 @@ func validateAnnotationsSize(p *platformv1alpha1.Promise) error {
 
 // validateV1WrittenPromise keeps a Promise written as v1 editable only as v1: reads return the v1
 // spec from the annotation, so a change made to the v1alpha1 fields alone would be lost.
-func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
+//
+// A stored Promise is left alone while neither has changed. Another version of Kratix may have worked out its
+// v1alpha1 fields differently, and that must not stop the controllers from updating or deleting it.
+func validateV1WrittenPromise(p, oldPromise *platformv1alpha1.Promise) error {
 	if _, ok := p.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; !ok {
 		return nil
 	}
@@ -210,11 +213,19 @@ func validateV1WrittenPromise(p *platformv1alpha1.Promise) error {
 	if err != nil {
 		return err
 	}
-	if !same {
+	if !same && !specUnchanged(oldPromise, p) {
 		return errors.New("this Promise is written as platform.kratix.io/v1; edit it as v1")
 	}
 
 	return refuseRBACPermissions(p)
+}
+
+func specUnchanged(oldPromise, promise *platformv1alpha1.Promise) bool {
+	if oldPromise == nil || v1SpecChanged(oldPromise, promise) {
+		return false
+	}
+	same, err := sameJSON(oldPromise.Spec, promise.Spec)
+	return err == nil && same
 }
 
 // v1SpecChanged compares the specs rather than the annotations, as another version of Kratix may compress the

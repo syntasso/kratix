@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
+	"github.com/syntasso/kratix/lib/expressions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -137,7 +138,7 @@ func v1SpecFromV1alpha1(spec platformv1alpha1.PromiseSpec) (platformv1.PromiseSp
 	if len(spec.Dependencies) > 0 {
 		var manifests []runtime.RawExtension
 		for _, dependency := range spec.Dependencies {
-			raw, err := json.Marshal(dependency.Object)
+			raw, err := json.Marshal(expressions.EscapeLiterals(dependency.Object))
 			if err != nil {
 				return platformv1.PromiseSpec{}, fmt.Errorf("converting dependencies: %w", err)
 			}
@@ -187,6 +188,8 @@ func V1alpha1SpecFromV1(spec platformv1.PromiseSpec) (platformv1alpha1.PromiseSp
 			if err := utiljson.Unmarshal(manifest.Raw, &object); err != nil {
 				return platformv1alpha1.PromiseSpec{}, fmt.Errorf("step %q: reading manifest: %w", step.ID, err)
 			}
+			// v1alpha1 has no expressions, so it needs no escapes.
+			object, _ = expressions.UnescapeLiterals(object).(map[string]any)
 			v1alpha1Spec.Dependencies = append(v1alpha1Spec.Dependencies, platformv1alpha1.Dependency{Unstructured: unstructured.Unstructured{Object: object}})
 		}
 	}
