@@ -279,6 +279,46 @@ var _ = Describe("WorkPlacementReconciler", func() {
 				Expect(counts).NotTo(HaveKey(telemetry.WorkPlacementWriteResultSuccess))
 			})
 
+			It("refuses to write a workload outside the destination directory", func() {
+				workPlacement.Spec.Workloads[0].Filepath = "../other-destination/fruit.yaml"
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).To(MatchError(controller.ErrUnsafeWorkloadPath))
+				Expect(recorder.delivered).To(BeEmpty())
+			})
+
+			It("refuses to write a workload into a .git directory", func() {
+				workPlacement.Spec.Workloads[0].Filepath = ".git/config"
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).To(MatchError(controller.ErrUnsafeWorkloadPath))
+				Expect(recorder.delivered).To(BeEmpty())
+			})
+
+			It("refuses to write a workload into the .kratix directory", func() {
+				workPlacement.Spec.Workloads[0].Filepath = ".kratix/default-other.yaml"
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).To(MatchError(controller.ErrUnsafeWorkloadPath))
+				Expect(recorder.delivered).To(BeEmpty())
+			})
+
+			It("only removes files inside the destination directory", func() {
+				workPlacement.Spec.Workloads[0].Filepath = "../other-destination/fruit.yaml"
+				workPlacement.SetFinalizers([]string{"finalizers.workplacement.kratix.io/repo-cleanup"})
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+				fakeWriter.ReadFileReturns([]byte("files:\n- other-destination/stray.yaml\n- test-path/old.yaml\n"), nil)
+				Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(removals()).To(HaveLen(1))
+				Expect(removals()[0].remove).To(ConsistOf("test-path/old.yaml", "test-path/file2.yaml"))
+			})
+
 			When("the state store is deleted while its repository cache still exists", func() {
 				BeforeEach(func() {
 					Expect(fakeK8sClient.Delete(ctx, &bucketStateStore)).To(Succeed())
@@ -658,6 +698,28 @@ files:
 				stateStoreType, stateStoreName := repositoryCache.GetRepositoryByTypeAndNameArgsForCall(0)
 				Expect(stateStoreType).To(Equal("GitStateStore"))
 				Expect(stateStoreName).To(Equal("test-state-store"))
+			})
+
+			It("refuses to write when the promise name is not a single directory name", func() {
+				workPlacement.Spec.PromiseName = "../../other-destination"
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).To(MatchError(controller.ErrUnsafeWorkloadPath))
+				Expect(recorder.delivered).To(BeEmpty())
+			})
+
+			It("does not remove a directory when the promise name is not a single directory name", func() {
+				workPlacement.Spec.PromiseName = "../../other-destination"
+				workPlacement.SetFinalizers([]string{"finalizers.workplacement.kratix.io/repo-cleanup"})
+				Expect(fakeK8sClient.Update(ctx, &workPlacement)).To(Succeed())
+				Expect(fakeK8sClient.Delete(ctx, &workPlacement)).To(Succeed())
+
+				_, err := t.reconcileUntilCompletion(reconciler, &workPlacement)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(removals()).To(HaveLen(1))
+				Expect(removals()[0].target.Dir).To(BeEmpty())
+				Expect(removals()[0].remove).To(BeEmpty())
 			})
 
 			When("the work placement is for a promise", func() {
