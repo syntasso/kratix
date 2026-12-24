@@ -26,3 +26,22 @@ func pathWithinDir(baseDir, filePath string) (string, bool) {
 
 	return joined, true
 }
+
+// PathWithinDir reports whether filePath, resolved relative to baseDir, stays
+// inside baseDir, returning the cleaned joined path. It is the exported form of
+// pathWithinDir so controllers can apply the same containment before delivery.
+func PathWithinDir(baseDir, filePath string) (string, bool) {
+	return pathWithinDir(baseDir, filePath)
+}
+
+// HasGitSegment reports whether filePath has a ".git" path segment. A repository
+// clone's own .git directory is never a valid location for a workload, so such a
+// path is refused regardless of where it resolves.
+func HasGitSegment(filePath string) bool {
+	for _, segment := range strings.Split(filepath.ToSlash(filepath.Clean(filePath)), "/") {
+		if segment == ".git" {
+			return true
+		}
+	}
+	return false
+}

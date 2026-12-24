@@ -1,7 +1,6 @@
 package writers
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -155,9 +154,9 @@ func (g *GitWriter) update(subDir, workPlacementName string, workloadsToCreate [
 	)
 
 	if err := g.Stage(subDir, workloadsToCreate, workloadsToDelete); err != nil {
-		if errors.Is(err, ErrPathOutsideRepository) {
-			return "", nil
-		}
+		// A workload whose path escapes the repository is rejected, not silently
+		// dropped: returning the error surfaces it as a failed write instead of a
+		// false success.
 		return "", err
 	}
 
@@ -193,8 +192,16 @@ func (g *GitWriter) deleteExistingFiles(removeDirectory bool, dir string, worklo
 			}
 		}
 	} else {
+		baseDir := filepath.Join(g.Runner.Root(), g.Path)
 		filesToRemove := make([]string, 0, len(workloadsToDelete))
 		for _, file := range workloadsToDelete {
+			// Skip a file outside the writer's directory rather than error, so a
+			// stray entry cannot block removal.
+			if _, ok := pathWithinDir(baseDir, file); !ok {
+				logging.Warn(logger, "skipping delete of a path outside the writer's directory",
+					"filepath", file, "baseDir", baseDir)
+				continue
+			}
 			filePath := filepath.Join(g.Runner.Root(), g.Path, file)
 			log := logger.WithValues(
 				"filepath", filePath,
@@ -245,6 +252,11 @@ func WriteFiles(runner GitExecutor, dir string, workloads []v1alpha1.Workload, l
 			logging.Warn(log,
 				"path of file to write is outside its destination directory",
 				"destinationDir", dir, "filepath", file.Filepath)
+			return ErrPathOutsideRepository
+		}
+
+		if HasGitSegment(file.Filepath) {
+			logging.Warn(log, "refusing to write a workload into a .git directory", "filepath", file.Filepath)
 			return ErrPathOutsideRepository
 		}
 

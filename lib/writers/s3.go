@@ -154,6 +154,13 @@ func (b *S3Writer) update(subDir string, workloadsToCreate []v1alpha1.Workload, 
 		}
 	} else {
 		for _, work := range workloadsToDelete {
+			// Skip an object outside the writer's path rather than error, so a
+			// stray entry cannot block removal.
+			if _, ok := pathWithinDir(b.Path, work); !ok {
+				logging.Warn(logger, "skipping delete of a path outside the writer's directory",
+					"filepath", work, "path", b.Path)
+				continue
+			}
 			objStat, err := b.RepoClient.StatObject(ctx, b.BucketName, filepath.Join(b.Path, work), minio.GetObjectOptions{})
 			if err != nil {
 				if minio.ToErrorResponse(err).Code != "NoSuchKey" {
