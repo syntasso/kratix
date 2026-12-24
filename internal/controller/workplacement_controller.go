@@ -884,9 +884,19 @@ func (w *workPlacementReconcileContext) writeToStateStore(repo *Repository) (del
 func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Repository) (delivery.Result, error) {
 	var workloadsToDelete []string
 	var workloadsToCreate []v1alpha1.Workload
+	mode := w.destination.GetFilepathMode()
+
+	// Check the workloads' own filepaths stay within the Destination directory
+	// before touching the state store; this is not required for aggregatedYAML.
+	if mode == v1alpha1.FilepathModeNone || mode == v1alpha1.FilepathModeNestedByMetadata {
+		if err := w.validateWorkloadContainment(mode); err != nil {
+			return delivery.Result{}, err
+		}
+	}
+
 	dir := getDir(w.destination.Spec.Path, *w.workPlacement) + "/"
 
-	switch w.destination.GetFilepathMode() {
+	switch mode {
 
 	case v1alpha1.FilepathModeAggregatedYAML:
 		dir = ""
@@ -904,7 +914,9 @@ func (w *workPlacementReconcileContext) writeWorkloadsToStateStore(repo *Reposit
 			return delivery.Result{}, err
 		}
 		workloadsToCreate = append(workloadsToCreate, newWorkload)
-		workloadsToDelete = cleanupWorkloadsWithPrefix(oldStateFile.Files, w.workPlacement.Spec.Workloads, pathPrefix)
+		// Drop delete-list entries outside the Destination directory (e.g. from an
+		// older state file).
+		workloadsToDelete = w.containedPaths(cleanupWorkloadsWithPrefix(oldStateFile.Files, w.workPlacement.Spec.Workloads, pathPrefix))
 
 		for _, workload := range w.workPlacement.Spec.Workloads {
 			decompressedContent, err := compression.DecompressContent([]byte(workload.Content))
@@ -1058,13 +1070,22 @@ func (w *workPlacementReconcileContext) removal(repo *Repository) (string, []v1a
 		switch filePathMode := w.destination.GetFilepathMode(); filePathMode {
 		case v1alpha1.FilepathModeNestedByMetadata:
 			dir = getDir(w.destination.Spec.Path, *w.workPlacement) + "/"
+			// If the directory resolves outside the Destination, skip the wholesale
+			// removal rather than remove the wrong one; deletion still completes.
+			if !pathUnderDir(w.destination.Spec.Path, dir) {
+				logging.Warn(w.logger, "skipping removal of a directory outside the destination",
+					"dir", dir, "destinationPath", w.destination.Spec.Path)
+				dir = ""
+			}
 
 		case v1alpha1.FilepathModeNone:
 			stateFile, err := w.readKratixStateFile(repo, true)
 			if err != nil {
 				return "", nil, nil, err
 			}
-			remove = withWorkloadPaths(stateFile.Files, w.workPlacement.Spec.Workloads, w.destination.Spec.Path+"/")
+			// Skip state-file entries outside the Destination directory (e.g. from an
+			// older state file), so a stray entry cannot block cleanup.
+			remove = w.containedPaths(withWorkloadPaths(stateFile.Files, w.workPlacement.Spec.Workloads, w.destination.Spec.Path+"/"))
 
 		case v1alpha1.FilepathModeAggregatedYAML:
 			workload, err := w.getAggregatedWorkload()
