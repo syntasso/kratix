@@ -229,17 +229,23 @@ func v1SpecChanged(oldPromise, promise *platformv1alpha1.Promise) bool {
 	return err != nil || !same
 }
 
-// validateV1Expressions checks the expressions in the manifests for requests. Without an API there are no
-// requests, so nothing evaluates them.
+// validateV1Expressions checks the expressions in manifests. Without an API there are no requests, so nothing
+// evaluates the ones for requests.
 func validateV1Expressions(p *platformv1alpha1.Promise) error {
-	if _, ok := p.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; !ok || p.DoesNotContainAPI() {
+	if _, ok := p.GetAnnotations()[platformv1alpha1.V1SpecAnnotation]; !ok {
 		return nil
 	}
 	v1Spec, err := conversion.V1SpecFromAnnotation(p)
 	if err != nil {
 		return err
 	}
-	if err := steps.CheckRequestManifests(p, v1Spec.Resource.Steps); err != nil {
+	if err := steps.CheckManifests(p, platformv1alpha1.WorkflowTypePromise, v1Spec.Promise.Steps); err != nil {
+		return fmt.Errorf("spec.promise.steps: %w", err)
+	}
+	if p.DoesNotContainAPI() {
+		return nil
+	}
+	if err := steps.CheckManifests(p, platformv1alpha1.WorkflowTypeResource, v1Spec.Resource.Steps); err != nil {
 		return fmt.Errorf("spec.resource.steps: %w", err)
 	}
 	return nil

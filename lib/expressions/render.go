@@ -146,16 +146,38 @@ func (r *Renderer) evaluate(expression string, partOfText bool) (ref.Val, error)
 	}
 	if err != nil {
 		if path := r.failedPath(compiled, err); len(path) > 0 && path[0] == "status" && !isSet(r.self, path) {
-			return nil, WaitingError{Field: selfVariable + "." + strings.Join(path, ".")}
+			return nil, WaitingError{Field: path.String()}
 		}
 		return nil, inExpression(expression, err)
 	}
 	return result, nil
 }
 
+// fieldPath is a field of self. A part is the name of a field, a position in a list, or unknownKey.
+type fieldPath []any
+
+// unknownKey is a key the expression works out, such as the last part of self.status.hosts[self.spec.region].
+type unknownKey struct{}
+
+// String stops at an unknown key.
+func (p fieldPath) String() string {
+	text := selfVariable
+	for _, part := range p {
+		switch typed := part.(type) {
+		case string:
+			text += "." + typed
+		case int64:
+			text += fmt.Sprintf("[%d]", typed)
+		default:
+			return text
+		}
+	}
+	return text
+}
+
 // failedPath is the field of self that evaluation failed to read, such as [status host], or nil if it failed on
 // something else.
-func (r *Renderer) failedPath(compiled *cel.Ast, evaluationErr error) []string {
+func (r *Renderer) failedPath(compiled *cel.Ast, evaluationErr error) fieldPath {
 	var celErr *types.Err
 	if !errors.As(evaluationErr, &celErr) || !strings.Contains(celErr.Error(), "no such key") {
 		return nil
@@ -170,7 +192,7 @@ func (r *Renderer) failedPath(compiled *cel.Ast, evaluationErr error) []string {
 		return nil
 	}
 
-	var path []string
+	var path fieldPath
 	ast.PostOrderVisit(compiled.NativeRep().Expr(), ast.NewExprVisitor(func(expr ast.Expr) {
 		if expr.ID() == celErr.NodeID() {
 			path, _ = pathFromSelf(expr, details.State())
@@ -181,7 +203,7 @@ func (r *Renderer) failedPath(compiled *cel.Ast, evaluationErr error) []string {
 
 // pathFromSelf reads self.status.host and self.status['host'] as [status host]. For a ? b : c, it reads the
 // branch that ran.
-func pathFromSelf(expr ast.Expr, state interpreter.EvalState) (path []string, readsSelf bool) {
+func pathFromSelf(expr ast.Expr, state interpreter.EvalState) (path fieldPath, readsSelf bool) {
 	switch expr.Kind() {
 	case ast.IdentKind:
 		return nil, expr.AsIdent() == selfVariable
@@ -201,15 +223,14 @@ func pathFromSelf(expr ast.Expr, state interpreter.EvalState) (path []string, re
 			}
 			return pathFromSelf(args[2], state)
 		case operators.Index:
-			if args[1].Kind() != ast.LiteralKind {
-				return nil, false
-			}
-			key, isText := args[1].AsLiteral().Value().(string)
 			path, readsSelf = pathFromSelf(args[0], state)
-			if !isText || !readsSelf {
+			if !readsSelf {
 				return nil, false
 			}
-			return append(path, key), true
+			if args[1].Kind() != ast.LiteralKind {
+				return append(path, unknownKey{}), true
+			}
+			return append(path, args[1].AsLiteral().Value()), true
 		default:
 			return nil, false
 		}
@@ -218,15 +239,26 @@ func pathFromSelf(expr ast.Expr, state interpreter.EvalState) (path []string, re
 	}
 }
 
-func isSet(fields map[string]any, path []string) bool {
+// isSet counts what an unknown key leads to as set, so that the expression fails with CEL's own message.
+func isSet(fields map[string]any, path fieldPath) bool {
 	var value any = fields
-	for _, name := range path {
-		parent, ok := value.(map[string]any)
-		if !ok {
-			return false
-		}
-		if value, ok = parent[name]; !ok {
-			return false
+	for _, part := range path {
+		switch typed := part.(type) {
+		case string:
+			parent, _ := value.(map[string]any)
+			field, ok := parent[typed]
+			if !ok {
+				return false
+			}
+			value = field
+		case int64:
+			items, _ := value.([]any)
+			if typed < 0 || typed >= int64(len(items)) {
+				return false
+			}
+			value = items[typed]
+		default:
+			return true
 		}
 	}
 	return true

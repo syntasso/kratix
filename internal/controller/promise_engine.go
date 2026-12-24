@@ -6,6 +6,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,8 +18,14 @@ import (
 	"github.com/syntasso/kratix/lib/steps"
 )
 
-func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured) (stop bool, err error) {
-	promiseSteps, err := steps.BuildWorkflowSteps(promise, "", platformv1alpha1.WorkflowTypePromise)
+// reconcilePromiseSteps takes the status as it was stored, as Reconcile marks promise unavailable in memory
+// before it gets here.
+func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alpha1.Promise, usPromise *unstructured.Unstructured,
+	storedStatus *platformv1alpha1.PromiseStatus,
+) (stop bool, err error) {
+	storedPromise := promise.DeepCopy()
+	storedPromise.Status = *storedStatus
+	promiseSteps, err := steps.BuildWorkflowSteps(storedPromise, "", platformv1alpha1.WorkflowTypePromise)
 	if err != nil {
 		return false, err
 	}
@@ -46,7 +53,7 @@ func (r *PromiseReconciler) reconcilePromiseSteps(o opts, promise *platformv1alp
 	}
 
 	written, err := apply.Status(o.ctx, r.Client, promise, func(latest *platformv1alpha1.Promise) (bool, error) {
-		return setPromiseStepsStatus(latest, desiredState), nil
+		return setPromiseStepsStatus(latest, desiredState, storedStatus), nil
 	})
 	if err != nil || written {
 		return true, err
@@ -72,20 +79,30 @@ func promiseStepJobs(o opts, reader client.Reader, promise *platformv1alpha1.Pro
 	return jobs.Items, nil
 }
 
-// setPromiseStepsStatus also records the generation a starting Job runs for, so a step that fails on
-// the Promise's first run shows as Stalled for that generation.
-func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desiredState steps.DesiredState) bool {
+// setPromiseStepsStatus also records the generation until every step has succeeded, so a step that waits or
+// fails on the Promise's first run shows as such for that generation.
+//
+// An available Promise stays available while its steps have all succeeded. Otherwise, a step that reads whether
+// the Promise is available would change with each write, and never settle.
+func setPromiseStepsStatus(promise *platformv1alpha1.Promise, desiredState steps.DesiredState, storedStatus *platformv1alpha1.PromiseStatus) bool {
 	changed := false
 	if !equality.Semantic.DeepEqual(promise.Status.Kratix.Steps, desiredState.Steps) {
 		promise.Status.Kratix.Steps = desiredState.Steps
 		changed = true
 	}
-	if startsJob(desiredState.Objects) && promise.Status.ObservedGeneration != promise.GetGeneration() {
+	if !allStepsSucceeded(desiredState.Steps) && promise.Status.ObservedGeneration != promise.GetGeneration() {
 		promise.Status.ObservedGeneration = promise.GetGeneration()
 		changed = true
 	}
 	if updateConditionOnPromise(promise, configureWorkflowCompletedCondition(desiredState.Steps)) {
 		changed = true
+	}
+	if changed && allStepsSucceeded(desiredState.Steps) && storedStatus.Status == platformv1alpha1.PromiseStatusAvailable {
+		promise.Status.Status = storedStatus.Status
+		promise.Status.Kratix.Status = storedStatus.Kratix.Status
+		if available := meta.FindStatusCondition(storedStatus.Conditions, platformv1alpha1.PromiseAvailableConditionType); available != nil {
+			updateConditionOnPromise(promise, *available)
+		}
 	}
 	return changed
 }

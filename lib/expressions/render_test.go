@@ -105,7 +105,24 @@ var _ = Describe("Rendering a manifest", func() {
 		Expect(rendered).To(Equal(map[string]any{"value": float64(3)}))
 	})
 
+	It("fails rather than waits when a list in status is too short", func() {
+		self["status"] = map[string]any{"hosts": []any{"a"}}
+
+		_, err := selfType.NewRenderer(self).Render(map[string]any{"value": "${self.status.hosts[1]}"})
+
+		Expect(err).To(MatchError(ContainSubstring("index out of bounds")))
+	})
+
+	It("fails rather than waits when a key from another field isn't in status", func() {
+		self["status"] = map[string]any{"db": map[string]any{}}
+
+		_, err := selfType.NewRenderer(self).Render(map[string]any{"value": "${self.status.db[self.spec.colour]}"})
+
+		Expect(err).To(MatchError(ContainSubstring("no such key")))
+	})
+
 	DescribeTable("waits for a status field", func(value, field string) {
+		self["status"] = map[string]any{"nodes": []any{map[string]any{"name": "a"}}}
 		_, err := selfType.NewRenderer(self).Render(map[string]any{"value": value})
 
 		var waiting expressions.WaitingError
@@ -117,6 +134,10 @@ var _ = Describe("Rendering a manifest", func() {
 		Entry("whose parent isn't set", "${self.status.db.host}", "self.status.db.host"),
 		Entry("in the branch that ran", "${self.spec.size > 3 ? self.status.host : self.spec.colour}", "self.status.host"),
 		Entry("of an object a condition chooses", "${(self.spec.size > 3 ? self.status : self.status.other).host}", "self.status.host"),
+		Entry("that is a list", "${self.status.hosts[0]}", "self.status.hosts[0]"),
+		Entry("of an item in a list that isn't set", "${self.status.hosts[0].ip}", "self.status.hosts[0].ip"),
+		Entry("of an item in a list that is set", "${self.status.nodes[0].ip}", "self.status.nodes[0].ip"),
+		Entry("read by a key from another field", "${self.status.db[self.spec.colour]}", "self.status.db"),
 		Entry("whose parent has() needs", "${has(self.status.db.host) ? 'a' : 'b'}", "self.status.db"),
 	)
 

@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,6 +19,7 @@ import (
 	platformv1 "github.com/syntasso/kratix/api/v1"
 	platformv1alpha1 "github.com/syntasso/kratix/api/v1alpha1"
 	"github.com/syntasso/kratix/internal/controller"
+	"github.com/syntasso/kratix/lib/compression"
 	"github.com/syntasso/kratix/lib/resourceutil"
 	"github.com/syntasso/kratix/lib/steps"
 	"github.com/syntasso/kratix/lib/workflow"
@@ -294,6 +296,77 @@ var _ = Describe("PromiseController with a Promise written as v1", Label("v1"), 
 			Expect(stepJobs()).To(HaveLen(2))
 			Expect(destinationSelectorsSeenByTheStep()).To(ContainSubstring("env: prod"))
 			Expect(destinationSelectorsSeenByTheStep()).NotTo(ContainSubstring("env: dev"))
+		})
+	})
+
+	When("the Promise has a manifests step that reads the Promise", func() {
+		writeStepReading := func(expression string) {
+			GinkgoHelper()
+			writePromiseAsV1(platformv1.Step{ID: "config", Manifests: []runtime.RawExtension{{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config"},"data":{"a":"` + expression + `"}}`),
+			}}})
+		}
+
+		It("waits for a status field, for the Promise's generation, then becomes Ready once it is set", func() {
+			writeStepReading("${self.status.host}")
+			reconcile()
+
+			Expect(promise.Status.Kratix.Steps).To(ConsistOf(HaveField("Message", "waiting for self.status.host")))
+			Expect(promise.Status.ObservedGeneration).To(Equal(promise.GetGeneration()))
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeFalse())
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Stalled")).To(BeFalse())
+
+			promise.Status.Custom = map[string]apiextensionsv1.JSON{"host": {Raw: []byte(`"db.local"`)}}
+			Expect(fakeK8sClient.Status().Update(ctx, promise)).To(Succeed())
+			reconcile()
+
+			Expect(promise.Status.Kratix.Steps).To(ConsistOf(HaveField("Phase", platformv1alpha1.StepPhaseSucceeded)))
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Ready")).To(BeTrue())
+		})
+
+		It("reads whether the Promise is Available as it was stored, and settles", func() {
+			writeStepReading("${self.status.?status.orValue('none')} ${self.status.?conditions.orValue([]).filter(c, c.type == 'Available').map(c, c.status).join('')}")
+			reconcile()
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+
+			works := &platformv1alpha1.WorkList{}
+			Expect(fakeK8sClient.List(ctx, works, client.MatchingLabels{steps.StepLabel: "config"})).To(Succeed())
+			Expect(works.Items).To(HaveLen(1))
+			content, err := compression.DecompressContent([]byte(works.Items[0].Spec.WorkloadGroups[0].Workloads[0].Content))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(content)).To(ContainSubstring("a: Available True"))
+		})
+
+		It("settles when a step reads when the Promise became Available", func() {
+			writeStepReading("${self.status.?conditions.orValue([]).filter(c, c.type == 'Available').map(c, c.lastTransitionTime).join('')}")
+			reconcile()
+			settledAt := promise.GetResourceVersion()
+			time.Sleep(1100 * time.Millisecond) // these times are to the second
+			reconcile()
+
+			Expect(promise.GetResourceVersion()).To(Equal(settledAt))
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+		})
+
+		It("is Unavailable while a changed step waits", func() {
+			writeStepReading("a")
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusAvailable))
+
+			writeStepReading("${self.status.host}")
+			reconcile()
+			Expect(promise.Status.Status).To(Equal(platformv1alpha1.PromiseStatusUnavailable))
+		})
+
+		It("is Stalled, naming the problem, when an expression can't be evaluated", func() {
+			writeStepReading("${self.metadata.labels.nope}")
+			reconcile()
+
+			Expect(apimeta.FindStatusCondition(promise.Status.Conditions, resourceutil.ConfigureWorkflowCompletedCondition)).To(HaveField("Message",
+				HavePrefix(`A manifests step has failed: config: manifests[0]: data.a: expression "self.metadata.labels.nope":`)))
+			Expect(promise.Status.ObservedGeneration).To(Equal(promise.GetGeneration()))
+			Expect(apimeta.IsStatusConditionTrue(promise.Status.Conditions, "Stalled")).To(BeTrue())
 		})
 	})
 

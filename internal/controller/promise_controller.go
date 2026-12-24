@@ -209,6 +209,9 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		originalAvailableCondition = &conditionCopy
 	}
 
+	// Expressions in the Promise's manifests read the status from before it is marked unavailable below.
+	storedStatus := promise.Status.DeepCopy()
+
 	// Set status to unavailable, at the end of this function we set it to
 	// available. If at any time we return early, it persisted as unavailable
 	promise.Status.Status = platformv1alpha1.PromiseStatusUnavailable
@@ -250,7 +253,7 @@ func (r *PromiseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		return ctrl.Result{}, fmt.Errorf("error converting Promise to Unstructured: %w", err)
 	}
 
-	passiveRequeue, reconcileResult, err := r.reconcileDependenciesAndPromiseWorkflows(opts, promise, usPromise)
+	passiveRequeue, reconcileResult, err := r.reconcileDependenciesAndPromiseWorkflows(opts, promise, usPromise, storedStatus)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1087,14 +1090,16 @@ func (r *PromiseReconciler) evaluateRequirement(ctx context.Context, promise *pl
 	}, msg
 }
 
-func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *platformv1alpha1.Promise, unstructuredPromise *unstructured.Unstructured) (bool, *ctrl.Result, error) {
+func (r *PromiseReconciler) reconcileDependenciesAndPromiseWorkflows(o opts, promise *platformv1alpha1.Promise, unstructuredPromise *unstructured.Unstructured,
+	storedStatus *platformv1alpha1.PromiseStatus,
+) (bool, *ctrl.Result, error) {
 	// A Promise written as v1 schedules its dependencies through a manifests step, so the Work from
 	// its v1alpha1 dependencies is no longer needed.
 	if isWrittenAsV1(promise) {
 		if err := r.removeV1alpha1DependenciesWork(o, promise); err != nil {
 			return false, nil, err
 		}
-		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise)
+		stop, err := r.reconcilePromiseSteps(o, promise, unstructuredPromise, storedStatus)
 		return stop, nil, err
 	}
 
