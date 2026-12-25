@@ -9,6 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/syntasso/kratix/test/kubeutils"
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -30,12 +31,21 @@ func deleteOrderDeleteJobNameOfStep(stepID string) string {
 		"-o=jsonpath={.items[*].metadata.name}"))
 }
 
-func deleteOrderJobTime(jobName, field string) time.Time {
-	GinkgoHelper()
-	value := platform.Kubectl("get", "job", jobName, "--namespace=default", "-o=jsonpath={"+field+"}")
-	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
-	Expect(err).NotTo(HaveOccurred())
-	return parsed
+// deleteOrderDeleteJobsByStep reads every delete Job in one call, as they are all removed soon after the last
+// one finishes.
+func deleteOrderDeleteJobsByStep(g Gomega) map[string]batchv1.Job {
+	output := platform.KubectlG(g, "get", "jobs", "--namespace=default",
+		"--selector=kratix.io/promise-name="+deleteOrderPromiseName+
+			",kratix.io/resource-name="+deleteOrderRequestName+
+			",kratix.io/workflow-action=delete",
+		"-o=json")
+	var jobs batchv1.JobList
+	g.Expect(json.Unmarshal([]byte(output), &jobs)).To(Succeed())
+	jobsByStep := map[string]batchv1.Job{}
+	for _, job := range jobs.Items {
+		jobsByStep[job.Labels["kratix.io/step"]] = job
+	}
+	return jobsByStep
 }
 
 func deleteOrderWorkNamesOfStep(stepID string) string {
@@ -133,12 +143,17 @@ var _ = Describe("A request for a v1 Promise whose pipeline and manifests steps 
 		}).Should(Succeed())
 
 		By("starting network's delete pipeline only after db's has finished and the Works of db and network-config are gone")
-		Eventually(func() string { return deleteOrderDeleteJobNameOfStep("network") }).ShouldNot(BeEmpty())
+		var deleteJobs map[string]batchv1.Job
+		Eventually(func(g Gomega) {
+			deleteJobs = deleteOrderDeleteJobsByStep(g)
+			g.Expect(deleteJobs).To(HaveKey("network"))
+		}).Should(Succeed())
 		Expect(deleteOrderWorkNamesOfStep("db")).To(BeEmpty())
 		Expect(deleteOrderWorkNamesOfStep("network-config")).To(BeEmpty())
-		dbFinishedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("db"), ".status.completionTime")
-		networkCreatedAt := deleteOrderJobTime(deleteOrderDeleteJobNameOfStep("network"), ".metadata.creationTimestamp")
-		Expect(networkCreatedAt).NotTo(BeTemporally("<", dbFinishedAt))
+		Expect(deleteJobs).To(HaveKey("db"))
+		dbFinishedAt := deleteJobs["db"].Status.CompletionTime
+		Expect(dbFinishedAt).NotTo(BeNil())
+		Expect(deleteJobs["network"].CreationTimestamp.Time).NotTo(BeTemporally("<", dbFinishedAt.Time))
 
 		By("removing every Work and then the request")
 		Eventually(deleteOrderRequestExists).Should(BeFalse())
